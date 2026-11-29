@@ -1196,14 +1196,30 @@ do
         else autoplay = r end
     end
 end
+-- lv1lua.joystickState feeds the shared joystick.lua (PSPNative/shared.lua): raw buttons by its index, the d-pad
+-- as hat 1 (LOVE names put the horizontal part first: "lu", "rd"), the stick as axes 1 and 2
+local jstate = { axes = { 0, 0, 0, 0, 0, 0 }, buttons = {}, hats = { "c" } }
+lv1lua.joystickState = jstate
+local BTN_INDEX = { a = 1, b = 2, x = 3, y = 4, back = 5, start = 7, leftshoulder = 10, rightshoulder = 11,
+                    dpup = 12, dpdown = 13, dpleft = 14, dpright = 15 }
 btn_event = function(name, down)
     gp.down[name] = down or nil
+    local i = BTN_INDEX[name]
+    if i then
+        jstate.buttons[i] = down or nil
+        local d = gp.down
+        local hat = (d.dpleft and "l" or d.dpright and "r" or "") .. (d.dpup and "u" or d.dpdown and "d" or "")
+        jstate.hats[1] = hat == "" and "c" or hat
+    end
     event.push(down and "gamepadpressed" or "gamepadreleased", joy, name)
 end
 local function axis_event(name, v)
     v = floor(v * 20 + 0.5) / 20
     if abs(v) < 0.2 then v = 0 end
-    if gp.axes[name] ~= v then gp.axes[name] = v; event.push("gamepadaxis", joy, name, v) end
+    if gp.axes[name] ~= v then
+        gp.axes[name] = v; jstate.axes[name == "leftx" and 1 or 2] = v
+        event.push("gamepadaxis", joy, name, v)
+    end
 end
 local sent_added = false
 function event.pump()

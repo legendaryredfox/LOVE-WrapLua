@@ -123,7 +123,7 @@ end
 -- Shared wrapper modules the backend loads at boot (PSPNative/shared.lua). LibDeflate in vendor/ is read only when
 -- a game asks for gzip, raw deflate or a Data container; hashes are the engine's C.
 local SHARED = {
-    "core/loader.lua", "core/util.lua", "core/capabilities.lua", "core/drawobject.lua", "core/spritebatch.lua", "core/particles.lua", "math.lua", "math", "data.lua", "data", "vendor",
+    "core/loader.lua", "core/util.lua", "core/capabilities.lua", "core/drawobject.lua", "core/spritebatch.lua", "core/particles.lua", "math.lua", "math", "data.lua", "data", "joystick.lua", "vendor",
 }
 
 -- Everything except the EBOOT: the game, the backend, the shared modules, the config and the manifest.

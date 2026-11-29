@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### 2026-11-29, branch `feat/native-shared-joystick`
+
+- `love.joystick` on the native PSP backend is the shared `joystick.lua`. `love_psp.lua` fills `lv1lua.joystickState`
+  from the pad (raw buttons, the d-pad as hat 1, the stick as axes 1 and 2), so `isDown`, `getAxis`, `getAxes`,
+  `getHat` and the button, axis and hat counts now answer (they returned 0 or nothing before). The gamepad events carry
+  the same object `getJoysticks` returns, and the PSP mapping string stays. `lua tools/lovepsp.lua package` ships
+  `joystick.lua`. Checked in PPSSPP with autoplay presses: `isGamepadDown("a")`, `isDown(1)` and hat `lu` as expected.
+
 ### 2026-11-29, branch `feat/native-hash`
 
 - `love.data.hash` on the native PSP backend is C (`native/src/hash.c`, `native.hash(name, data)`): md5, sha1, sha224,

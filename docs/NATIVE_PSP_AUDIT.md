@@ -57,7 +57,7 @@ documents itself as `tier 2`.
 | Stencil | partial | stub |
 | Blend modes | alpha, add, multiply (subtract and screen fall back to alpha) | add and subtract on PSP |
 | Threads | cooperative coroutines | cooperative coroutines |
-| Joystick, keyboard, window, system | basic | full surface, capability table |
+| Joystick, keyboard, window, system | joystick: shared `joystick.lua` (2026-11-29); the rest basic | full surface, capability table |
 | Scissor | GPU | GPU |
 | Transform stack | in C (`native.push/pop/translate/scale/rotate`) | software stack in `core/transform.lua` with shear |
 

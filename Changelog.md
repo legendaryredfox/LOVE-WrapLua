@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### 2026-11-29, branch `feat/capabilities-psp-native`
+
+- `core/capabilities.lua` has a `PSPNative` record; the native PSP backend (`love_psp.lua`) reads `love._backend` from it
+  instead of keeping its own copy, so the capability table has one source for every backend. Packages and the Balatro
+  build ship `LOVE-WrapLua/core/capabilities.lua` next to the EBOOT. No API change: the values are the ones the backend
+  reported before.
+
 ### 2026-11-29, branch `fix/psp-native-pack-crash`
 
 - Native PSP: `math.randomseed` with a fractional seed now gives its own sequence, as on LuaJIT (Lua 5.1 cast every seed

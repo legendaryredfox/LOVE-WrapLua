@@ -47,21 +47,14 @@ love = { _version = "11.5", _psp = true }
 function love.getVersion() return 11, 5, 0, "Mysterious Mysteries" end
 local love = love
 
--- Honest capability table, same schema as LOVE-WrapLua's core/capabilities.lua (love._backend).
-love._backend = {
-    renderer  = "PSP native (GU)",
-    tier      = 2,   -- partial: no shader yet (canvas: 2 render targets in VRAM)
-    limits    = { pointsize = 1, texturesize = 512, multicanvas = 1, canvasmsaa = 0, potonly = false },   -- larger images are tiled
-    supported = { clampzero = false, glsl3 = false, instancing = false, multicanvasformats = false, lighten = false,
-                  fullnpot = false, pixelshaderhighp = false, shaderderivatives = false, canvas = true, shader = false },
-    features  = { transform = true, quaddraw = true, polygonfill = true, primitives = true, scissor = true, blendmode = true,
-                  rotation = true, scaling = true, tiling = true, fonts = "ttf", text = true },
-    emulator  = "PPSSPP",
-    rendersensitive = { blendmode = false, framebufferread = true, texturefilter = true, savepersistence = true },
-    system    = { cores = 1, battery = false, vibrate = false, openurl = false, clipboard = "memory" },
-    audio     = { voices = 24, seek = true, pitch = true, formats = "mp3" },   -- C mixer thread, see native/src/audio.c
-    blend     = { native = true, modes = { alpha = true, add = true, multiply = true } },
-}
+-- The capability record is shared with the other backends: core/capabilities.lua, key "PSPNative".
+lv1lua = lv1lua or {}
+do
+    local caps = loadfile("LOVE-WrapLua/core/capabilities.lua")
+    if not caps then error("love_psp.lua needs LOVE-WrapLua/core/capabilities.lua next to the EBOOT", 0) end
+    caps()
+end
+love._backend = lv1lua.core.capabilities("PSPNative")
 
 -- ------------------------------------------------------------------ filesystem
 local fs = {}
@@ -1247,10 +1240,8 @@ do
     end
     g.stencil, g.setStencilTest, g.getStencilTest = noop, noop, function() return "always", 0 end   -- no stencil buffer: everything draws
     g.flushBatch = noop
-    love._backend.features.stencil = false
     -- an inert fallback for a host that does not load extras.lua; extras.lua replaces it with the shared ParticleSystem
     g.newParticleSystem = function() return setmetatable({ _stub = true }, { __index = function() return noop end }) end
-    love._backend.features.particles = "basic"
     love.filesystem.getRealDirectory = function() return GAME end
     love.filesystem.newFileData = function(data, name)
         if name == nil then  -- newFileData(filepath)

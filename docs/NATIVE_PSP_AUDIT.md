@@ -201,13 +201,38 @@ Open, in order:
 3. (done) The walk costs as much as a draw; `walk2` skips it on alternate frames.
 4. Shop and blind select checked (blind select 2026-11-24: `shadowoff` against `shadowoff,uicache,walk2` at 2600 RA frames,
    same layout and the same dimmed upcoming panels; at 2000 frames the cached run showed the panels undimmed, which was the
-   fade animation at another phase, not the cache); overlays still to diff, and a test
+   fade animation at another phase, not the cache). Overlays checked 2026-11-29 (see the table below), and a test
    game in `tests/games/` that exercises canvas plus quad blits so the engine side stays covered (done 2026-11-24:
    `tests/games/canvas`, screenshot checked in PPSSPP).
+   Overlay screens, 2026-11-29: `balatro_psp` `AUTOPLAY=screen:<name>` (`psp/autoplay_screens.lua`) stops on each screen
+   through `G.FUNCS` calls; A is `shadowoff,uicache,walk2`, B is `{cprep=true,on={shadowoff=true}}` on the same EBOOT;
+   two shots 600 RA frames apart per side; `lua tools/lovepsp.lua pngdiff A.png B.png` (threshold 16) counts the pixels and
+   prints a 32 px cell map, and the pairs were looked at side by side. All five pass: same layout, colours and dimming.
+
+   | Screen | RA frames | Pixels over 16 | What differs |
+   |---|---|---|---|
+   | Options | 12000, 12600 | 0.7%, 0.4% | rounded-rect edges, text; the uncached side shows notches on some buttons |
+   | Run info | 12000, 12600 | 1.5%, 2.3% | same as options |
+   | Game over | 20000, 20600 | 3.1%, 1.6% | particles, the Jimbo speech text and the blind chip are animated |
+   | Cash-out (round end) | 30000, 30600 | 1.3%, 1.2% | animated background, text |
+   | Shop with a Buffoon pack open | 30000, 30600 | 6.1%, 5.9% | animated background, card sway |
+
+   The run info hand list draws no chip or mult numbers in its blue and red bars, on both sides: not the cache, still open.
+   Opening the pack first crashed PPSSPP on both sides; that was `math.randomseed` (see section 5), not the cache.
 5. If it pays, move the code from `opt.lua` into a reusable place and decide whether the PSP default is shadows off
    (also worth about `-2.7 ms` by itself).
 
 ## 5. Risks and open items
+
+- Lua 5.1's `math.randomseed` casts its seed to int; LuaJIT seeds from the whole double. Balatro seeds every draw with
+  a fraction in [0, 1) from `pseudoseed()`, so on the native PSP every draw used the same sequence, and the "resample
+  until available" loop in `create_card` never ended when a Buffoon pack opened: each pass stored a new
+  `pseudoseed` key until the heap ran out, newlib's `fopen` then got NULL from `malloc` for its lock and PPSSPP crashed
+  in `sceKernelCreateLwMutex(workarea=0)`. `love_psp.lua` now spreads fractional seeds over the int range. Found with
+  `native.heap()` (bytes in use and taken from the C heap, which `native.mem()` cannot see: the heap holds every byte
+  but 1 MB) and a count hook that logs a traceback once Lua passes 18 MB.
+- Heap in use in Balatro is 25 to 30 MB with 14.6 MB of it textures. PPSSPP gives the heap about 51 MB; a PSP-1000 has
+  24 MB of user memory, so the PSP-1000 is out of reach without smaller textures.
 
 - `balatro_psp` is a local git repository (2026-11-22) with no remote; `build/` and `native/` are ignored because
   they hold Steam assets and stale engine copies.

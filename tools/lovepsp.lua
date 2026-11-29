@@ -4,6 +4,7 @@
 --   lua tools/lovepsp.lua stage <game_dir> <out_dir>           package without the EBOOT (tests)
 --   lua tools/lovepsp.lua convert <dir>                       turn every .ogg and .wav under dir into a stereo .mp3
 --   lua tools/lovepsp.lua manifest <dir>                      print the directory manifest the EBOOT reads
+--   lua tools/lovepsp.lua pngdiff <a.png> <b.png> [threshold] [cell]  count differing pixels of two screenshots
 -- The C engine is the only part that needs a toolchain; everything else here is Lua over the shell.
 
 local IMAGE = os.getenv("PSPDEV_IMAGE") or "pspdev/pspdev:latest"
@@ -179,8 +180,12 @@ local ok, err = pcall(function()
     elseif cmd == "manifest" then
         if not rest[1] then error("usage: manifest <dir>", 0) end
         io.write(manifest(rest[1]))
+    elseif cmd == "pngdiff" then
+        if #rest < 2 then error("usage: pngdiff <a.png> <b.png> [threshold] [cell]", 0) end
+        local P = dofile("tools/pngdiff.lua")
+        print(P.report(P.compare(P.read(rest[1]), P.read(rest[2]), tonumber(rest[3]), tonumber(rest[4]))))
     else
-        error("usage: lua tools/lovepsp.lua build | package | stage | convert | manifest", 0)
+        error("usage: lua tools/lovepsp.lua build | package | stage | convert | manifest | pngdiff", 0)
     end
 end)
 if not ok then io.stderr:write(tostring(err), "\n"); os.exit(1) end

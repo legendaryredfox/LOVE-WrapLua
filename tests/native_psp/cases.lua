@@ -836,3 +836,21 @@ describe("captureScreenshot", function()
         ok(not pcall(g.captureScreenshot))
     end)
 end)
+
+describe("math.randomseed with fractional seeds", function()
+    -- Balatro seeds with pseudoseed() values in [0, 1); LuaJIT seeds from the whole double, PUC Lua 5.1 casts to int
+    local function pick(seed) math.randomseed(seed); return math.random(1000000) end
+    it("different fractions give different sequences", function()
+        local seen, distinct = {}, 0
+        for i = 1, 20 do
+            local v = pick(i / 21)
+            if not seen[v] then seen[v] = true; distinct = distinct + 1 end
+        end
+        ok(distinct >= 18, "only " .. distinct .. " distinct first draws for 20 seeds")
+    end)
+    it("the same fraction repeats its sequence", function() eq(pick(0.123456), pick(0.123456)) end)
+    it("integer seeds keep their sequence", function()
+        local a = pick(42); math.randomseed(42); eq(math.random(1000000), a)
+    end)
+    it("a negative fraction is accepted", function() ok(pcall(pick, -0.5)) end)
+end)

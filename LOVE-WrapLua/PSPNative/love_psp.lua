@@ -30,6 +30,19 @@ function PSP_LOG(msg)
     if f then f:write(tostring(msg), "\n"); f:close() end
 end
 
+-- LÖVE runs games on LuaJIT, whose math.randomseed uses the whole number; Lua 5.1 casts the seed to int, so every
+-- seed in (-1, 1) restarts the same sequence. Balatro seeds each draw with a fraction from pseudoseed(), and with
+-- one sequence its "pick again until available" loops never end. Fractional seeds are spread over the int range.
+do
+    local seed, floor = math.randomseed, math.floor
+    math.randomseed = function(s)
+        local n = tonumber(s) or 0
+        local i = floor(n)
+        if n ~= i then n = (i * 7919 + floor((n - i) * 2147483648)) % 2147483648 end
+        return seed(n)
+    end
+end
+
 love = { _version = "11.5", _psp = true }
 function love.getVersion() return 11, 5, 0, "Mysterious Mysteries" end
 local love = love

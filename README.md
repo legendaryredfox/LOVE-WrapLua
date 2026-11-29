@@ -399,7 +399,8 @@ Per-function detail is in [`Implemented.md`](Implemented.md).
 - **love.data.hash / compress / decompress** are real (vendored `sha2.lua` and
   LibDeflate, byte-compatible with desktop LÖVE for `deflate` and `zlib`), but
   pure Lua and slow on device, so cache results. `gzip` and `lz4` fall back to
-  deflate and are **not** byte-compatible with those two desktop formats.
+  deflate and are **not** byte-compatible with those two desktop formats. The native
+  PSP backend hashes in C (`native/src/hash.c`) and compresses zlib strings with zlib.
 - **Quad edge-bleed**: `love.graphics.setTextureInset(px)` (a wrapper extension,
   default `0`) shrinks every quad's source rect by `px` texels per side so linear
   filtering stops sampling the neighbouring frame. Use `0.5` for tightly packed

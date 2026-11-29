@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### 2026-11-29, branch `fix/psp-native-pack-crash`
+
+- Native PSP: `math.randomseed` with a fractional seed now gives its own sequence, as on LuaJIT (Lua 5.1 cast every seed
+  in (-1, 1) to 0). Balatro seeds every random draw that way; opening a Buffoon pack looped forever resampling an
+  unavailable joker, ran the heap out and crashed. Balatro harness unchanged: 31.7 fps.
+- `native.heap()`: bytes the C heap has handed out and taken so far (`mallinfo`), for memory telemetry.
+- `lua tools/lovepsp.lua pngdiff <a.png> <b.png> [threshold] [cell]`: screenshot diff in Lua (`tools/pngdiff.lua`, PNG
+  decode through `vendor/LibDeflate.lua`) with a pixel count, bounding box and cell map.
+- The Balatro UI cache checked on the options, run info, game over, cash-out and open-pack screens: all pass
+  (`docs/NATIVE_PSP_AUDIT.md`).
+
 ### 2026-11-24, branch `refactor/native-balatro-module`
 
 - The Balatro-shaped C (`moveable.c`, `uiwalk.c`, `reduce.c`, which read Balatro's tables by field name) moved to

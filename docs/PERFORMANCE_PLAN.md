@@ -44,8 +44,9 @@ The 30 fps working target of the native phase is met (update 14.6 ms, draw 17.1 
    a generic `native` feature.
 3. Decide whether shadows off is the PSP default (about 2.7 ms by itself).
 4. Hardware test: nothing here ran on a real PSP, and PPSSPP timing is not hardware timing.
-5. Native `hash`, joystick/thread/filesystem from the shared modules. The PSP-native row in `core/capabilities.lua` is done
-   (2026-11-29, key `PSPNative`; `love_psp.lua` reads it instead of keeping its own table).
+5. Joystick/thread/filesystem from the shared modules. Done 2026-11-29: the PSP-native row in `core/capabilities.lua`
+   (key `PSPNative`; `love_psp.lua` reads it instead of keeping its own table) and the native `hash`
+   (`native/src/hash.c`, checked on the console build by `tests/games/hash`).
 
 ### Overlay screens with the UI cache on and off (done 2026-11-29)
 

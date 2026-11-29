@@ -120,8 +120,8 @@ local function build(opts)
 end
 
 -- ── package ──────────────────────────────────────────────────────
--- Shared wrapper modules the backend loads at boot (PSPNative/shared.lua). Hash libraries in vendor/ are read
--- only when a game calls love.data.hash.
+-- Shared wrapper modules the backend loads at boot (PSPNative/shared.lua). LibDeflate in vendor/ is read only when
+-- a game asks for gzip, raw deflate or a Data container; hashes are the engine's C.
 local SHARED = {
     "core/loader.lua", "core/util.lua", "core/capabilities.lua", "core/drawobject.lua", "core/spritebatch.lua", "core/particles.lua", "math.lua", "math", "data.lua", "data", "vendor",
 }

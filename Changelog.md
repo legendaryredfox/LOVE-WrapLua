@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### 2026-11-29, branch `feat/native-hash`
+
+- `love.data.hash` on the native PSP backend is C (`native/src/hash.c`, `native.hash(name, data)`): md5, sha1, sha224,
+  sha256, sha384 and sha512, raw digest, a string or a Data object. It raised before on the default EBOOT, whose single
+  precision Lua numbers cannot run the shared `sha2.lua`. The digests match coreutils for 0 to 100000 byte inputs on a
+  desktop build of the same file, and `tests/games/hash` checks them on the console build in PPSSPP (19 of 19 ok).
+
 ### 2026-11-29, branch `feat/capabilities-psp-native`
 
 - `core/capabilities.lua` has a `PSPNative` record; the native PSP backend (`love_psp.lua`) reads `love._backend` from it

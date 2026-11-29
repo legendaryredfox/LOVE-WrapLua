@@ -3,7 +3,8 @@
 --   love.math.random / setRandomSeed   the C library's generator (one call), not the Lua L'Ecuyer in math/random.lua
 --   love.data.encode / decode          base64 through native.b64encode / b64decode
 --   love.data.compress / decompress    zlib through native.deflate / inflate
--- Everything else (noise, triangulate, bezier, Transform, RandomGenerator, colour helpers, hash, pack, unpack,
+--   love.data.hash                     md5 / sha1 / sha2 through native.hash
+-- Everything else (noise, triangulate, bezier, Transform, RandomGenerator, colour helpers, pack, unpack,
 -- ByteData, gzip and raw deflate) is the shared Lua. The files sit under LOVE-WrapLua/ next to the EBOOT.
 
 local N = native
@@ -61,27 +62,13 @@ function data.decompress(containerType, format, raw)
     return sharedDecompress(containerType, format, raw)
 end
 
--- The EBOOT is built with single precision Lua numbers (24 exact bits, the fast build), and sha2.lua needs 53.
--- Until the engine gets its own hash functions, love.data.hash says so instead of failing inside the library.
-local EXACT53 = ((2 ^ 52 + 1) - 2 ^ 52) == 1
-
--- sha2.lua picks its FFI code path when it sees `jit` and a loadable `ffi`. The backend ships an ffi shim for
--- games written for LuaJIT, and that shim has no int64_t, so the hash library is loaded with both hidden and
--- falls back to its pure Lua path. The choice is made once, on load.
-local hashLoaded = false
-local sharedHash = data.hash
+-- love.data.hash is the engine's C digest (native/src/hash.c): the shared sha2.lua needs 53-bit numbers, and the
+-- fast EBOOT runs single precision Lua numbers.
 function data.hash(hashFunction, raw)
-    if not EXACT53 then
-        error("love.data.hash needs 53-bit Lua numbers; this build uses single precision (lua tools/lovepsp.lua build --double)", 2)
-    end
-    if hashLoaded then return sharedHash(hashFunction, raw) end
-    local savedJit, savedLoaded, savedPreload = jit, package.loaded.ffi, package.preload.ffi
-    jit, package.loaded.ffi, package.preload.ffi = nil, nil, nil
-    local ok, result = pcall(sharedHash, hashFunction, raw)
-    jit, package.loaded.ffi, package.preload.ffi = savedJit, savedLoaded, savedPreload
-    hashLoaded = true
-    if not ok then error(result, 0) end
-    return result
+    if type(raw) == "table" and raw.getString then raw = raw:getString() end
+    local digest = N.hash(tostring(hashFunction), raw)
+    if not digest then error("love.data.hash: unsupported hash '" .. tostring(hashFunction) .. "'", 2) end
+    return digest
 end
 
 package.loaded["love.math"] = love.math

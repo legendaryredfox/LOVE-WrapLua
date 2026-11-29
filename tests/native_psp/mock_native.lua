@@ -131,6 +131,20 @@ function M.mkdir(p) return os.execute("mkdir '" .. p .. "' 2>/dev/null") == 0 en
 function M.remove(p) return os.execute("rm -r '" .. p .. "' 2>/dev/null") == 0 end
 function M.inflate(d) return d end
 function M.deflate(d) return d end
+-- native/src/hash.c: the raw digest, or nil for an unknown name. The desktop reference is the vendored sha2.lua,
+-- loaded with `jit` and the backend's ffi shim hidden so it takes its pure Lua path.
+local sha2
+function M.hash(name, d)
+    rec("hash", name)
+    if not ({ md5 = 1, sha1 = 1, sha224 = 1, sha256 = 1, sha384 = 1, sha512 = 1 })[name] then return nil end
+    if not sha2 then
+        local j, l, p = jit, package.loaded.ffi, package.preload.ffi
+        jit, package.loaded.ffi, package.preload.ffi = nil, nil, nil
+        sha2 = dofile("LOVE-WrapLua/vendor/sha2.lua")
+        jit, package.loaded.ffi, package.preload.ffi = j, l, p
+    end
+    return (sha2[name](d):gsub("%x%x", function(h) return string.char(tonumber(h, 16)) end))
+end
 -- Audio voices: a state machine with the same contract as native/src/audio.c (play, pause, stop, volume, pitch,
 -- loop, seek, tell, duration, clone, master volume). Tests move time with M.audio_advance(seconds).
 local voices, master = {}, 1

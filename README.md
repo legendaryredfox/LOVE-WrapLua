@@ -173,15 +173,15 @@ is also what `love.graphics.getSupported()`, `love.graphics.getSystemLimits()`
 and `love._backend` return at runtime. Query them instead of hardcoding a backend
 check.
 
-| Capability | OL | PSP | LPP | PS3 | 3DS |
-|---|---|---|---|---|---|
-| `getSupported().canvas` | false | false | false | false | false |
-| `getSupported().shader` / `glsl3` | false | false | false | false | false |
-| `getSupported().fullnpot` | false | false | **true** | false | **true** |
-| `getSystemLimits().texturesize` | 512 | 512 | 1024 | 512 | 1024 |
-| `getSystemLimits().pointsize` | 1 | 1 | 1 | 1 | 1 |
-| power-of-two textures required | no | **yes** | no | no | no |
-| `love._backend.tier` (see [Support tiers](#support-tiers)) | 1 | 1 | 2 | 2 | 3 |
+| Capability | OL | PSP | LPP | PS3 | 3DS | PSP native |
+|---|---|---|---|---|---|---|
+| `getSupported().canvas` | false | false | false | false | false | **true** |
+| `getSupported().shader` / `glsl3` | false | false | false | false | false | false |
+| `getSupported().fullnpot` | false | false | **true** | false | **true** | false |
+| `getSystemLimits().texturesize` | 512 | 512 | 1024 | 512 | 1024 | 512 (larger images are tiled) |
+| `getSystemLimits().pointsize` | 1 | 1 | 1 | 1 | 1 | 1 |
+| power-of-two textures required | no | **yes** | no | no | no | no |
+| `love._backend.tier` (see [Support tiers](#support-tiers)) | 1 | 1 | 2 | 2 | 3 | 2 |
 
 ```lua
 if love.graphics.getSupported().canvas then

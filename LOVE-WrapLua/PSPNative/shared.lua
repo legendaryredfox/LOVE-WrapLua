@@ -1,4 +1,4 @@
--- Loads the pure-Lua modules the wrapper shares with every backend (love.math, love.data) over the native
+-- Loads the pure-Lua modules the wrapper shares with every backend (love.math, love.data, love.joystick) over the native
 -- backend, and keeps the C engine's fast paths where it has one:
 --   love.math.random / setRandomSeed   the C library's generator (one call), not the Lua L'Ecuyer in math/random.lua
 --   love.data.encode / decode          base64 through native.b64encode / b64decode
@@ -71,5 +71,19 @@ function data.hash(hashFunction, raw)
     return digest
 end
 
+-- ── love.joystick ────────────────────────────────────────────────
+-- The shared Joystick reads lv1lua.joystickState, which love_psp.lua fills from the pad. The object the gamepad
+-- events carry takes the shared methods, so it stays the one getJoysticks returns; the PSP mapping string stays
+-- too (games that find a mapping skip their unknown-device setup). The PSP has no vibration motor.
+local pad, nativeJoystick = love.joystick.getJoysticks()[1], love.joystick
+love._console_name = love._console_name or "PSP"
+lv1lua.load("LOVE-WrapLua/joystick.lua")
+setmetatable(pad, getmetatable(love.joystick.getJoysticks()[1]))
+love.joystick.getJoysticks = function() return { pad } end
+for _, k in ipairs({ "getGamepadMappingString", "setGamepadMapping", "loadGamepadMappings", "saveGamepadMappings" }) do
+    love.joystick[k] = nativeJoystick[k] or love.joystick[k]
+end
+
 package.loaded["love.math"] = love.math
 package.loaded["love.data"] = love.data
+package.loaded["love.joystick"] = love.joystick

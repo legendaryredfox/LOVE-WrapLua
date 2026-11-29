@@ -113,7 +113,7 @@ function M.font_has(f, s) return true end
 M.now = 0
 function M.time() M.now = M.now + 1 / 60; return M.now end
 function M.sleep() end
-function M.pad() return M.mask or 0, 0, 0 end
+function M.pad() return M.mask or 0, M.lx or 0, M.ly or 0 end
 function M.mem() return 1e7, 1e7 end
 function M.heap() return 2e7, 3e7 end
 function M.stat(p)

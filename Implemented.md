@@ -248,7 +248,8 @@ reports the fixed mode.
 
 ## love.joystick
 
-One virtual gamepad, filled every frame by the backend.
+One virtual gamepad, filled every frame by the backend. The native PSP backend uses the same module: the stick is
+axes 1 and 2, the d-pad hat 1, and the gamepad events carry the joystick `getJoysticks` returns.
 
 | Function | Notes |
 |---|---|

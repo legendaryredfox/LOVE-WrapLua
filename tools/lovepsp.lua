@@ -122,7 +122,7 @@ end
 -- Shared wrapper modules the backend loads at boot (PSPNative/shared.lua). Hash libraries in vendor/ are read
 -- only when a game calls love.data.hash.
 local SHARED = {
-    "core/loader.lua", "core/util.lua", "core/drawobject.lua", "core/spritebatch.lua", "core/particles.lua", "math.lua", "math", "data.lua", "data", "vendor",
+    "core/loader.lua", "core/util.lua", "core/capabilities.lua", "core/drawobject.lua", "core/spritebatch.lua", "core/particles.lua", "math.lua", "math", "data.lua", "data", "vendor",
 }
 
 -- Everything except the EBOOT: the game, the backend, the shared modules, the config and the manifest.

@@ -125,6 +125,23 @@ local CAPS = {
         blend     = blendcaps({ native = true, imagesonly = true,
                                 modes = { add = true, subtract = true } }),
     },
+    -- Native PSP backend (PSPNative/love_psp.lua over the C engine in native/): sceGu draws, a GPU transform and
+    -- scissor, two VRAM render targets, images over 512 tiled. Tier 2: no shader, no stencil buffer.
+    ["PSPNative"] = {
+        renderer  = "PSP native (GU)",
+        tier      = 2,
+        limits    = { pointsize = 1, texturesize = 512, multicanvas = 1, canvasmsaa = 0, potonly = false },
+        supported = supported({ canvas = true }),
+        features  = { transform = true, quaddraw = true, polygonfill = true, primitives = true, scissor = true,
+                      blendmode = true, rotation = true, scaling = true, tiling = true, fonts = "ttf", text = true,
+                      stencil = false, particles = "basic" },
+        emulator  = "PPSSPP",
+        rendersensitive = rendersensitive({ framebufferread = true, texturefilter = true, savepersistence = true }),
+        system    = systemcaps({ cores = 1, battery = false }),
+        -- The engine's mixer thread (native/src/audio.c) decodes MP3 on the Media Engine.
+        audio     = audiocaps({ voices = 24, seek = true, pitch = true }),
+        blend     = blendcaps({ native = true, modes = { add = true, multiply = true } }),
+    },
     -- lpp-vita (vita2d): quad+rotation draw, software transform stack + scissor.
     ["lpp-vita"] = {
         renderer  = "lpp-vita",

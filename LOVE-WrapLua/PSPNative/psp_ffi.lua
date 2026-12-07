@@ -54,8 +54,14 @@ local function put(t, i, v, size, kind)
         return
     end
     v = floor(v)
+    if v < 0 then
+        -- two's complement byte by byte: the EBOOT's single precision numbers cannot hold v + 2^32
+        v = -v - 1
+        for k = 0, size - 1 do t[i + k] = 255 - v % 256; v = floor(v / 256) end
+        return
+    end
     local range = pow2(size * 8)
-    v = v % range
+    if v >= range then v = v % range end
     for k = 0, size - 1 do t[i + k] = v % 256; v = floor(v / 256) end
 end
 
@@ -81,11 +87,12 @@ local function get(t, i, size, kind)
         return sign == 1 and -v or v
     end
     local v = 0
-    for k = size - 1, 0, -1 do v = v * 256 + (t[i + k] or 0) end
-    if kind == "s" then
-        local half = pow2(size * 8 - 1)
-        if v >= half then v = v - half * 2 end
+    if kind == "s" and (t[i + size - 1] or 0) >= 128 then
+        -- negative: sum the complement, which stays small enough for single precision numbers
+        for k = size - 1, 0, -1 do v = v * 256 + (255 - (t[i + k] or 0)) end
+        return -v - 1
     end
+    for k = size - 1, 0, -1 do v = v * 256 + (t[i + k] or 0) end
     return v
 end
 

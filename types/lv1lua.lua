@@ -38,6 +38,11 @@ lv1luaconf = {}
 ---@field takeScreenshot? fun() lpp-vita only.
 ---@field pendingShot? {path: string, format: integer} lpp-vita only.
 
+---@class lv1lua.ThreadHooks
+---@field accept? fun(code: string|nil): boolean Return false to skip the thread (code is nil for a file only love.filesystem.load can read).
+---@field started? fun(co: thread, thread: table) Sees each thread's coroutine.
+---@field failed? fun(thread: table, err: string) Sees each thread error before love.threaderror does.
+
 ---@class lv1lua
 ---@field mode "OneLua"|"lpp-vita"|"PS3"|"3DS"
 ---@field isPSP boolean True when OneLua runs on a PSP.
@@ -55,6 +60,7 @@ lv1luaconf = {}
 ---@field core lv1lua.Core
 ---@field util table
 ---@field fileio? table File seam (3DS rebinds io).
+---@field threadHooks? lv1lua.ThreadHooks Backend hooks love.thread reads when a thread starts.
 ---@field draw fun() Defined by a backend's whileloop: one frame of love.draw.
 ---@field update fun() Defined by a backend's whileloop: the fixed update slices.
 ---@field updatecontrols fun() Defined by a backend's whileloop: samples the pad.

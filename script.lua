@@ -34,4 +34,5 @@ while lv1lua.running do
     if lv1lua.core.shouldDraw() then lv1lua.draw() end
     lv1lua.update()
     lv1lua.updatecontrols()
+    love.thread._step()
 end

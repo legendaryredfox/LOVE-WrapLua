@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### 2026-12-07, branch `feat/native-shared-thread`
+
+- `love.thread` is cooperative on every backend: `start` runs a thread until it yields or ends and the main loop resumes
+  running threads once per frame (`love.thread._step`). Inside a thread `Channel:demand` waits for a value and
+  `Channel:supply` waits until its value is read, both with an optional timeout; on the main thread they return at once
+  as before. `push` returns an id for `hasRead(id)` and copies plain tables. A thread's globals stay in the thread,
+  `wait` runs the thread to its end (bounded), and an error raised after a yield reaches `getError` and
+  `love.threaderror`. Backends can hook start, refusal and errors through `lv1lua.threadHooks`.
+- The native PSP backend uses this shared module instead of its own copy (`love_psp.lua` loads
+  `LOVE-WrapLua/love-functions/thread.lua`; packages ship it). Its hooks skip network threads, log errors and attach
+  the debug watchers; `love.timer.sleep` inside a thread still yields.
+
 ### 2026-11-29, branch `feat/native-shared-joystick`
 
 - `love.joystick` on the native PSP backend is the shared `joystick.lua`. `love_psp.lua` fills `lv1lua.joystickState`

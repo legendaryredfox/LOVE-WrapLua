@@ -308,12 +308,18 @@ Loaded on the Vita whatever the button layout; no other backend defines them.
 `getThreads`; Channel `push`, `pop`, `peek`, `clear`, `hasRead`, `getCount`,
 `supply`, `demand`, `performAtomic`.
 
-**Synchronous by design.** There is no OS threading here: a thread runs as a
-coroutine when `start(...)` is called (its arguments forwarded) and finishes
-before `start` returns, unless it yields. An error in its body is caught:
-`getError` returns it and `love.threaderror` is called. `Channel:supply` is an
-immediate push and `Channel:demand` a non-blocking pop that returns `nil` on an
-empty channel, so producer/consumer logic must not rely on blocking.
+**Cooperative coroutines.** There is no OS threading here: `start(...)` runs
+the thread on a coroutine (its arguments forwarded) until it yields or ends,
+and the main loop resumes every running thread once per frame. Inside a
+thread, `Channel:demand` yields until a value arrives and `Channel:supply`
+until its value is read (both honour a timeout); on the main thread `demand` is
+a non-blocking pop and `supply` an immediate push. `love.timer.sleep` inside a
+thread yields on the native PSP backend only; elsewhere it sleeps the whole
+app. `push` returns an id for `hasRead(id)` and copies plain tables, as LÖVE
+does. A thread's globals stay in the thread. `wait` resumes the thread until it
+ends (bounded, so a thread that waits for the main thread cannot hang it). An
+error in its body is caught: `getError` returns it and `love.threaderror` is
+called. Every backend uses this module, the native PSP one included.
 
 ---
 

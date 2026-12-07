@@ -1,5 +1,4 @@
 -- LÖVE 11 backend for the native PSP engine (game-independent).
-PSP_THREAD_COS = PSP_THREAD_COS or setmetatable({}, { __mode = "k" })
 -- Config: global PSP_CONFIG (set by the host script, or psp_config.lua next to the EBOOT), all optional:
 --   identity (save name), title, os (love.system.getOS), font (default TTF path inside game/).
 -- Sits on the C module `native` (GPU sprites, polygons, TTF text, pad, fs, zlib).
@@ -174,8 +173,7 @@ do
     function timer.getFPS() return fps end
     -- inside a love.thread coroutine, sleeping hands control back to the main loop (threads are cooperative)
 function timer.sleep(s)
-    local co = coroutine.running()
-    if co and PSP_THREAD_COS[co] then coroutine.yield() else N.sleep(s) end
+    if love.thread._inThread() then coroutine.yield() else N.sleep(s) end
 end
 end
 
@@ -977,76 +975,22 @@ end
 setmetatable(Stub, { __index = function(_, k) if type(k) == "string" and k:sub(1, 1) ~= "_" then return function() end end end })
 
 -- ----------------------------------------------------------------------- threads (cooperative coroutines)
-local thread = {}
-love.thread = thread
-local channels = {}
-local running = {}
-local Channel = {}; Channel.__index = Channel
-function thread.getChannel(name)
-    local c = channels[name]
-    if not c then c = setmetatable({ q = {}, first = 1, last = 0 }, Channel); channels[name] = c end
-    return c
+-- love.thread is the shared module (LOVE-WrapLua/love-functions/thread.lua): coroutines the main loop resumes once
+-- per frame. The hooks skip network threads (the PSP has no network), log errors and attach the debug watchers.
+do
+    local chunk = loadfile("LOVE-WrapLua/love-functions/thread.lua")
+    if not chunk then error("love_psp.lua needs LOVE-WrapLua/love-functions/thread.lua next to the EBOOT", 0) end
+    chunk()
 end
-function thread.newChannel() return setmetatable({ q = {}, first = 1, last = 0 }, Channel) end
--- LÖVE copies tables sent through a channel (the sender may keep mutating its table); functions/userdata pass by reference.
-local function chcopy(v, seen)
-    if type(v) ~= "table" or getmetatable(v) then return v end   -- LÖVE objects are shared, plain tables are copied
-    if seen[v] then return seen[v] end
-    local c = {}; seen[v] = c
-    for k, x in pairs(v) do c[chcopy(k, seen)] = chcopy(x, seen) end
-    return c
-end
-function Channel:push(v) self.last = self.last + 1; self.q[self.last] = chcopy(v, {}); return self.last end
-function Channel:supply(v) return self:push(v) end
-function Channel:pop()
-    if self.first > self.last then return nil end
-    local v = self.q[self.first]; self.q[self.first] = nil; self.first = self.first + 1
-    return v
-end
-function Channel:peek() if self.first > self.last then return nil end return self.q[self.first] end
-function Channel:getCount() return self.last - self.first + 1 end
-function Channel:clear() self.q = {}; self.first = 1; self.last = 0 end
-function Channel:demand(timeout)
-    while self.first > self.last do
-        if not coroutine.running() then return nil end
-        coroutine.yield()
-    end
-    return self:pop()
-end
-local Thread = {}; Thread.__index = Thread
-function thread.newThread(src)
-    if type(src) ~= "string" then  -- FileData / ByteData
-        local code = src:getString()
-        return setmetatable({ code = code, name = (src.getFilename and src:getFilename() or "thread"):sub(1, 40) }, Thread)
-    end
-    local code = src
-    if not src:find("\n") and love.filesystem.getInfo(src) then code = love.filesystem.read(src) end
-    return setmetatable({ code = code, name = src:sub(1, 40) }, Thread)
-end
-function Thread:start(...)
-    if self.code:find("https") then self.dead = true; return end  -- no network on the PSP
-    local chunk, err = loadstring(self.code, "=thread")
-    if not chunk then PSP_LOG("thread compile error: " .. tostring(err)); self.dead = true; return end
-    local env = setmetatable({}, { __index = _G })
-    setfenv(chunk, env)
-    local args = { ... }
-    self.co = coroutine.create(function() return chunk(unpack(args)) end)
-    PSP_THREAD_COS[self.co] = true
-    if PSP_MEMWATCH then debug.sethook(self.co, PSP_MEMWATCH, "", 20000) end
-    if PSP_HOOK then debug.sethook(self.co, function() PSP_LOG("[thread " .. self.name .. "]"); PSP_HOOK() end, "", 30000000) end
-    running[#running + 1] = self
-    self:_step()
-end
-function Thread:_step()
-    if self.dead or not self.co then return end
-    local ok, err = coroutine.resume(self.co)
-    if not ok then self.err = err; self.dead = true; PSP_LOG("thread error (" .. self.name .. "): " .. tostring(err)) end
-    if coroutine.status(self.co) == "dead" then self.dead = true end
-end
-function Thread:isRunning() return not self.dead end
-function Thread:getError() return self.err end
-function Thread:wait() end
-function thread._step() for i = 1, #running do running[i]:_step() end end
+local thread = love.thread
+lv1lua.threadHooks = {
+    accept = function(code) return not (code and code:find("https", 1, true)) end,
+    started = function(co, t)
+        if PSP_MEMWATCH then debug.sethook(co, PSP_MEMWATCH, "", 20000) end
+        if PSP_HOOK then debug.sethook(co, function() PSP_LOG("[thread " .. t.name:sub(1, 40) .. "]"); PSP_HOOK() end, "", 30000000) end
+    end,
+    failed = function(t, err) PSP_LOG("thread error (" .. t.name:sub(1, 40) .. "): " .. tostring(err)) end,
+}
 
 -- require("love.xxx") inside thread code
 -- (love.image/joystick/keyboard/mouse/touch are filled in later by the stubs section; resolve lazily)

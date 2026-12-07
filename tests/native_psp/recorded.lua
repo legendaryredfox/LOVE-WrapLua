@@ -1,0 +1,10 @@
+-- The `native` calls the contract cases inspect through N.calls / N.count / N.last. The mock records exactly these,
+-- and the on-device runner (device_boot.lua) wraps the same names of the real engine, so a case reads the same
+-- call log on both.
+return {
+    "push", "pop", "origin", "reset_stack", "translate", "scale", "rotate", "shear",
+    "tex_filter", "draw", "fill_poly", "fill_rect", "draw_mesh", "line", "prep_draw", "begin_frame", "clear",
+    "end_frame", "scissor", "blend", "font_draw", "cpu", "exit", "tex_mem", "palette", "canvas_set", "suppress",
+    "set_color", "canvas_new", "image_load", "image_from_rgba", "screen_rgba", "png_encode", "font_load", "hash",
+    "audio_new", "audio_play",
+}

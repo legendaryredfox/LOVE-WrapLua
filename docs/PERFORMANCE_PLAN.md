@@ -47,7 +47,9 @@ The 30 fps working target of the native phase is met (update 14.6 ms, draw 17.1 
 5. Thread/filesystem from the shared modules. Done 2026-11-29: the PSP-native row in `core/capabilities.lua`
    (key `PSPNative`; `love_psp.lua` reads it instead of keeping its own table), the native `hash`
    (`native/src/hash.c`, checked on the console build by `tests/games/hash`) and `love.joystick` (the shared
-   `joystick.lua` over `lv1lua.joystickState`, which `love_psp.lua` fills from the pad).
+   `joystick.lua` over `lv1lua.joystickState`, which `love_psp.lua` fills from the pad). `love.thread` done
+   2026-12-07: the native backend loads the shared `love-functions/thread.lua`, which took over its cooperative
+   model (threads resumed once per frame, `demand`/`supply` yield inside a thread). Left: filesystem.
 
 ### Overlay screens with the UI cache on and off (done 2026-11-29)
 
@@ -56,7 +58,7 @@ numbers are in `NATIVE_PSP_AUDIT.md` section 4. The diff is `lua tools/lovepsp.l
 screens are reached with `AUTOPLAY=screen:<name>` in `balatro_psp`. Opening the pack exposed a game-breaking bug that was not
 the cache: Lua 5.1's `math.randomseed` dropped fractional seeds, fixed in `love_psp.lua`.
 
-Next: item 5 (the PSP-native row in `core/capabilities.lua`), then the generic-cache and shadows-off decisions (items 2, 3).
+Next: item 5 (filesystem from the shared module), then the generic-cache and shadows-off decisions (items 2, 3).
 
 ## Status of the OneLua and other backends, 2026-11-17
 

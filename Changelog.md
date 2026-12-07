@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### 2026-12-07, branch `test/native-contract-on-device`
+
+- `lua tests/native_psp/device.lua [EBOOT.PBP]` runs the native PSP contract cases on the real engine in PPSSPP. The
+  mock and the on-device runner record the same calls (`tests/native_psp/recorded.lua`); the mock now records raw
+  arguments, returns a PNG signature from `png_encode` and shows the last cleared frame in `screen_rgba`, and the cases
+  no longer assert mock-only values. Result: 149 passed, 1 failed (save-folder listing case in PPSSPP), 12 skipped.
+- Fix, native PSP `ffi` shim: negative `int16_t`/`int32_t` values round-trip on the single precision EBOOT (-100000
+  came back as -100096).
+
 ### 2026-12-07, branch `feat/native-shared-filesystem`
 
 - The native PSP backend's `love.filesystem` is the shared `filesystem.lua`: `love_psp.lua` installs `lv1lua.fileio`

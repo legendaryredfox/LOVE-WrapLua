@@ -1,6 +1,12 @@
 -- Mock of the C module `native` (native/src/engine.c): records calls, real files via the shell.
 local M = { calls = {} }
-local function rec(name, ...) M.calls[#M.calls + 1] = { name, ... }; return nil end
+local RECORDED = {}
+for _, n in ipairs(dofile(os.getenv("TESTDIR") .. "/recorded.lua")) do RECORDED[n] = true end
+local function rec(name, ...)
+    assert(RECORDED[name], "mock records " .. name .. ", which tests/native_psp/recorded.lua does not list")
+    M.calls[#M.calls + 1] = { name, ... }
+    return nil
+end
 local function sh(cmd) local p = io.popen(cmd); local s = p:read("*a"); p:close(); return s end
 function M.count(name) local n = 0; for _, c in ipairs(M.calls) do if c[1] == name then n = n + 1 end end return n end
 function M.last(name) for i = #M.calls, 1, -1 do if M.calls[i][1] == name then return M.calls[i] end end end
@@ -36,7 +42,16 @@ function M.mul_matrix(a, b, c, d, e, f)
     local E, F = m[1] * e + m[3] * f + m[5], m[2] * e + m[4] * f + m[6]
     m = { A * a + C * b, B * a + D * b, A * c + C * d, B * c + D * d, E, F }
 end
-for _, n in ipairs({ "tex_filter", "draw", "fill_poly", "fill_rect", "draw_mesh", "line", "prep_draw", "begin_frame", "clear", "end_frame", "scissor", "blend", "font_draw", "cpu", "exit", "tex_mem", "palette", "canvas_set", "suppress" }) do
+-- The finished frame holds the clear colour of the frame end_frame closed, as the engine's does when nothing is drawn
+-- over it.
+local screen, drawing = "\0\0\0\255", "\0\0\0\255"
+local function byte(v) return string.char(math.floor((v or 0) * 255 + 0.5)) end
+function M.clear(r, g, b, a)
+    drawing = byte(r) .. byte(g) .. byte(b) .. "\255"
+    return rec("clear", r, g, b, a)
+end
+function M.end_frame(...) screen = drawing; return rec("end_frame", ...) end
+for _, n in ipairs({ "tex_filter", "draw", "fill_poly", "fill_rect", "draw_mesh", "line", "prep_draw", "begin_frame", "scissor", "blend", "font_draw", "cpu", "exit", "tex_mem", "palette", "canvas_set", "suppress" }) do
     M[n] = function(...) return rec(n, ...) end
 end
 local cr, cg, cb, ca = 1, 1, 1, 1
@@ -82,19 +97,18 @@ function M.image_load(p)
     return { tex = p }, 32, 16
 end
 function M.image_from_rgba(w, h, str)
-    rec("image_from_rgba", w, h, #str)
+    rec("image_from_rgba", w, h, str)
     if #str ~= w * h * 4 then return nil, "bad size" end
-    M.last_rgba = str
     return { tex = "rgba", data = str, w = w }
 end
 function M.screen_rgba()
     rec("screen_rgba")
-    return string.rep("\1\2\3\255", 480 * 272)
+    return string.rep(screen, 480 * 272)
 end
 function M.png_encode(w, h, str)
-    rec("png_encode", w, h, #str)
+    rec("png_encode", w, h, str)
     if #str ~= w * h * 4 then return nil, "bad size" end
-    return "PNG" .. w .. "x" .. h .. ":" .. str
+    return "\137PNG" .. w .. "x" .. h .. ":" .. str
 end
 function M.tex_pixel(t, x, y)
     if t.data then

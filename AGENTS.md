@@ -223,6 +223,13 @@ GitHub Actions (`.github/workflows/ci.yml`) runs the suite on lua 5.1 / 5.3 /
 5.4 / luajit. Run it locally on at least lua5.1, lua5.4 and luajit before every
 commit.
 
+`tests/native_psp_test.lua` runs the native PSP backend's contract cases (`tests/native_psp/cases.lua`) against
+`mock_native.lua`. `lua tests/native_psp/device.lua [EBOOT.PBP]` runs the same cases on the real engine in PPSSPP
+(RetroArch core under xvfb, needs ffmpeg): a test package boots `tests/native_psp/device_boot.lua`, which records the
+calls `tests/native_psp/recorded.lua` lists and skips cases that need a mock-only control (pad injection, the audio
+clock, the canvas pool). Run it after changing `love_psp.lua`, `psp_ffi.lua` or the engine; write cases that hold on
+both (no mock-only values such as its font metric or exact doubles: the default EBOOT runs single precision numbers).
+
 ### Performance tools
 
 `tests/bench/` counts VM instructions and bytes on the mocks (Lua 5.1 count hook; a console runs about 3M

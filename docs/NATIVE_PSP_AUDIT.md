@@ -244,6 +244,13 @@ Open, in order:
 - Heap: the PSP gives Lua about 40 to 45 MB, shared with textures and C allocations. "not enough memory" with no
   traceback is the symptom.
 - Verified only in PPSSPP. A run on real hardware has not happened.
+- Contract cases on the real engine (2026-12-07, `lua tests/native_psp/device.lua`): 149 pass, 12 skipped (pad, audio
+  clock and canvas pool are mock-only controls), 1 fails. The first run found a real bug: `psp_ffi.lua` built
+  negative int16/int32 values through `v + 2^32`, which single precision numbers cannot hold (-100000 came back as
+  -100096); fixed by working on the complement. Open: in PPSSPP `native.listdir` on the save folder returns upper
+  case 8.3 names (`HELLO.TXT`, `NEW.LOG`, `A`) for files the game wrote in lower case, so `getDirectoryItems` on the
+  save folder does not match what was written. The game folder is listed from the manifest and is not affected. Not
+  yet known whether a real memory stick does the same.
 - `PSP_LARGE_MEMORY` and `BUILD_PRX` are set; EBOOT size is about 690 KB.
 - Balatro and Gravity Circuit are the only validators. Neither is committed anywhere; the bench harness
   depends on a local Steam copy.

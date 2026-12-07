@@ -56,95 +56,44 @@ end
 love._backend = lv1lua.core.capabilities("PSPNative")
 
 -- ------------------------------------------------------------------ filesystem
-local fs = {}
-love.filesystem = fs
-PSP_FSCOUNT = {}
-
-local function exists(p) return N.stat(p) ~= nil end
-local function resolve(path)
-    path = path:gsub("^/", "")
-    if exists(SAVE .. path) then return SAVE .. path end
-    if exists(GAME .. path) then return GAME .. path end
-    return nil
-end
-local function ensure_dirs(path)
-    local dir = ""
-    for part in path:gmatch("([^/]+)/") do
-        dir = dir .. part .. "/"
-        if not exists(SAVE .. dir) then N.mkdir(SAVE .. dir) end
-    end
-end
-fs.getSaveDirectory = function() return SAVE end
-fs.getSourceBaseDirectory = function() return "." end
-fs.getWorkingDirectory = function() return "." end
-fs.setIdentity = function() end
-fs.getIdentity = function() return CFG.identity or "love" end
-fs.isFused = function() return false end
-function fs.read(path, size)
-    local p = resolve(path)
-    if not p then return nil, "Could not open file " .. tostring(path) end
-    local f = io.open(p, "rb"); if not f then return nil, "Could not open file " .. p end
-    local data = size and f:read(size) or f:read("*a")
-    f:close()
-    return data, #data
-end
-function fs.write(path, data)
-    ensure_dirs(path)
-    local f = io.open(SAVE .. path, "wb"); if not f then return false, "cannot write " .. path end
-    f:write(data); f:close(); return true
-end
-function fs.append(path, data)
-    ensure_dirs(path)
-    local f = io.open(SAVE .. path, "ab")
-    if not f then f = io.open(SAVE .. path, "wb") end   -- the emulator host FS cannot append to a missing file
-    if not f then return false, "cannot append " .. path end
-    f:write(data); f:close(); return true
-end
-function fs.getInfo(path, filter)
-    local p = resolve(path)
-    if not p then return nil end
-    local kind, size, mtime = N.stat(p)
-    if filter and filter ~= kind then return nil end
-    return { type = kind, size = size, modtime = mtime }
-end
-function fs.createDirectory(path)
-    ensure_dirs(path .. "/")
-    return true
-end
-function fs.remove(path)
-    local p = SAVE .. path
-    return exists(p) and N.remove(p) or false
-end
+-- love.filesystem is the shared module (LOVE-WrapLua/filesystem.lua) over these hooks: one stat answers existence,
+-- kind, size and date, and the game folder is listed from the build manifest, which keeps the real file-name case
+-- (the emulator host FS reports 8.3 names in upper case).
+lv1lua.mode = lv1lua.mode or "PSPNative"
+lv1lua.dataloc = lv1lua.dataloc or ""
+lv1lua.loveconf = lv1lua.loveconf or { identity = CFG.identity or "love" }
 local manifest
 do local f = loadfile("manifest.lua"); if f then manifest = f() end end
-function fs.getDirectoryItems(path)
-    local seen, out = {}, {}
-    path = path:gsub("/$", "")
-    -- the game dir comes from the build manifest (correct file-name case), the save dir from the device
-    local mlist = manifest and manifest[path]
-    if mlist then for _, n in ipairs(mlist) do seen[n] = true; out[#out + 1] = n end
-    elseif not manifest then
-        local list = N.listdir(GAME .. path)
-        if list then for _, n in ipairs(list) do seen[n] = true; out[#out + 1] = n end end
-    end
-    local list = N.listdir(SAVE .. path)
-    if list then
-        for _, n in ipairs(list) do if not seen[n] then seen[n] = true; out[#out + 1] = n end end
-    end
-    table.sort(out)
-    return out
+lv1lua.fileio = {
+    open = function(path, mode)
+        local f, err = io.open(path, mode)
+        -- the emulator host FS cannot append to a missing file
+        if not f and mode == "ab" then f, err = io.open(path, "wb") end
+        return f, err
+    end,
+    loadfile = loadfile,
+    stat = N.stat,
+    exists = function(path) return N.stat(path) ~= nil end,
+    isDir = function(path) return N.stat(path) == "directory" end,
+    list = function(dir)
+        local rel = manifest and dir:match("^" .. GAME .. "(.*)$")
+        if rel then return manifest[(rel:gsub("/+$", ""))] or {} end
+        return N.listdir(dir)
+    end,
+    mkdir = function(path) N.mkdir(path); return N.stat(path) == "directory" end,
+    remove = function(path) return N.stat(path) ~= nil and N.remove(path) or false end,
+    saveDirectory = function() return SAVE end,
+}
+lv1lua.exists = lv1lua.fileio.exists
+love.filesystem = {}
+do
+    local chunk = loadfile("LOVE-WrapLua/filesystem.lua")
+    if not chunk then error("love_psp.lua needs LOVE-WrapLua/filesystem.lua next to the EBOOT", 0) end
+    chunk()
 end
-function fs.load(path)
-    local p = resolve(path)
-    if not p then return nil, "Could not open file " .. tostring(path) end
-    return loadfile(p)
-end
-function fs.lines(path)
-    local data = fs.read(path) or ""
-    return data:gmatch("([^\n]*)\n?")
-end
-fs.mount = function() return true end
-fs.unmount = function() return true end
+local fs = love.filesystem
+local resolve = lv1lua.core.resolvePath
+PSP_FSCOUNT = {}
 for _, name in ipairs({ "read", "write", "append", "getInfo", "createDirectory", "remove", "getDirectoryItems", "load" }) do
     local orig = fs[name]
     fs[name] = function(a, ...)
@@ -1202,21 +1151,11 @@ do
     g.flushBatch = noop
     -- an inert fallback for a host that does not load extras.lua; extras.lua replaces it with the shared ParticleSystem
     g.newParticleSystem = function() return setmetatable({ _stub = true }, { __index = function() return noop end }) end
-    love.filesystem.getRealDirectory = function() return GAME end
-    love.filesystem.newFileData = function(data, name)
-        if name == nil then  -- newFileData(filepath)
-            local path = data
-            data = love.filesystem.read(path)
-            if not data then error("Could not open file " .. tostring(path), 2) end
-            name = path
-        end
-        local fd = { _data = data }
-        function fd:getString() return data end
-        function fd:getSize() return #data end
-        function fd:getFilename() return name end
-        function fd:getPointer() return data end  -- the ffi shim (psp_ffi.lua) accepts a Lua string as a pointer
-        function fd:type() return "FileData" end
-        function fd:release() end
+    -- the ffi shim (psp_ffi.lua) takes a Lua string as a pointer
+    local newFileData = love.filesystem.newFileData
+    love.filesystem.newFileData = function(...)
+        local fd = newFileData(...)
+        fd.getPointer = fd.getString
         return fd
     end
     love.image = love.image or {}

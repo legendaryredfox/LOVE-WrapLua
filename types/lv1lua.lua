@@ -22,6 +22,9 @@ lv1luaconf = {}
 ---@field polygonCacheStats fun(): {hit: integer, miss: integer, skipped: integer}
 ---@field pumpTextInput? fun() 3DS only: shows the keyboard while it is open.
 ---@field tickVibration? fun(elapsed: number) Stops a timed vibration.
+---@field resolvePath fun(file: string): string|nil Real path of a game-relative name: the save folder first, then mounts and the game folder.
+---@field dropFilesystemCache fun() Forgets every cached save-folder answer.
+---@field closeOpenFiles fun() Closes every newFile handle still open (love.event.quit).
 
 ---@class lv1lua.Gfx
 ---@field transform table The software transform stack (core/transform.lua).
@@ -37,6 +40,17 @@ lv1luaconf = {}
 ---@field flushText? fun() 3DS: prints the text queued during the frame.
 ---@field takeScreenshot? fun() lpp-vita only.
 ---@field pendingShot? {path: string, format: integer} lpp-vita only.
+
+---@class lv1lua.FileIO
+---@field open fun(path: string, mode: string): file*|nil, string?
+---@field loadfile fun(path: string): function|nil, string?
+---@field exists? fun(path: string): boolean
+---@field isDir? fun(path: string): boolean
+---@field list? fun(dir: string): string[]|nil
+---@field mkdir? fun(path: string): boolean
+---@field remove? fun(path: string): boolean
+---@field stat? fun(path: string): ("file"|"directory")|nil, number?, number? Kind, size and modtime in one call.
+---@field saveDirectory? fun(identity: string): string The save folder for an identity.
 
 ---@class lv1lua.ThreadHooks
 ---@field accept? fun(code: string|nil): boolean Return false to skip the thread (code is nil for a file only love.filesystem.load can read).
@@ -59,7 +73,7 @@ lv1luaconf = {}
 ---@field gfx lv1lua.Gfx
 ---@field core lv1lua.Core
 ---@field util table
----@field fileio? table File seam (3DS rebinds io).
+---@field fileio? lv1lua.FileIO File seam (3DS rebinds io; the native PSP backend answers through its C calls).
 ---@field threadHooks? lv1lua.ThreadHooks Backend hooks love.thread reads when a thread starts.
 ---@field draw fun() Defined by a backend's whileloop: one frame of love.draw.
 ---@field update fun() Defined by a backend's whileloop: the fixed update slices.

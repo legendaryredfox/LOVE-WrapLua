@@ -196,18 +196,19 @@ One shared Source (`core/audio.lua`); each backend supplies only native hooks.
 
 | Function | Notes |
 |---|---|
-| read / write / append | ✓ save directory first, then the game directory |
+| read / write / append | ✓ save directory first, then the game directory; `write`/`append` make missing parent folders; a leading `/` names the same file |
 | lines | ✓ strips `\n` and `\r\n`, no empty line after a final newline |
 | load | ✓ |
-| getInfo(file, filtertype) | ✓ real `size`; `type` tells file from directory; `modtime` is 0 (no SDK exposes a file date) |
+| getInfo(file, filtertype) | ✓ real `size`; `type` tells file from directory; `modtime` is the file date on the native PSP backend, 0 elsewhere (no other SDK exposes one) |
 | isFile / isDirectory | ✓ |
-| remove / createDirectory | ✓ |
+| remove / createDirectory | ✓ `createDirectory` makes every missing level |
 | getDirectoryItems | ✓ merges the game and save directories, sorted, no duplicates |
-| newFile(name, mode) | ✓ opens straight away when a mode is given; open handles are closed at `love.event.quit` |
-| newFileData | ✓ |
+| newFile(name, mode) | ✓ opens straight away when a mode is given (`nil`, error when it cannot); File has `open`, `close`, `read`, `write`, `lines`, `seek`, `tell`, `isEOF`, `getSize`, `flush`, `getMode`; open handles are closed at `love.event.quit` |
+| newFileData | ✓ `(contents, name)` or `(path)`, which reads the file |
 | getIdentity / setIdentity | ✓ |
 | getSaveDirectory / getUserDirectory / getAppdataDirectory | ✓ |
-| getWorkingDirectory / getRealDirectory / getSourceBaseDirectory | ✓ |
+| getWorkingDirectory / getRealDirectory / getSourceBaseDirectory / getSource | ✓ |
+| getRequirePath / setRequirePath / getCRequirePath / setCRequirePath | stored only: `require` always resolves into `game/` |
 | mount / unmount | ✓ directories only (looked up in the save folder, then the game folder); a zip archive returns `false` |
 | isFused | `true` |
 
@@ -218,7 +219,7 @@ forgets every save answer.
 
 Save locations: Vita `ux0:/data/<identity>/savedata/`, 3DS
 `/3ds/data/<identity>/`, PSP `ms0:/PSP/GAME/LOVE-WrapLua/savedata/`, PS3
-`<game folder>/savedata/`. On the Vita and 3DS `setIdentity` moves the save
+`<game folder>/savedata/`, native PSP `save/` beside the EBOOT. On the Vita and 3DS `setIdentity` moves the save
 directory; the PSP and PS3 keep one folder beside the game.
 
 ---

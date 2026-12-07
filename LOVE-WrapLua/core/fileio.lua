@@ -15,6 +15,7 @@
 -- differently, and the generic fallbacks there probe through `open`):
 --
 --   exists(path)  isDir(path)  list(dir) -> names  mkdir(path)  remove(path)
+--   stat(path) -> kind, size, modtime    saveDirectory(identity) -> save folder
 
 lv1lua.fileio = lv1lua.fileio or {}
 local fileio = lv1lua.fileio

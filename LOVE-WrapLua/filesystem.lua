@@ -22,6 +22,7 @@ end
 -- data (Vita, 3DS), as LOVE's does; the PSP and PS3 builds keep one folder
 -- beside the game, which a single-game install does not need to split.
 local function saveDirectory(identity)
+    if fileio().saveDirectory then return fileio().saveDirectory(identity) end
     if lv1lua.isPSP then return "ms0:/PSP/GAME/LOVE-WrapLua/savedata/" end
     if lv1lua.mode == "PS3" then return lv1lua.dataloc .. "savedata/" end
     -- Not under dataloc: a 3DS CIA runs from romfs:/, which is read-only.
@@ -51,6 +52,8 @@ makeSaveDirectory()
 -- (checked first, so a saved file shadows the shipped one, as LOVE does) or the
 -- read-only game directory.
 local function savePath(file) return lv1lua.saveloc .. file end
+-- LOVE names are relative to the roots; a leading "/" names the same file.
+local function clean(file) return (file:gsub("^/+", "")) end
 local function gamePath(file) return lv1lua.dataloc .. "game/" .. file end
 
 -- Each native stat or listing costs about 11 ms on OneLua in PPSSPP, so answers are kept. The game
@@ -67,7 +70,15 @@ local function meta(path, inSave)
     local m = inSave and saveMeta or gameMeta
     local e = m[path]
     if not e then
-        e = { exists = lv1lua.exists(path) and true or false }
+        local stat = fileio().stat
+        if stat then
+            -- One native call answers existence, kind, size and date.
+            local kind, size, modtime = stat(path)
+            e = { exists = kind ~= nil, dir = kind == "directory", size = kind == "file" and size or nil,
+                  modtime = modtime }
+        else
+            e = { exists = lv1lua.exists(path) and true or false }
+        end
         m[path] = e
     end
     return e
@@ -98,6 +109,7 @@ local function resolveMounted(list, file)
 end
 
 local function resolve(file)
+    file = clean(file)
     local sp = savePath(file)
     if meta(sp, true).exists then return sp, true end
     local path, inSave, m = resolveMounted(mountsFront, file)
@@ -108,6 +120,8 @@ local function resolve(file)
     if path then return path, inSave, m end
     return nil
 end
+
+lv1lua.core.resolvePath = function(file) return (resolve(file)) end
 
 -- Directory test. Each SDK exposes a different subset, so the native call is
 -- probed; the fallback is "it exists but cannot be opened as a byte stream",
@@ -187,8 +201,12 @@ function love.filesystem.read(file, size)
     return contents, contents and #contents or 0
 end
 
+local ensureParents
+
 function love.filesystem.write(file, data, size)
     local mode = lv1lua.mode == "PS3" and "w+" or "wb"
+    file = clean(file)
+    ensureParents(file)
     dropSaveCache()
     local f = open(lv1lua.saveloc..file, mode)
     if not f then return false, "Cannot open for writing" end
@@ -199,6 +217,8 @@ function love.filesystem.write(file, data, size)
 end
 
 function love.filesystem.append(file, data, size)
+    file = clean(file)
+    ensureParents(file)
     dropSaveCache()
     local f = open(lv1lua.saveloc..file, "ab")
     if not f then return false, "Cannot open for appending" end
@@ -218,9 +238,9 @@ function love.filesystem.isDirectory(path)
     return full ~= nil and isDirPath(full, inSave)
 end
 
--- LOVE's getInfo. `size` is the real byte count for a file; `modtime` stays 0
--- because no SDK here exposes a file date, and inventing one would break the
--- "newer than" comparisons games use it for.
+-- LOVE's getInfo. `size` is the real byte count for a file; `modtime` is the
+-- date a fileio.stat hook reports, else 0: most SDKs here expose no file date,
+-- and inventing one would break the "newer than" comparisons games use it for.
 function love.filesystem.getInfo(file, filtertype)
     local path, inSave = resolve(file)
     if not path then return nil end
@@ -230,7 +250,7 @@ function love.filesystem.getInfo(file, filtertype)
 
     return { type    = ftype,
              size    = ftype == "file" and (fileSize(path, inSave) or 0) or 0,
-             modtime = 0 }
+             modtime = meta(path, inSave).modtime or 0 }
 end
 
 function love.filesystem.load(file)
@@ -238,6 +258,7 @@ function love.filesystem.load(file)
 end
 
 function love.filesystem.remove(file)
+    file = clean(file)
     dropSaveCache()
     if lv1lua.mode == "OneLua" then
         return files.delete(lv1lua.saveloc..file)
@@ -249,9 +270,7 @@ function love.filesystem.remove(file)
     return false
 end
 
-function love.filesystem.createDirectory(path)
-    dropSaveCache()
-    local full = lv1lua.saveloc..path
+local function makeDirectory(full)
     if lv1lua.mode == "OneLua" then
         if not files.exists(full) then files.mkdir(full) end
         return true
@@ -262,6 +281,27 @@ function love.filesystem.createDirectory(path)
         return fileio().mkdir(full)
     end
     return false
+end
+
+-- Recursive, as LOVE's: every missing level is made.
+function love.filesystem.createDirectory(path)
+    path = clean(path):gsub("/+$", "")
+    dropSaveCache()
+    local ok, dir = true, ""
+    for part in path:gmatch("[^/]+") do
+        dir = dir .. part
+        local full = lv1lua.saveloc .. dir
+        if lv1lua.exists(full) then ok = true else ok = makeDirectory(full) end
+        dir = dir .. "/"
+    end
+    dropSaveCache()
+    return ok
+end
+
+-- A write into a folder that is not there yet makes the folder first.
+function ensureParents(file)
+    local dir = file:match("^(.*)/[^/]*$")
+    if dir and not meta(savePath(dir), true).exists then love.filesystem.createDirectory(dir) end
 end
 
 -- Both roots are listed and merged: a game writes into the save directory and
@@ -294,6 +334,7 @@ local function mountContribution(m, path, out)
 end
 
 function love.filesystem.getDirectoryItems(path)
+    path = clean(path):gsub("/+$", "")
     local game, save = gameLists[path], saveLists[path]
     if not game then
         game = listNative(gamePath(path)) or {}
@@ -336,59 +377,145 @@ function love.filesystem.lines(file)
     end
 end
 
+-- ── File ─────────────────────────────────────────────────────────
+local File = {}
+File.__index = File
+
+local function openFor(name, mode)
+    if mode == "r" then
+        local path = resolve(name)
+        if not path then return nil end
+        return open(path, "rb")
+    end
+    ensureParents(name)
+    dropSaveCache()
+    return open(savePath(name), mode == "a" and "ab" or "wb")
+end
+
+function File:open(mode)
+    if self._handle then return false, "File is already open" end
+    if mode ~= "r" and mode ~= "w" and mode ~= "a" then error("Invalid file mode: " .. tostring(mode), 2) end
+    local handle = openFor(self._name, mode)
+    if not handle then return false, "Could not open file " .. self._name end
+    self._handle, self._mode, self._writes = handle, mode, mode ~= "r"
+    _openFiles[self] = true
+    return true
+end
+
+function File:close()
+    if self._handle then self._handle:close(); self._handle = nil end
+    if self._writes then dropSaveCache() end
+    self._mode, self._writes = "c", false
+    _openFiles[self] = nil
+    return true
+end
+
+function File:isOpen() return self._handle ~= nil end
+function File:getMode() return self._mode end
+function File:getFilename() return self._name end
+
+function File:getSize()
+    if not self._handle then
+        local info = love.filesystem.getInfo(self._name)
+        return info and info.size or 0
+    end
+    local cur = self._handle:seek()
+    local size = self._handle:seek("end")
+    self._handle:seek("set", cur)
+    return size
+end
+
+-- read(bytes) or LOVE 11's read(container, bytes); returns the data and its size.
+function File:read(a, b)
+    if not self._handle or self._mode ~= "r" then return nil, "File is not opened for reading" end
+    if type(a) == "string" and a ~= "all" then a = b end
+    local data
+    if a == nil or a == "all" then data = self._handle:read("*a") else data = self._handle:read(a) end
+    data = data or ""
+    return data, #data
+end
+
+function File:write(data, size)
+    if not self._handle or self._mode == "r" then return false, "File is not opened for writing" end
+    if type(data) ~= "string" then data = data:getString() end
+    if size then data = data:sub(1, size) end
+    dropSaveCache()
+    self._handle:write(data)
+    return true
+end
+
+-- Reads the rest of the file once and splits it: the 3DS file adapter has no line reads.
+function File:lines()
+    if not self._handle then return function() end end
+    local rest = self._handle:read("*a") or ""
+    local pos = 1
+    return function()
+        if pos > #rest then return nil end
+        local nl = rest:find("\n", pos, true)
+        local line = rest:sub(pos, (nl or #rest + 1) - 1)
+        pos = (nl or #rest) + 1
+        return (line:gsub("\r$", ""))
+    end
+end
+
+function File:seek(pos)
+    if not self._handle then return false end
+    return self._handle:seek("set", pos) ~= nil
+end
+
+function File:tell() return self._handle and self._handle:seek() or -1 end
+
+function File:isEOF()
+    if not self._handle then return true end
+    local here = self._handle:seek()
+    local size = self._handle:seek("end")
+    self._handle:seek("set", here)
+    return here >= size
+end
+
+function File:flush()
+    if self._handle and self._handle.flush then self._handle:flush() end
+    return true
+end
+
+function File:setBuffer() return true end
+function File:getBuffer() return "none", 0 end
+function File:release() self:close(); return true end
+function File:type() return "File" end
+function File:typeOf(t) return t == "File" or t == "Object" end
+
+-- LOVE opens the file straight away when a mode is given and returns nil and the error when it cannot.
 function love.filesystem.newFile(filename, mode)
-    local file = { _name = filename, _mode = mode or "c" }
-    function file:open(m)
-        self._mode = m
-        local luaMode = ({r="rb", w="wb", a="ab"})[m] or "rb"
-        local path = lv1lua.saveloc..self._name
-        if m == "r" and not lv1lua.exists(path) then
-            path = lv1lua.dataloc.."game/"..self._name
-        end
-        if m ~= "r" then dropSaveCache() end
-        self._handle = open(path, luaMode)
-        if self._handle then _openFiles[self] = true end
-        self._writes = m ~= "r"
-        return self._handle ~= nil
+    local file = setmetatable({ _name = clean(filename), _mode = "c" }, File)
+    if mode and mode ~= "c" then
+        local ok, err = file:open(mode)
+        if not ok then return nil, err end
     end
-    function file:read(size)
-        if not self._handle then return nil end
-        return size and self._handle:read(size) or self._handle:read("*a")
-    end
-    function file:write(data)
-        if self._handle then
-            if self._writes then dropSaveCache() end
-            self._handle:write(data)
-        end
-    end
-    function file:seek(pos)   if self._handle then self._handle:seek("set", pos) end end
-    function file:tell()      return self._handle and self._handle:seek() or 0 end
-    function file:close()
-        if self._handle then self._handle:close(); self._handle = nil end
-        if self._writes then dropSaveCache() end
-        _openFiles[self] = nil
-    end
-    function file:getSize()
-        if not self._handle then return 0 end
-        local cur = self._handle:seek()
-        local sz  = self._handle:seek("end")
-        self._handle:seek("set", cur)
-        return sz
-    end
-    function file:isOpen()   return self._handle ~= nil end
-    function file:getFilename() return self._name end
-    function file:getMode()  return self._mode end
-    -- LOVE opens the file straight away when a mode is given; "c" is closed.
-    if mode and mode ~= "c" then file:open(mode) end
     return file
 end
 
+-- ── FileData ─────────────────────────────────────────────────────
+local FileData = {}
+FileData.__index = FileData
+
+function FileData:getString() return self._contents end
+function FileData:getSize() return #self._contents end
+function FileData:getFilename() return self._name end
+function FileData:getExtension() return self._name and self._name:match("%.([^%./]+)$") or "" end
+function FileData:release() return true end
+function FileData:type() return "FileData" end
+function FileData:typeOf(t) return t == "FileData" or t == "Data" or t == "Object" end
+
+-- newFileData(contents, name) or newFileData(path), which reads the file.
 function love.filesystem.newFileData(contents, name)
-    return { _contents = contents, _name = name,
-        getString  = function(self) return self._contents end,
-        getSize    = function(self) return #self._contents end,
-        getFilename= function(self) return self._name end,
-    }
+    if name == nil and type(contents) == "string" then
+        local data = love.filesystem.read(contents)
+        if not data then error("Could not open file " .. contents, 2) end
+        contents, name = data, contents
+    elseif type(contents) ~= "string" and contents and contents.getString then
+        contents = contents:getString()
+    end
+    return setmetatable({ _contents = contents, _name = name }, FileData)
 end
 
 local function normalisePoint(point)
@@ -462,6 +589,16 @@ function love.filesystem.getRealDirectory(file)
     if inSave then return lv1lua.saveloc end
     return lv1lua.dataloc.."game/"
 end
+
+function love.filesystem.getSource() return lv1lua.dataloc .. "game/" end
+function love.filesystem.setSource() end
+
+-- require resolves into game/ (core/require.lua); the paths are kept for games that read them back.
+local requirePath, cRequirePath = "?.lua;?/init.lua", "??"
+function love.filesystem.getRequirePath() return requirePath end
+function love.filesystem.setRequirePath(p) requirePath = p end
+function love.filesystem.getCRequirePath() return cRequirePath end
+function love.filesystem.setCRequirePath(p) cRequirePath = p end
 
 function love.filesystem.getSourceBaseDirectory()
     return lv1lua.dataloc

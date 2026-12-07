@@ -154,7 +154,7 @@ that backend, so calling it errors.
 | love.keyboard | full | full | full | full | full | edge-triggered press/release, optional key repeat, `isDown(k1, k2, ...)` |
 | love.joystick | full | full | full | full | full | one virtual gamepad: axes, buttons and the d-pad hat are filled every frame |
 | love.touch / love.mouse | full | none | none | none | none | Vita front touchscreen, OneLua only; every touch and mouse callback fires, and the first finger is mouse button 1 |
-| love.filesystem | full | full | full | full | full | `mount`/`unmount` are stubs; `modtime` is 0; 3DS goes through `System.openFile` (lpp-3ds replaces `io`) |
+| love.filesystem | full | full | full | full | full | `mount`/`unmount` directories only; `modtime` is 0 except on the native PSP; 3DS goes through `System.openFile` (lpp-3ds replaces `io`) |
 | love.math | full | full | full | full | full | own RNG, Perlin 1D to 4D, 2D affine transforms, triangulate |
 | love.data | full | full | full | full | full | real hash and deflate/zlib; `pack`/`unpack` need Lua 5.3 |
 | love.timer | full | full | full | full | full | Fixed-timestep updates (`lv1luaconf.updaterate`); PS3 has no timer, so its frame time is assumed and `getTime` is the frame clock |

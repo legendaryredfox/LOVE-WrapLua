@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### 2026-12-07, branch `feat/native-shared-filesystem`
+
+- The native PSP backend's `love.filesystem` is the shared `filesystem.lua`: `love_psp.lua` installs `lv1lua.fileio`
+  hooks (`native.stat`, `listdir` through the build manifest, `mkdir`, `remove`, the `save/` folder) and loads it, so the
+  native backend gains the lookup cache, `mount`/`unmount` and `getRealDirectory` per file. Packages and the Balatro
+  build ship `filesystem.lua`. Balatro bench unchanged (31.7 fps in PPSSPP), saves written and read back.
+- Shared `love.filesystem`, every backend: `createDirectory` makes every missing level and `write`/`append` make the
+  missing parent folders; a leading `/` names the same file; `getInfo` reports the file date where a `fileio.stat`
+  hook gives one (native PSP); `newFile` returns a File object with `lines`, `isEOF`, `flush`, mode checks and
+  `type`, and `nil, error` when it cannot open; `newFileData(path)` reads the file; `getSource` and the require-path
+  getters and setters exist. `isFused` is `true` on the native PSP backend too (it said `false`).
+
 ### 2026-12-07, branch `feat/native-shared-thread`
 
 - `love.thread` is cooperative on every backend: `start` runs a thread until it yields or ends and the main loop resumes

@@ -540,5 +540,126 @@ end)
 
 os.execute("rm -rf " .. ROOT)
 
+-- ── A backend that answers through lv1lua.fileio hooks (the native PSP one) ──
+-- stat gives kind, size and modtime in one call, saveDirectory picks the save folder, list and mkdir are native.
+dofile("tests/mock_common.lua")
+local NROOT = "/tmp/lwl_hooks_" .. tostring(os.time()) .. "/"
+os.execute("mkdir -p " .. NROOT .. "game/sub " .. NROOT .. "save")
+local function put(path, data) local f = io.open(NROOT .. path, "wb"); f:write(data); f:close() end
+put("game/hello.txt", "hi\n")
+put("game/sub/x.lua", "return 7")
+local statCalls = 0
+lv1lua.mode = "PSPNative"
+lv1lua.dataloc = NROOT
+lv1lua.loveconf = { identity = "hooks" }
+lv1lua.fileio = {
+    open = io.open,
+    loadfile = loadfile,
+    stat = function(path)
+        statCalls = statCalls + 1
+        local p = io.popen("stat -c '%F %s %Y' '" .. path .. "' 2>/dev/null")
+        local out = p:read("*a"); p:close()
+        local size, mt = out:match("(%d+) (%d+)%s*$")
+        if not size then return nil end
+        return out:find("^directory") and "directory" or "file", tonumber(size), tonumber(mt)
+    end,
+    list = function(dir)
+        local t = {}
+        local p = io.popen("ls -A '" .. dir .. "' 2>/dev/null")
+        for n in p:read("*a"):gmatch("[^\n]+") do t[#t + 1] = n end
+        p:close()
+        return t
+    end,
+    mkdir = function(path) return os.execute("mkdir '" .. path .. "' 2>/dev/null") end,
+    remove = function(path) return os.remove(path) ~= nil end,
+    saveDirectory = function(identity) return NROOT .. "save/" end,
+}
+lv1lua.exists = function(path) return lv1lua.fileio.stat(path) ~= nil end
+dofile("LOVE-WrapLua/filesystem.lua")
+local fs = love.filesystem
+
+T.describe("love.filesystem over fileio hooks", function()
+    T.it("saveDirectory hook sets the save folder", function()
+        T.eq(fs.getSaveDirectory(), NROOT .. "save/")
+    end)
+
+    T.it("getInfo takes size and modtime from one stat", function()
+        statCalls = 0
+        local info = fs.getInfo("hello.txt")
+        T.eq(info.type, "file"); T.eq(info.size, 3)
+        T.ok(info.modtime > 0, "real modtime")
+        local calls = statCalls
+        fs.getInfo("hello.txt")
+        T.eq(statCalls, calls, "second getInfo is cached")
+    end)
+
+    T.it("a leading slash names the same file", function()
+        T.eq(fs.read("/hello.txt"), "hi\n")
+        T.eq(#fs.getDirectoryItems("/sub/"), 1)
+    end)
+
+    T.it("createDirectory makes every missing level", function()
+        T.ok(fs.createDirectory("a/b/c"))
+        T.eq(fs.getInfo("a/b/c").type, "directory")
+    end)
+
+    T.it("write and append make the parent directories", function()
+        T.ok(fs.write("p/q/r.txt", "1"))
+        T.ok(fs.append("p/q/r.txt", "2"))
+        T.eq(fs.read("p/q/r.txt"), "12")
+        T.ok(fs.append("n/new.log", "x"))
+        T.eq(fs.read("n/new.log"), "x")
+    end)
+
+    T.it("lv1lua.core.resolvePath gives the real path, save first", function()
+        T.eq(lv1lua.core.resolvePath("hello.txt"), NROOT .. "game/hello.txt")
+        fs.write("hello.txt", "mine")
+        T.eq(lv1lua.core.resolvePath("hello.txt"), NROOT .. "save/hello.txt")
+        fs.remove("hello.txt")
+        T.ok(lv1lua.core.resolvePath("nope.txt") == nil)
+    end)
+
+    T.it("newFileData(path) reads the file", function()
+        local fd = fs.newFileData("sub/x.lua")
+        T.eq(fd:getString(), "return 7"); T.eq(fd:getFilename(), "sub/x.lua")
+        T.eq(fd:type(), "FileData"); T.ok(fd:typeOf("Data"))
+        T.nok(pcall(fs.newFileData, "missing.bin"))
+    end)
+
+    T.it("File: modes, lines, EOF, errors", function()
+        local f = fs.newFile("note.txt", "w")
+        T.ok(f:isOpen()); T.eq(f:getMode(), "w")
+        T.ok(f:write("hello\nworld")); f:close()
+        T.eq(f:getMode(), "c")
+        local r = fs.newFile("note.txt")
+        T.nok(r:isOpen()); T.ok(r:open("r"))
+        local lines = {}
+        for l in r:lines() do lines[#lines + 1] = l end
+        T.eq(#lines, 2); T.eq(lines[2], "world")
+        T.ok(r:isEOF())
+        T.nok(r:open("r"), "already open")
+        r:close()
+        local a = fs.newFile("note.txt", "a"); a:write("!"); a:close()
+        T.eq(fs.read("note.txt"), "hello\nworld!")
+        T.ok(fs.newFile("missing.txt", "r") == nil)
+        local x = fs.newFile("x.txt")
+        T.nok(pcall(x.open, x, "q"))
+        T.eq(x:type(), "File"); T.ok(x:typeOf("Object"))
+        local rd = fs.newFile("note.txt", "r")
+        local data, n = rd:read()
+        T.eq(data, "hello\nworld!"); T.eq(n, 12)
+        T.nok(rd:write("z"), "read-only handle refuses writes")
+        rd:close()
+    end)
+
+    T.it("source and require-path getters exist", function()
+        T.eq(fs.getSource(), NROOT .. "game/")
+        T.istype(fs.getRequirePath(), "string")
+        T.istype(fs.getCRequirePath(), "string")
+    end)
+end)
+
+os.execute("rm -rf " .. NROOT)
+
 io.write("\n=== love.filesystem ===\n")
 return T.summary()

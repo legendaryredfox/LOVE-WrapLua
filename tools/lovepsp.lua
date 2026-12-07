@@ -120,10 +120,10 @@ local function build(opts)
 end
 
 -- ── package ──────────────────────────────────────────────────────
--- Shared wrapper modules the backend loads at boot (PSPNative/shared.lua). LibDeflate in vendor/ is read only when
+-- Shared wrapper modules the backend loads at boot (love_psp.lua, PSPNative/shared.lua). LibDeflate in vendor/ is read only when
 -- a game asks for gzip, raw deflate or a Data container; hashes are the engine's C.
 local SHARED = {
-    "core/loader.lua", "core/util.lua", "core/capabilities.lua", "core/drawobject.lua", "core/spritebatch.lua", "core/particles.lua", "math.lua", "math", "data.lua", "data", "joystick.lua", "love-functions/thread.lua", "vendor",
+    "core/loader.lua", "core/util.lua", "core/capabilities.lua", "core/drawobject.lua", "core/spritebatch.lua", "core/particles.lua", "math.lua", "math", "data.lua", "data", "joystick.lua", "filesystem.lua", "love-functions/thread.lua", "vendor",
 }
 
 -- Everything except the EBOOT: the game, the backend, the shared modules, the config and the manifest.

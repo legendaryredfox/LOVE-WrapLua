@@ -123,7 +123,7 @@ end
 -- Shared wrapper modules the backend loads at boot (PSPNative/shared.lua). LibDeflate in vendor/ is read only when
 -- a game asks for gzip, raw deflate or a Data container; hashes are the engine's C.
 local SHARED = {
-    "core/loader.lua", "core/util.lua", "core/capabilities.lua", "core/drawobject.lua", "core/spritebatch.lua", "core/particles.lua", "math.lua", "math", "data.lua", "data", "joystick.lua", "vendor",
+    "core/loader.lua", "core/util.lua", "core/capabilities.lua", "core/drawobject.lua", "core/spritebatch.lua", "core/particles.lua", "math.lua", "math", "data.lua", "data", "joystick.lua", "love-functions/thread.lua", "vendor",
 }
 
 -- Everything except the EBOOT: the game, the backend, the shared modules, the config and the manifest.
@@ -131,7 +131,7 @@ local function stage(game, out, identity, title, mp3)
     identity = identity or game:gsub("/+$", ""):match("([^/]+)$")
     title = title or identity
     must("rm -rf " .. q(out) .. " && mkdir -p " .. q(out .. "/game") .. " " .. q(out .. "/save")
-        .. " " .. q(out .. "/LOVE-WrapLua/core"))
+        .. " " .. q(out .. "/LOVE-WrapLua/core") .. " " .. q(out .. "/LOVE-WrapLua/love-functions"))
     must("cp -R " .. q(game .. "/.") .. " " .. q(out .. "/game/"), "copying the game")
     if not exists(out .. "/game/default.ttf") then must("cp " .. q(FONT) .. " " .. q(out .. "/game/default.ttf")) end
     for _, f in ipairs({ "boot.lua", "love_psp.lua", "psp_ffi.lua", "shared.lua", "extras.lua" }) do

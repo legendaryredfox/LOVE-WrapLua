@@ -173,5 +173,104 @@ T.describe("thread registry + channel API", function()
     end)
 end)
 
+-- ── Cooperative threads ──────────────────────────────────────────
+-- A thread is a coroutine resumed once by start and then once per frame by love.thread._step (the main loop calls
+-- it). Channel:demand inside a thread yields until a value arrives, as LOVE's blocking demand would.
+T.describe("cooperative threads", function()
+    local function src(s) return s .. "\n-- thread" end
+
+    T.it("a thread blocked on demand resumes when the main thread pushes", function()
+        local th = love.thread.newThread(src("local i = love.thread.getChannel('c_in'):demand()\nlove.thread.getChannel('c_res'):push(i * 2)"))
+        th:start()
+        T.ok(th:isRunning(), "blocked thread still running")
+        T.ok(love.thread.getChannel("c_res"):pop() == nil)
+        love.thread.getChannel("c_in"):push(21)
+        love.thread._step()
+        T.eq(love.thread.getChannel("c_res"):pop(), 42)
+        T.nok(th:isRunning())
+    end)
+
+    T.it("demand on the main thread does not block", function()
+        T.ok(love.thread.newChannel():demand() == nil)
+    end)
+
+    T.it("supply inside a thread waits until the value is read", function()
+        local th = love.thread.newThread(src("love.thread.getChannel('c_sup'):supply('v')\nlove.thread.getChannel('c_done'):push(true)"))
+        th:start()
+        love.thread._step()
+        T.ok(love.thread.getChannel("c_done"):pop() == nil, "supply returned before the read")
+        T.eq(love.thread.getChannel("c_sup"):pop(), "v")
+        love.thread._step()
+        T.eq(love.thread.getChannel("c_done"):pop(), true)
+    end)
+
+    T.it("push returns an id that hasRead reports once popped", function()
+        local ch = love.thread.newChannel()
+        local id = ch:push("a")
+        T.nok(ch:hasRead(id))
+        ch:pop()
+        T.ok(ch:hasRead(id))
+    end)
+
+    T.it("push copies a plain table, objects with a metatable pass by reference", function()
+        local ch = love.thread.newChannel()
+        local t = { 1, nested = { x = 1 } }
+        t.self = t
+        ch:push(t); t.nested.x = 2
+        local r = ch:pop()
+        T.eq(r.nested.x, 1); T.ok(r.self == r)
+        local obj = setmetatable({}, {})
+        ch:push(obj); T.ok(ch:pop() == obj)
+    end)
+
+    T.it("globals a thread sets stay in the thread", function()
+        love.thread.newThread(src("threadLeak = 1")):start()
+        T.ok(rawget(_G, "threadLeak") == nil)
+    end)
+
+    T.it("wait runs the thread to its end", function()
+        local th = love.thread.newThread(src("for i = 1, 3 do coroutine.yield() end\nlove.thread.getChannel('c_wait'):push('end')"))
+        th:start()
+        th:wait()
+        T.nok(th:isRunning())
+        T.eq(love.thread.getChannel("c_wait"):pop(), "end")
+    end)
+
+    T.it("_inThread is true only inside a thread", function()
+        T.nok(love.thread._inThread())
+        love.thread.newThread(src("love.thread.getChannel('c_in_th'):push(love.thread._inThread())")):start()
+        T.eq(love.thread.getChannel("c_in_th"):pop(), true)
+    end)
+
+    T.it("an error after a yield is reported on the step that raises it", function()
+        local reported
+        love.threaderror = function(_, msg) reported = msg end
+        local th = love.thread.newThread(src("coroutine.yield()\nerror('late')"))
+        th:start()
+        T.ok(reported == nil)
+        love.thread._step()
+        love.threaderror = nil
+        T.ok(reported and reported:find("late", 1, true), tostring(reported))
+        T.nok(th:isRunning())
+    end)
+
+    T.it("lv1lua.threadHooks can refuse, observe and log a thread", function()
+        local seen, failed = {}, {}
+        lv1lua.threadHooks = {
+            accept = function(code) return not (code and code:find("refuse", 1, true)) end,
+            started = function(co, th) seen[#seen + 1] = type(co) == "thread" and th end,
+            failed = function(th, err) failed[#failed + 1] = err end,
+        }
+        local refused = love.thread.newThread(src("-- refuse"))
+        refused:start()
+        T.nok(refused:isRunning()); T.eq(#seen, 0)
+        local bad = love.thread.newThread(src("error('hooked')"))
+        bad:start()
+        lv1lua.threadHooks = nil
+        T.ok(seen[1] == bad, "started hook got the thread")
+        T.ok(failed[1] and failed[1]:find("hooked", 1, true), "failed hook got the error")
+    end)
+end)
+
 io.write("\n=== love.thread ===\n")
 return T.summary()

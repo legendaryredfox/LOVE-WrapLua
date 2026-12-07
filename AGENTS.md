@@ -273,7 +273,7 @@ assertions run on PUC Lua only: LuaJIT counts trace memory in `collectgarbage("c
 | 3DS text | Printed after the GPU pass, always on top; lines starting off screen are skipped |
 | love.audio | Positions and pitch timed in software; `seek` moves the reported position only |
 | Blend modes | Real on the PSP (`add` / `subtract`, whole images) and PS3 (all eight); tracked on both Vita backends and the 3DS |
-| love.thread | Synchronous coroutines; `Channel:demand` never blocks |
+| love.thread | Cooperative coroutines resumed once per frame; `demand`/`supply` block only inside a thread |
 
 Per-function detail lives in `Implemented.md`.
 

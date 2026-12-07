@@ -160,7 +160,7 @@ that backend, so calling it errors.
 | love.timer | full | full | full | full | full | Fixed-timestep updates (`lv1luaconf.updaterate`); PS3 has no timer, so its frame time is assumed and `getTime` is the frame clock |
 | love.window | partial | partial | partial | partial | partial | always fullscreen, `setMode` is a no-op |
 | love.system | full | full | full | full | full | `getOS()` returns `"LOVE-WrapLua"`; battery is native on lpp-vita and 3DS (in steps of 20%), `nobattery` on PS3, `unknown` on OneLua; clipboard is process-local |
-| love.thread | partial | partial | partial | partial | partial | coroutine pseudo-threads, synchronous by design; errors reach `getError` and `love.threaderror` |
+| love.thread | partial | partial | partial | partial | partial | cooperative coroutine threads, resumed once per frame; errors reach `getError` and `love.threaderror` |
 | love.event | full | full | full | full | full | `quit` flushes open save handles first; `love.quit` returning true cancels it |
 
 Per-function detail lives in [`Implemented.md`](Implemented.md).
@@ -274,9 +274,10 @@ A practical checklist, roughly in the order things bite:
    answers per backend: PSP applies `add` and `subtract` to whole-image draws,
    PS3 applies all eight, and both Vita backends have no blend call at all, so
    the mode is remembered and alpha is what renders.
-7. **Make threads optional.** `love.thread` runs synchronously on a coroutine, so
-   a thread body with an infinite loop hangs the app, and `Channel:demand` never
-   blocks.
+7. **Keep threads cooperative.** `love.thread` runs each thread on a coroutine
+   the main loop resumes once per frame. `Channel:demand` and `Channel:supply`
+   yield inside a thread, but a loop that never calls them (or
+   `love.timer.sleep` on the native PSP backend) hangs the app.
 8. **Watch file sizes and load times.** Consoles have slow storage and small RAM.
    `love.data.compress` works but the pure-Lua deflate is slow on device, so cache
    results rather than compressing every frame.
@@ -386,9 +387,9 @@ Per-function detail is in [`Implemented.md`](Implemented.md).
   begin/end), so on both the mode is tracked and alpha is what renders. Ask
   `love.graphics.isBlendModeSupported(mode)`, and verify any blend-dependent
   look on real hardware, not on an emulator.
-- **love.thread** pseudo-threads run **synchronously** on a coroutine (no real
-  parallelism). A thread body that loops forever hangs the app. `Channel:supply`
-  is an immediate push and `Channel:demand` is a non-blocking pop.
+- **love.thread** threads are coroutines the main loop resumes once per frame (no
+  real parallelism). Inside a thread `Channel:demand` and `Channel:supply` yield
+  until they can finish; a thread body that loops without yielding hangs the app.
 - **Transforms** are one shared software stack on every backend
   (translate/scale/rotate/push/pop), folded into images, shapes and text alike.
   The stack keeps an offset, a scale, a shear and an angle per level, so `rotate`

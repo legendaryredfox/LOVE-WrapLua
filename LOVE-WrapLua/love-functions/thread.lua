@@ -1,115 +1,225 @@
+-- love.thread over coroutines, shared by every backend (the native PSP one included).
+--
+-- There is no OS threading: start(...) runs the thread on a coroutine until it yields or ends, and
+-- love.thread._step(), called once per frame by the main loop, resumes every thread still running. Inside a thread,
+-- Channel:demand yields until a value arrives and Channel:supply until its value is read, so producer/consumer
+-- code written for LOVE's blocking calls keeps working. On the main thread both return at once.
+--
+-- lv1lua.threadHooks (optional, read at start): accept(code) returns false to skip a thread, started(co, thread)
+-- sees each new coroutine, failed(thread, err) sees each error before love.threaderror does.
+
 love.thread = {}
 local channels = {}
--- Registry of spawned threads, keyed by filename. Kept module-local so
--- getThreads()/getThread() never touch an undefined global.
+-- Registry of spawned threads, keyed by the name or source newThread was given.
 local threads = {}
+local running = {}
+local threadOf = setmetatable({}, { __mode = "k" })
 
 local unpack = table.unpack or unpack
 
+local function hooks() return lv1lua and lv1lua.threadHooks or {} end
+
+local function inThread()
+    local co = coroutine.running()
+    return co ~= nil and threadOf[co] ~= nil
+end
+
+-- ── Channel ──────────────────────────────────────────────────────
+-- LOVE copies a table sent through a channel (the sender may keep changing it); objects (anything with a
+-- metatable), functions and userdata pass by reference.
+local function copy(v, seen)
+    if type(v) ~= "table" or getmetatable(v) then return v end
+    if seen[v] then return seen[v] end
+    local c = {}
+    seen[v] = c
+    for k, x in pairs(v) do c[copy(k, seen)] = copy(x, seen) end
+    return c
+end
+
+local Channel = {}
+Channel.__index = Channel
+
 local function createChannel()
-    local channel = {
-        messages = {},
-    }
+    return setmetatable({ q = {}, first = 1, last = 0 }, Channel)
+end
 
-    function channel:push(msg)
-        table.insert(self.messages, msg)
+function Channel:push(v)
+    self.last = self.last + 1
+    self.q[self.last] = copy(v, {})
+    return self.last
+end
+
+function Channel:pop()
+    if self.first > self.last then return nil end
+    local v = self.q[self.first]
+    self.q[self.first] = nil
+    self.first = self.first + 1
+    return v
+end
+
+function Channel:peek()
+    if self.first > self.last then return nil end
+    return self.q[self.first]
+end
+
+function Channel:getCount() return self.last - self.first + 1 end
+
+-- Ids stay valid across clear, so a value cleared away counts as read.
+function Channel:clear()
+    self.q = {}
+    self.first = self.last + 1
+end
+
+-- hasRead(id) is LOVE's "was the value pushed with this id removed"; with no id it tells whether the channel
+-- holds anything.
+function Channel:hasRead(id)
+    if id == nil then return self.first <= self.last end
+    return id < self.first
+end
+
+local function now()
+    local timer = love.timer
+    return timer and timer.getTime and timer.getTime() or os.clock()
+end
+
+local function expired(start, timeout)
+    return timeout ~= nil and now() - start >= timeout
+end
+
+function Channel:supply(v, timeout)
+    local id = self:push(v)
+    if not inThread() then return true end
+    local start = now()
+    while not self:hasRead(id) do
+        if expired(start, timeout) then return false end
+        coroutine.yield()
     end
+    return true
+end
 
-    function channel:pop()
-        return table.remove(self.messages, 1)
+function Channel:demand(timeout)
+    if inThread() then
+        local start = now()
+        while self.first > self.last do
+            if expired(start, timeout) then return nil end
+            coroutine.yield()
+        end
     end
+    return self:pop()
+end
 
-    function channel:peek()
-        return self.messages[1]
-    end
-
-    function channel:clear()
-        self.messages = {}
-    end
-
-    function channel:hasRead()
-        return #self.messages > 0
-    end
-
-    function channel:getCount()
-        return #self.messages
-    end
-
-    -- supply/demand are the blocking variants in desktop LÖVE. This wrapper is
-    -- single-threaded (threads run synchronously as coroutines), so they cannot
-    -- block: supply is an immediate push, demand is a non-blocking pop that
-    -- returns nil when the channel is empty. See Implemented.md.
-    function channel:supply(msg)
-        table.insert(self.messages, msg)
-        return true
-    end
-
-    function channel:demand()
-        return table.remove(self.messages, 1)
-    end
-
-    function channel:performAtomic(fn, ...)
-        return fn(self, ...)
-    end
-
-    return channel
+function Channel:performAtomic(fn, ...)
+    return fn(self, ...)
 end
 
 function love.thread.getChannel(name)
-    if not channels[name] then
-        channels[name] = createChannel()
-    end
+    if not channels[name] then channels[name] = createChannel() end
     return channels[name]
 end
 
--- LOVE takes a file name or the thread's Lua source. A string with a newline
--- is source; otherwise it is a file when it ends in ".lua" or names one.
-local function compile(code)
-    local isFile = not code:find("\n", 1, true)
-        and (code:find("%.lua$") or (love.filesystem.getInfo and love.filesystem.getInfo(code)))
-    if isFile then return love.filesystem.load(code) end
-    return (loadstring or load)(code, "=thread")
+function love.thread.newChannel(name)
+    if name then return love.thread.getChannel(name) end
+    return createChannel()
 end
 
--- Threads run synchronously on a coroutine. An error in the body is caught
--- like LOVE catches it: getError returns it and love.threaderror is called,
--- instead of the error unwinding through the caller of start().
-function love.thread.newThread(filename)
-    local thread = {
-        running = false,
-        _error  = nil,
-        start = function(self, ...)
-            self.running = true
-            self._error  = nil
-            local args = { ... }
-            local nargs = select("#", ...)
-            local chunk, err = compile(filename)
-            if not chunk then
-                self.running = false
-                self._error = "Failed to load thread: " .. tostring(err)
-            else
-                local co = coroutine.create(function()
-                    chunk(unpack(args, 1, nargs))
-                end)
-                local ok, res = coroutine.resume(co)
-                if not ok then self._error = tostring(res) end
-                if coroutine.status(co) == "dead" then self.running = false end
-            end
-            if self._error and love.threaderror then
-                love.threaderror(self, self._error)
-            end
-        end,
-        isRunning = function(self)
-            return self.running
-        end,
-        wait = function(self)
-            -- Threads run synchronously, so nothing to wait on.
-        end,
-        getError = function(self)
-            return self._error
-        end,
-    }
-    threads[filename] = thread
+-- ── Thread ───────────────────────────────────────────────────────
+-- A thread runs in its own globals table that falls back to _G, so the globals it sets stay its own.
+local function setEnv(fn, env)
+    if setfenv then
+        setfenv(fn, env)
+    elseif debug and debug.getupvalue and debug.getupvalue(fn, 1) == "_ENV" then
+        debug.setupvalue(fn, 1, env)
+    end
+    return fn
+end
+
+local function compileSource(code, name, env)
+    if setfenv then
+        local fn, err = (loadstring or load)(code, name)
+        if fn then setfenv(fn, env) end
+        return fn, err
+    end
+    return load(code, name, "t", env)
+end
+
+-- LOVE takes a file name, the thread's Lua source or a FileData. A string with a newline is source; otherwise it is
+-- a file when it ends in ".lua" or names one.
+local function resolve(src)
+    if type(src) ~= "string" then
+        return src:getString(), (src.getFilename and src:getFilename()) or "thread"
+    end
+    local fs = love.filesystem or {}
+    local isFile = not src:find("\n", 1, true) and (src:find("%.lua$") or (fs.getInfo and fs.getInfo(src)))
+    if not isFile then return src, "thread" end
+    local code = fs.read and fs.read(src)
+    return type(code) == "string" and code or nil, src
+end
+
+local function compile(self, env)
+    if self.code then return compileSource(self.code, "=" .. self.name:sub(1, 40), env) end
+    local fs = love.filesystem or {}
+    if not fs.load then return nil, "no love.filesystem.load" end
+    local fn, err = fs.load(self.name)
+    if not fn then return nil, err end
+    return setEnv(fn, env)
+end
+
+local Thread = {}
+Thread.__index = Thread
+
+local function fail(self, err)
+    self.running = false
+    self._error = tostring(err)
+    local h = hooks()
+    if h.failed then h.failed(self, self._error) end
+    if love.threaderror then love.threaderror(self, self._error) end
+end
+
+function Thread:_resume()
+    if not self.running then return end
+    local ok, err = coroutine.resume(self.co)
+    if not ok then
+        fail(self, err)
+    elseif coroutine.status(self.co) == "dead" then
+        self.running = false
+    end
+end
+
+function Thread:start(...)
+    if self.running then return end
+    self._error = nil
+    local h = hooks()
+    if h.accept and h.accept(self.code) == false then return end
+    local env = setmetatable({}, { __index = _G })
+    local chunk, err = compile(self, env)
+    if not chunk then return fail(self, "Failed to load thread: " .. tostring(err)) end
+    local args, nargs = { ... }, select("#", ...)
+    self.co = coroutine.create(function() return chunk(unpack(args, 1, nargs)) end)
+    threadOf[self.co] = self
+    if h.started then h.started(self.co, self) end
+    self.running = true
+    running[#running + 1] = self
+    self:_resume()
+end
+
+function Thread:isRunning() return self.running end
+
+function Thread:getError() return self._error end
+
+-- LOVE's wait blocks until the thread ends. Here it resumes the thread until it ends, a bounded number of times:
+-- a thread that waits for the main thread would never end.
+function Thread:wait()
+    if inThread() then return end
+    for _ = 1, 10000 do
+        if not self.running then return end
+        self:_resume()
+    end
+end
+
+function love.thread.newThread(src)
+    local code, name = resolve(src)
+    local thread = setmetatable({ code = code, name = name, running = false }, Thread)
+    threads[type(src) == "string" and src or name] = thread
     return thread
 end
 
@@ -121,13 +231,19 @@ function love.thread.getThread(name)
     return threads[name]
 end
 
-function love.thread.newChannel(name)
-    if name then
-        if not channels[name] then
-            channels[name] = createChannel()
+function love.thread._step()
+    local n = #running
+    if n == 0 then return end
+    local j = 0
+    for i = 1, n do
+        local t = running[i]
+        t:_resume()
+        if t.running then
+            j = j + 1
+            running[j] = t
         end
-        return channels[name]
-    else
-        return createChannel()
     end
+    for i = #running, j + 1, -1 do running[i] = nil end
 end
+
+love.thread._inThread = inThread

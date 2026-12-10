@@ -1,6 +1,6 @@
 # Real PSP spec: find and fix the power-off
 
-Status: written 2026-12-10, nothing implemented. The order of work is in `HARDWARE_PLAN.md`; the evidence and its sources
+Status: written 2026-12-10; the fix (section 5) is on branch `fix/psp-fpu-traps`, not yet run on the console. The order of work is in `HARDWARE_PLAN.md`; the evidence and its sources
 are in `PPSSPP_2.0.md`.
 
 ## 1. Problem and goal
@@ -31,7 +31,7 @@ Ruled out by reading our ELF: kernel library imports, badly grouped import stubs
 |---|---|---|
 | T0 | Contract case: no FPU trap is enabled in the main and mixer threads | mock and `device.lua` (PPSSPP starts threads with the traps on, like the console, so the case fails before the fix) |
 | T1 | **Probe** (`tests/games/fpu`): does `x/0`, `0/0`, an overflow, a NaN compare and an out-of-range index one by one, and logs each before doing it | console, with and without the fix |
-| T2 | **Control** (`tests/games/matrix`, already exists) and **Balatro**, with and without the fix | console |
+| T2 | **Control** (`tests/games/mesh`) and **Balatro**, with and without the fix | console |
 | T3 | PPSSPP 2.0, interpreter, "Enable FPU exceptions": only sees `x/0`, so a clean run proves nothing | emulator, optional |
 | T4 | `PSP_HEAP_THRESHOLD_SIZE_KB(3072)`, nothing else changed | console, only if T2 fails |
 | T5 | PSPLINK over USB: exception type and address, then `psp-addr2line` on `BALATRO.elf` | console, only if T2 fails |

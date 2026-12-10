@@ -56,7 +56,7 @@ reading the code, most likely first; **none is confirmed**.
 
 1. **FPU exceptions (strong, see the evidence below).** PSP threads start with the invalid, divide-by-zero and overflow
    traps on (FCR31 = `0xe00`), so `x/0`, an overflow, a NaN compare or an out-of-range float-to-int cast stops the
-   console, while PPSSPP carries on. Nothing in `native/` or Lua turns them off.
+   console, while PPSSPP carries on. Nothing in `native/` or Lua turned them off.
 2. **Unsigned EBOOT.** Unlikely on this console, as long as the custom firmware is active at launch: an install that is
    not permanent is gone after a full power-off. The PBP holds a plain ELF, which official firmware refuses.
 3. **Memory.** The PSP-3000 has 64 MB, so the PSP-1000 limit (24 MB of user memory) does not apply, if the custom
@@ -81,7 +81,7 @@ Looked at and unlikely: `MEMSIZE` is set, the main thread has the VFPU attribute
 | ClassiCube, xash3d, z2442/oot-PSP (decomp), RetroArch, DaedalusX64 | Turn the traps off at start-up as well |
 | [PPSSPP #22098](https://github.com/hrydgard/ppsspp/issues/22098) | Confirms the traps are on by default and only partly implemented in PPSSPP. Same list: unaligned access, VFPU without the thread flag and calls to unlinked weak imports crash only on hardware |
 
-The fix to try, not applied: `pspSdkDisableFPUExceptions()` (`pspsdk.h`) first in `main()` and first in the mixer thread of
+The fix, on branch `fix/psp-fpu-traps`: `pspSdkDisableFPUExceptions()` (`pspsdk.h`) first in `main()` and first in the mixer thread of
 `native/src/audio.c`. It is per thread. This is still unconfirmed for Balatro until it runs on the PSP-3000.
 
 PPSSPP 2.0 can look for part of it without the console: developer tools, "Enable FPU exceptions"

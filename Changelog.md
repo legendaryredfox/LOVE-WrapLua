@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### 2026-12-10, branch `fix/psp-fpu-traps`
+
+- Native PSP backend: the main and mixer threads turn the FPU traps off first (`native/src/fpu.h`). A PSP thread starts with
+  the overflow, divide-by-zero and invalid-operation traps on, and a trap stops the console; PPSSPP never traps. The leading
+  suspect for Balatro powering off a real PSP, not yet confirmed there. `native.fpu_traps()` reports the traps;
+  `FPU_TRAPS=1` at build time keeps them on, to compare.
+- `native_log.txt` names the build and gives the free memory at every step.
+- `tests/games/fpu`: probe game that does the trapping operations one by one on the console.
+
 ### 2026-12-10
 
 - Docs: `docs/PPSSPP_2.0.md`, what the PPSSPP 2.0 release and its firmware support change for this project, and the

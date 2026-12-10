@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### 2026-12-10
+
+- Docs: `docs/PPSSPP_2.0.md`, what the PPSSPP 2.0 release and its firmware support change for this project, and the
+  suspects for Balatro not running on a real PSP. `docs/HARDWARE_SPEC.md` and `docs/HARDWARE_PLAN.md`: how to find and
+  fix it, the project's next step. `PSP_firmware*` is ignored by git.
+
 ### 2026-12-07, branch `test/native-contract-on-device`
 
 - `lua tests/native_psp/device.lua [EBOOT.PBP]` runs the native PSP contract cases on the real engine in PPSSPP. The

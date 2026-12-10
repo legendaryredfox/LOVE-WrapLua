@@ -230,6 +230,13 @@ calls `tests/native_psp/recorded.lua` lists and skips cases that need a mock-onl
 clock, the canvas pool). Run it after changing `love_psp.lua`, `psp_ffi.lua` or the engine; write cases that hold on
 both (no mock-only values such as its font metric or exact doubles: the default EBOOT runs single precision numbers).
 
+PPSSPP 2.0 (2026-12-09) can install the official PSP firmware, but its kernel stays simulated and CPU caches are not
+emulated, so a pass there is not a hardware pass. `balatro_psp` runs in PPSSPP and **not on a real PSP** (reported
+2026-12-10, it powers off). **Next step of the project: `docs/HARDWARE_PLAN.md`** (spec: `docs/HARDWARE_SPEC.md`).
+Read `docs/PPSSPP_2.0.md` before emulator or hardware work: it has the suspects, the logs to collect and the setup.
+fps figures up to 2026-12-07 come from an older core: do not compare them with 2.0. Never commit or package the
+firmware files.
+
 ### Performance tools
 
 `tests/bench/` counts VM instructions and bytes on the mocks (Lua 5.1 count hook; a console runs about 3M

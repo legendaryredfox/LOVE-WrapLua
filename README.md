@@ -461,6 +461,9 @@ for a smoke test but give you less diagnostic output than the standalone builds.
   framebuffer/texture sizing can differ from hardware
   ([#3085](https://github.com/hrydgard/ppsspp/issues/3085)). Use
   `love.graphics.setTextureInset(0.5)` or nearest filtering.
+- **PPSSPP 2.0** can install the official firmware, but still simulates the kernel and
+  does not emulate CPU caches, so confirm on hardware all the same. See
+  [docs/PPSSPP_2.0.md](docs/PPSSPP_2.0.md).
 - **RPCS3** homebrew loading is minimal
   ([#18997](https://github.com/RPCS3/rpcs3/issues/18997)), so the PS3 backend is
   effectively untestable there. Develop PS3 game logic on desktop LÖVE and confirm

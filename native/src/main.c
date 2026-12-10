@@ -12,6 +12,7 @@
 #include "lua.h"
 #include "lauxlib.h"
 #include "lualib.h"
+#include "fpu.h"
 
 PSP_MODULE_INFO("Balatro", 0, 1, 0);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
@@ -39,6 +40,7 @@ static void setup_callbacks(void) {
 }
 
 int main(int argc, char *argv[]) {
+    fpu_traps_off();
     setup_callbacks();
     /* run relative to the EBOOT directory so game files resolve */
     if (argc > 0 && argv[0]) {

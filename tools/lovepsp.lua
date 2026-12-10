@@ -1,5 +1,6 @@
 -- Development steps for the native PSP backend, all in Lua. Run from the project root:
 --   lua tools/lovepsp.lua build [--double] [--opt="-O2"] [--game=balatro]  compile native/EBOOT.PBP (docker pspdev)
+--       FPU_TRAPS=1 in the environment keeps the FPU traps on, to compare with the normal build on a console
 --   lua tools/lovepsp.lua package <game_dir> <out_dir> [identity] [title]
 --   lua tools/lovepsp.lua stage <game_dir> <out_dir>           package without the EBOOT (tests)
 --   lua tools/lovepsp.lua convert <dir>                       turn every .ogg and .wav under dir into a stereo .mp3
@@ -105,7 +106,8 @@ local function build(opts)
     local float = opts.double and "" or "-DPSP_LUA_FLOAT"
     local opt = opts.opt or "-O2"
     local game = opts.game or ""
-    local key = float .. "|" .. opt .. "|" .. game
+    local traps = os.getenv("FPU_TRAPS") == "1" and "1" or ""
+    local key = float .. "|" .. opt .. "|" .. game .. "|" .. traps
     local keyfile = "native/.luaflags"
     local uid, gid = capture("id -u"):gsub("%s", ""), capture("id -g"):gsub("%s", "")
     local cwd = capture("pwd"):gsub("\n", "")
@@ -114,9 +116,9 @@ local function build(opts)
         run(docker .. " make GAME=balatro clean >/dev/null 2>&1")
         write(keyfile, key)
     end
-    must(docker .. " make LUAFLOAT=" .. q(float) .. " OPT=" .. q(opt) .. " GAME=" .. q(game), "make")
+    must(docker .. " make LUAFLOAT=" .. q(float) .. " OPT=" .. q(opt) .. " GAME=" .. q(game) .. " FPU_TRAPS=" .. q(traps), "make")
     if not exists("native/EBOOT.PBP") then error("native/EBOOT.PBP was not produced", 0) end
-    print("built native/EBOOT.PBP (" .. (float == "" and "double" or "float") .. " numbers, " .. opt .. (game ~= "" and ", game " .. game or "") .. ")")
+    print("built native/EBOOT.PBP (" .. (float == "" and "double" or "float") .. " numbers, " .. opt .. (game ~= "" and ", game " .. game or "") .. (traps ~= "" and ", FPU traps kept on" or "") .. ")")
 end
 
 -- ── package ──────────────────────────────────────────────────────

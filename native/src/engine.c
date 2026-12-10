@@ -18,6 +18,7 @@
 #include <zlib.h>
 #include "lua.h"
 #include "lauxlib.h"
+#include "fpu.h"
 
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG
@@ -849,6 +850,13 @@ static int l_heap(lua_State *L) {
 }
 static int l_cpu(lua_State *L) { int mhz = (int)luaL_checkinteger(L, 1); scePowerSetClockFrequency(mhz, mhz, mhz / 2); return 0; }
 static int l_exit(lua_State *L) { (void)L; sceKernelExitGame(); return 0; }
+// The FPU traps the calling thread has on (fpu.h), and those of the mixer thread once it has started.
+extern volatile int mixer_fpu_traps;
+static int l_fpu_traps(lua_State *L) {
+    lua_pushinteger(L, fpu_traps());
+    if (mixer_fpu_traps < 0) return 1;
+    lua_pushinteger(L, mixer_fpu_traps); return 2;
+}
 
 static int l_listdir(lua_State *L) { trace("listdir");
     DIR *d = opendir(luaL_checkstring(L, 1));
@@ -967,7 +975,7 @@ static const luaL_Reg funcs[] = {
     {"stack_depth", l_stack_depth}, {"shear", l_shear}, {"get_matrix", l_get_matrix}, {"set_matrix", l_set_matrix}, {"mul_matrix", l_mul_matrix},
     {"begin_frame", l_begin}, {"clear", l_clear}, {"end_frame", l_end}, {"scissor", l_scissor}, {"blend", l_blend},
     {"font_load", l_font_load}, {"font_width", l_font_width}, {"font_has", l_font_has}, {"font_draw", l_font_draw},
-    {"pad", l_pad}, {"time", l_time}, {"sleep", l_sleep}, {"mem", l_mem}, {"heap", l_heap}, {"tex_mem", l_texmem}, {"canvas_new", l_canvas_new}, {"canvas_set", l_canvas_set}, {"suppress", l_suppress}, {"canvas_pixel", l_canvas_pixel}, {"palette", l_palette}, {"cpu", l_cpu}, {"exit", l_exit},
+    {"pad", l_pad}, {"time", l_time}, {"sleep", l_sleep}, {"mem", l_mem}, {"heap", l_heap}, {"tex_mem", l_texmem}, {"canvas_new", l_canvas_new}, {"canvas_set", l_canvas_set}, {"suppress", l_suppress}, {"canvas_pixel", l_canvas_pixel}, {"palette", l_palette}, {"cpu", l_cpu}, {"fpu_traps", l_fpu_traps}, {"exit", l_exit},
     {"listdir", l_listdir}, {"stat", l_stat}, {"mkdir", l_mkdir}, {"remove", l_remove},
     {"png_encode", l_png_encode}, {"screen_rgba", l_screen_rgba}, {"deflate", l_deflate}, {"inflate", l_inflate}, {NULL, NULL}
 };

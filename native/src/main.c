@@ -13,6 +13,7 @@
 #include "lauxlib.h"
 #include "lualib.h"
 #include "fpu.h"
+#include "build_id.h"
 
 PSP_MODULE_INFO("Balatro", 0, 1, 0);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
@@ -23,7 +24,12 @@ int luaopen_bit(lua_State *L);
 
 static FILE *logf_ = NULL;
 /* crash forensics: append + close on every step so the line survives a hard power-off */
-static void step(const char *m) { FILE *f = fopen("native_log.txt", "a"); if (f) { fprintf(f, "step %s\n", m); fclose(f); } }
+static void step(const char *m) {
+    FILE *f = fopen("native_log.txt", "a");
+    if (!f) return;
+    fprintf(f, "step %s [free %dKB, largest %dKB]\n", m, (int)(sceKernelTotalFreeMemSize() / 1024), (int)(sceKernelMaxFreeMemSize() / 1024));
+    fclose(f);
+}
 void engine_gu_init(void);
 int luaopen_native(lua_State *L);
 
@@ -48,7 +54,7 @@ int main(int argc, char *argv[]) {
         char *s = strrchr(dir, '/'); if (s) { s[1] = 0; chdir(dir); }
     }
     logf_ = fopen("native_log.txt", "w");
-    if (logf_) { fprintf(logf_, "boot argv0=%s\n", argc > 0 ? argv[0] : "?"); fflush(logf_); }
+    if (logf_) { fprintf(logf_, "build %s, FPU traps %d\nboot argv0=%s\n", BUILD_ID, fpu_traps(), argc > 0 ? argv[0] : "?"); fflush(logf_); }
     if (logf_) { fclose(logf_); logf_ = NULL; }
     step("gu_init begin");
     engine_gu_init();

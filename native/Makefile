@@ -29,3 +29,7 @@ PSP_EBOOT_TITLE = Balatro
 
 PSPSDK = $(shell psp-config --pspsdk-path)
 include $(PSPSDK)/lib/build.mak
+
+# native_log.txt names the build. lovepsp.lua writes the header; a bare make gets a placeholder.
+$(shell [ -f src/build_id.h ] || echo '\#define BUILD_ID "unnamed"' > src/build_id.h)
+src/main.o: src/build_id.h

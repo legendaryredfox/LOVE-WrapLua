@@ -112,6 +112,10 @@ local function build(opts)
     local uid, gid = capture("id -u"):gsub("%s", ""), capture("id -g"):gsub("%s", "")
     local cwd = capture("pwd"):gsub("\n", "")
     local docker = "docker run --rm --user " .. uid .. ":" .. gid .. " -v " .. q(cwd .. "/native") .. ":/work -w /work " .. IMAGE
+    local id = capture("git describe --always --dirty 2>/dev/null"):gsub("%s", "")
+    local header = string.format("#define BUILD_ID %q\n", (id ~= "" and id or "unnamed") .. " " .. key)
+    local headerfile = "native/src/build_id.h"
+    if (exists(headerfile) and read(headerfile) or "") ~= header then write(headerfile, header) end
     if (exists(keyfile) and read(keyfile) or "") ~= key then
         run(docker .. " make GAME=balatro clean >/dev/null 2>&1")
         write(keyfile, key)

@@ -3,6 +3,7 @@ CODE_REVIEW.md
 FIX_PLAN.md
 native/third_party/lua-5.1.5/
 native/.luaflags
+native/src/build_id.h
 native/*.o
 native/src/*.o
 native/src/*/*.o

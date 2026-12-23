@@ -19,6 +19,7 @@
 #include <psputility.h>
 #include <pspaudiocodec.h>
 #include "mix.h"
+#include "fpu.h"
 #include "lua.h"
 #include "lauxlib.h"
 
@@ -412,7 +413,11 @@ static void drain_graveyard(void) {
 
 static int16_t outbuf[2][BLOCK * 2] __attribute__((aligned(64)));
 
+volatile int mixer_fpu_traps = -1;   /* -1 until the mixer thread has started, see native.fpu_traps */
+
 static int mixer_main(SceSize args, void *argp) {
+    fpu_traps_off();
+    mixer_fpu_traps = fpu_traps();
     int ch = sceAudioChReserve(PSP_AUDIO_NEXT_CHANNEL, BLOCK, PSP_AUDIO_FORMAT_STEREO);
     int cur = 0;
     static int32_t acc[BLOCK * 2];

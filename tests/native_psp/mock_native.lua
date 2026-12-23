@@ -130,6 +130,7 @@ function M.sleep() end
 function M.pad() return M.mask or 0, M.lx or 0, M.ly or 0 end
 function M.mem() return 1e7, 1e7 end
 function M.heap() return 2e7, 3e7 end
+function M.fpu_traps() return 0, 0 end
 function M.stat(p)
     local out = sh("stat -c '%F %s %Y' '" .. p .. "' 2>/dev/null")
     local kind, size, mt = out:match("^(%S+)[^%d]*(%d+) (%d+)")

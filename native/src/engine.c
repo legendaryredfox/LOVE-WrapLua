@@ -18,6 +18,7 @@
 #include <zlib.h>
 #include "lua.h"
 #include "lauxlib.h"
+#include "fpu.h"
 
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG
@@ -32,12 +33,19 @@
 #define GU_LIST_WORDS (1024 * 1024)
 
 static void trace(const char *what);
-static unsigned int __attribute__((aligned(16))) gu_list[GU_LIST_WORDS];
+void host_frame_end(void);   /* main.c */
+static unsigned int __attribute__((aligned(64))) gu_list[GU_LIST_WORDS];
 
 /* ---------------------------------------------------------------- textures */
 /* fmt: 0 = RGBA8888, 1 = 8-bit indices + CLUT (256 entries), 2 = 4-bit indices + CLUT (16 entries). Pixel-art sheets
    almost always have <= 256 colours, so they are stored paletted (4x / 8x less RAM, and less texture bandwidth). */
-typedef struct { int x0, y0, w, h, pw, ph; uint32_t *px; int fmt; const uint32_t *clut; } Tile;
+/* swz: stored swizzled, in blocks of 16 bytes x 8 rows. The GE's texture cache reads those far faster than plain rows, mostly
+   when a big sheet is drawn smaller than it is. Images and glyph pages are; canvases are not (the GE draws into them). */
+typedef struct { int x0, y0, w, h, pw, ph; uint32_t *px; int fmt; const uint32_t *clut; int swz; } Tile;
+/* start of row y in a swizzled texture of rb bytes per row (a multiple of 16); byte xb of the row is at SWZ_X(xb) from it */
+#define SWZ_ROW(rb, y) ((size_t)((y) >> 3) * (rb) * 8 + (size_t)((y) & 7) * 16)
+#define SWZ_X(xb) ((size_t)((xb) >> 4) * 128 + ((xb) & 15))
+static size_t tile_row_bytes(const Tile *k) { return k->fmt == 0 ? (size_t)k->pw * 4 : k->fmt == 1 ? (size_t)k->pw : (size_t)k->pw / 2; }
 typedef struct { int w, h, ntx, nty, linear; Tile *tiles; uint32_t *clut; size_t bytes; unsigned vram_off; } Tex;   /* vram_off != 0: canvas (pixels live in VRAM) */
 static size_t tex_bytes_total = 0;
 static int use_palette = 1;          /* native.palette(false) stores everything as RGBA8888 (A/B and fallback) */   /* live texture RAM (pixels + palettes), for telemetry */
@@ -133,7 +141,7 @@ static int tex_from_rgba(lua_State *L, unsigned char *img, int w, int h) {
         k->x0 = tx * TILE_MAX; k->y0 = ty * TILE_MAX;
         k->w = (w - k->x0 < TILE_MAX) ? w - k->x0 : TILE_MAX;
         k->h = (h - k->y0 < TILE_MAX) ? h - k->y0 : TILE_MAX;
-        k->fmt = fmt; k->clut = t->clut;
+        k->fmt = fmt; k->clut = t->clut; k->swz = 1;
         k->pw = pow2ge(k->w); k->ph = pow2ge(k->h);
         if (fmt == 1 && k->pw < 16) k->pw = 16;     /* texture rows must be 16-byte aligned */
         if (fmt == 2 && k->pw < 32) k->pw = 32;
@@ -142,20 +150,26 @@ static int tex_from_rgba(lua_State *L, unsigned char *img, int w, int h) {
         if (!k->px) { tex_free(t); lua_pop(L, 1); return 0; }
         memset(k->px, 0, bytes);
         t->bytes += bytes;
+        unsigned char *dst = (unsigned char *)k->px;
+        size_t rb = tile_row_bytes(k);
         if (fmt == 0) {
-            for (int y = 0; y < k->h; y++)
-                memcpy(k->px + (size_t)y * k->pw, (uint32_t *)img + (size_t)(k->y0 + y) * w + k->x0, (size_t)k->w * 4);
+            for (int y = 0; y < k->h; y++) {
+                unsigned char *row = dst + SWZ_ROW(rb, y);
+                const unsigned char *src = img + ((size_t)(k->y0 + y) * w + k->x0) * 4;
+                size_t left = (size_t)k->w * 4;
+                for (size_t xb = 0; xb < left; xb += 16) memcpy(row + SWZ_X(xb), src + xb, left - xb < 16 ? left - xb : 16);
+            }
         } else {
-            unsigned char *dst = (unsigned char *)k->px;
             for (int y = 0; y < k->h; y++) {
                 const uint32_t *src = (uint32_t *)img + (size_t)(k->y0 + y) * w + k->x0;
+                unsigned char *row = dst + SWZ_ROW(rb, y);
                 for (int x = 0; x < k->w; x++) {
                     uint32_t c = src[x]; if ((c >> 24) == 0) c = 0;
                     unsigned hsh = (c * 2654435761u) >> 22;
                     while (ck[hsh] != c) hsh = (hsh + 1) & 1023;
                     int idx = cv[hsh];
-                    if (fmt == 1) dst[(size_t)y * k->pw + x] = (unsigned char)idx;
-                    else { unsigned char *b = &dst[(size_t)y * (k->pw / 2) + x / 2]; *b |= (x & 1) ? (idx << 4) : idx; }
+                    if (fmt == 1) row[SWZ_X(x)] = (unsigned char)idx;
+                    else { unsigned char *b = &row[SWZ_X(x / 2)]; *b |= (x & 1) ? (idx << 4) : idx; }
                 }
             }
         }
@@ -202,9 +216,10 @@ static int l_tex_pixel(lua_State *L) {
     const Tile *k = &t->tiles[(y / TILE_MAX) * t->ntx + (x / TILE_MAX)];
     int lx = x - k->x0, ly = y - k->y0;
     uint32_t c;
-    if (k->fmt == 0) c = k->px[(size_t)ly * k->pw + lx];
-    else if (k->fmt == 1) c = k->clut[((const unsigned char *)k->px)[(size_t)ly * k->pw + lx]];
-    else { unsigned char b = ((const unsigned char *)k->px)[(size_t)ly * (k->pw / 2) + lx / 2]; c = k->clut[(lx & 1) ? (b >> 4) : (b & 15)]; }
+    const unsigned char *row = (const unsigned char *)k->px + SWZ_ROW(tile_row_bytes(k), ly);
+    if (k->fmt == 0) memcpy(&c, row + SWZ_X(lx * 4), 4);
+    else if (k->fmt == 1) c = k->clut[row[SWZ_X(lx)]];
+    else { unsigned char b = row[SWZ_X(lx / 2)]; c = k->clut[(lx & 1) ? (b >> 4) : (b & 15)]; }
     lua_pushinteger(L, c & 255); lua_pushinteger(L, (c >> 8) & 255); lua_pushinteger(L, (c >> 16) & 255); lua_pushinteger(L, c >> 24);
     return 4;
 }
@@ -229,8 +244,8 @@ static void bind_tile(const Tile *k, int linear) {
     if (bound_px != k->px) {
         if (k->fmt) {
             if (bound_clut != k->clut) { sceGuClutMode(GU_PSM_8888, 0, 0xFF, 0); sceGuClutLoad(k->fmt == 1 ? 32 : 2, k->clut); bound_clut = k->clut; }
-            sceGuTexMode(k->fmt == 1 ? GU_PSM_T8 : GU_PSM_T4, 0, 0, 0);
-        } else sceGuTexMode(GU_PSM_8888, 0, 0, 0);
+            sceGuTexMode(k->fmt == 1 ? GU_PSM_T8 : GU_PSM_T4, 0, 0, k->swz);
+        } else sceGuTexMode(GU_PSM_8888, 0, 0, k->swz);
         sceGuTexImage(0, k->pw, k->ph, k->pw, k->px);
         sceGuTexFlush();
         bound_px = k->px;
@@ -248,7 +263,15 @@ static VertT *bt = NULL; static int nbt = 0, bt_cap = 0;    /* textured: draw st
 static VertC *bc = NULL; static int nbc = 0, bc_cap = 0;    /* untextured */
 static Tile bt_tile; static int bt_linear = -1;
 static void poly_begin(void) { if (tex_mode_on) { sceGuDisable(GU_TEXTURE_2D); tex_mode_on = 0; } }
+/* A flip is latched for the next vsync, so until then the buffer this frame draws into is still on the screen. */
+static unsigned flip_vcount; static int flip_pending = 0;
+static void wait_flip(void) {
+    if (!flip_pending) return;
+    if (sceDisplayGetVcount() == flip_vcount) sceDisplayWaitVblankStart();
+    flip_pending = 0;
+}
 static void flush_batch(void) {
+    if ((nbt || nbc) && !cur_target) wait_flip();
     if (nbt) {
         bind_tile(&bt_tile, bt_linear);
         sceGuDrawArray(GU_TRIANGLES, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D, nbt, 0, bt);
@@ -605,6 +628,7 @@ static int l_clear(lua_State *L) { trace("clear");
         sceGuEnable(GU_BLEND);
         return 0;
     }
+    wait_flip();
     sceGuClearColor(pack_color(L, 1));
     sceGuClear(GU_COLOR_BUFFER_BIT);
     return 0;
@@ -616,15 +640,13 @@ static int l_end(lua_State *L) {
     sceGuFinish(); trace("sync");
     sceGuSync(0, 0);
     trace("vblank");
-    /* Wait for vblank only when the frame was shorter than one: the previous swap is then still
-       pending. A longer frame has already passed a vblank, so waiting again only adds ~8 ms. */
-    static unsigned long long last_swap = 0;
-    if (lua_toboolean(L, 1) && sceKernelGetSystemTimeWide() - last_swap < 16700) sceDisplayWaitVblankStart();
+    wait_flip();   /* a frame that drew nothing: at most one flip in flight */
     trace("swap");
     sceGuSwapBuffers();
+    flip_vcount = sceDisplayGetVcount(); flip_pending = 1;   /* read after the flip: a vblank in between only costs a wait */
     screen_draw_off = screen_draw_off ? 0 : 0x88000;
-    last_swap = sceKernelGetSystemTimeWide();
     frame_no++;
+    host_frame_end();
     return 0;
 }
 /* native.screen_rgba() -> 480*272*4 bytes (R, G, B, 255): the frame end_frame finished last, read from the uncached
@@ -700,6 +722,7 @@ static int l_font_load(lua_State *L) { trace("fontload");
 static Page *font_new_page(Font *f) {
     f->pages = realloc(f->pages, (f->npages + 1) * sizeof(Page));
     Page *p = &f->pages[f->npages++]; memset(p, 0, sizeof *p);
+    p->tile.swz = 1;
     p->tile.pw = p->tile.ph = TILE_MAX; p->tile.w = p->tile.h = TILE_MAX;
     p->tile.px = memalign(16, TILE_MAX * TILE_MAX * 4);
     memset(p->tile.px, 0, TILE_MAX * TILE_MAX * 4);
@@ -724,8 +747,11 @@ static Glyph *font_glyph(Font *f, int cp) {
                 if (p->cy + bh + 1 > TILE_MAX) { p = font_new_page(f); }
                 unsigned char *bm = malloc(bw * bh);
                 stbtt_MakeCodepointBitmap(&f->info, bm, bw, bh, bw, f->rscale, f->rscale, cp);
-                for (int y = 0; y < bh; y++) for (int x = 0; x < bw; x++)
-                    p->tile.px[(p->cy + y) * TILE_MAX + p->cx + x] = ((uint32_t)bm[y * bw + x] << 24) | 0x00FFFFFF;
+                for (int y = 0; y < bh; y++) {
+                    unsigned char *row = (unsigned char *)p->tile.px + SWZ_ROW(TILE_MAX * 4, p->cy + y);
+                    for (int x = 0; x < bw; x++)
+                        *(uint32_t *)(row + SWZ_X((p->cx + x) * 4)) = ((uint32_t)bm[y * bw + x] << 24) | 0x00FFFFFF;
+                }
                 free(bm);
                 sceKernelDcacheWritebackRange(p->tile.px, TILE_MAX * TILE_MAX * 4);
                 g->page = f->npages - 1;
@@ -849,6 +875,13 @@ static int l_heap(lua_State *L) {
 }
 static int l_cpu(lua_State *L) { int mhz = (int)luaL_checkinteger(L, 1); scePowerSetClockFrequency(mhz, mhz, mhz / 2); return 0; }
 static int l_exit(lua_State *L) { (void)L; sceKernelExitGame(); return 0; }
+// The FPU traps the calling thread has on (fpu.h), and those of the mixer thread once it has started.
+extern volatile int mixer_fpu_traps;
+static int l_fpu_traps(lua_State *L) {
+    lua_pushinteger(L, fpu_traps());
+    if (mixer_fpu_traps < 0) return 1;
+    lua_pushinteger(L, mixer_fpu_traps); return 2;
+}
 
 static int l_listdir(lua_State *L) { trace("listdir");
     DIR *d = opendir(luaL_checkstring(L, 1));
@@ -934,6 +967,8 @@ static int l_inflate(lua_State *L) { trace("inflate");
 
 /* ---------------------------------------------------------------------- init */
 void engine_gu_init(void) {
+    /* the list is written uncached: a dirty line left from clearing .bss must not be evicted over it later */
+    sceKernelDcacheWritebackInvalidateAll();
     sceGuInit();
     sceGuStart(GU_DIRECT, gu_list);
     sceGuDrawBuffer(GU_PSM_8888, (void *)0, 512);
@@ -956,6 +991,8 @@ void engine_gu_init(void) {
     sceGuFinish(); sceGuSync(0, 0);
     sceDisplayWaitVblankStart();
     sceGuDisplay(GU_TRUE);
+    /* sceGuInit leaves the flip immediate, which shows half-drawn frames on the console */
+    guSwapBuffersBehaviour(PSP_DISPLAY_SETBUF_NEXTFRAME);
     sceCtrlSetSamplingCycle(0);
     sceCtrlSetSamplingMode(PSP_CTRL_MODE_ANALOG);
 }
@@ -967,7 +1004,7 @@ static const luaL_Reg funcs[] = {
     {"stack_depth", l_stack_depth}, {"shear", l_shear}, {"get_matrix", l_get_matrix}, {"set_matrix", l_set_matrix}, {"mul_matrix", l_mul_matrix},
     {"begin_frame", l_begin}, {"clear", l_clear}, {"end_frame", l_end}, {"scissor", l_scissor}, {"blend", l_blend},
     {"font_load", l_font_load}, {"font_width", l_font_width}, {"font_has", l_font_has}, {"font_draw", l_font_draw},
-    {"pad", l_pad}, {"time", l_time}, {"sleep", l_sleep}, {"mem", l_mem}, {"heap", l_heap}, {"tex_mem", l_texmem}, {"canvas_new", l_canvas_new}, {"canvas_set", l_canvas_set}, {"suppress", l_suppress}, {"canvas_pixel", l_canvas_pixel}, {"palette", l_palette}, {"cpu", l_cpu}, {"exit", l_exit},
+    {"pad", l_pad}, {"time", l_time}, {"sleep", l_sleep}, {"mem", l_mem}, {"heap", l_heap}, {"tex_mem", l_texmem}, {"canvas_new", l_canvas_new}, {"canvas_set", l_canvas_set}, {"suppress", l_suppress}, {"canvas_pixel", l_canvas_pixel}, {"palette", l_palette}, {"cpu", l_cpu}, {"fpu_traps", l_fpu_traps}, {"exit", l_exit},
     {"listdir", l_listdir}, {"stat", l_stat}, {"mkdir", l_mkdir}, {"remove", l_remove},
     {"png_encode", l_png_encode}, {"screen_rgba", l_screen_rgba}, {"deflate", l_deflate}, {"inflate", l_inflate}, {NULL, NULL}
 };

@@ -20,7 +20,7 @@ native backend (4.3, W17); the OneLua path keeps Phases 2 and 3 only.
 Phase 4.3 and 4.4 are done in the repository: `native/` (C engine on sceGu, Lua 5.1.5), `LOVE-WrapLua/PSPNative/` (the `love.*`
 layer), `tools/lovepsp.lua` (build, package, manifest). 4.4 has real canvas, Mesh, ImageFont, ImageData, `captureScreenshot` and
 MP3 on `sceAudiocodec`; Shader stays a stub and stencil is only what the engine does for canvas alpha. Measured in PPSSPP, Balatro
-`SELECTING_HAND` (emulator figures, no hardware yet):
+`SELECTING_HAND` (emulator figures; the console is two to three times slower in play, see `HARDWARE_PLAN.md`):
 
 | Date | Change | fps |
 |---|---|---|
@@ -45,7 +45,8 @@ The 30 fps working target of the native phase is met (update 14.6 ms, draw 17.1 
    signature walk) stays game-side. Not started.
 3. Decided 2026-12-07: shadows are off by default on the PSP (about 2.7 ms by itself), with an option to turn them back
    on. Not started.
-4. Hardware test: nothing here ran on a real PSP, and PPSSPP timing is not hardware timing.
+4. Hardware: Balatro plays on a PSP-3000 since 2026-12-23, at 8 to 10 fps in play against 39.5 in the menu. This comes first:
+   the frame drops, then blind select drawing (`HARDWARE_PLAN.md`, phase 2, open items).
 5. Thread/filesystem from the shared modules. Done 2026-11-29: the PSP-native row in `core/capabilities.lua`
    (key `PSPNative`; `love_psp.lua` reads it instead of keeping its own table), the native `hash`
    (`native/src/hash.c`, checked on the console build by `tests/games/hash`) and `love.joystick` (the shared

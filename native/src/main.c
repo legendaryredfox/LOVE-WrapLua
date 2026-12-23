@@ -12,6 +12,8 @@
 #include "lua.h"
 #include "lauxlib.h"
 #include "lualib.h"
+#include "fpu.h"
+#include "build_id.h"
 
 PSP_MODULE_INFO("Balatro", 0, 1, 0);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
@@ -22,11 +24,34 @@ int luaopen_bit(lua_State *L);
 
 static FILE *logf_ = NULL;
 /* crash forensics: append + close on every step so the line survives a hard power-off */
-static void step(const char *m) { FILE *f = fopen("native_log.txt", "a"); if (f) { fprintf(f, "step %s\n", m); fclose(f); } }
+static void step(const char *m) {
+    FILE *f = fopen("native_log.txt", "a");
+    if (!f) return;
+    fprintf(f, "step %s [free %dKB, largest %dKB]\n", m, (int)(sceKernelTotalFreeMemSize() / 1024), (int)(sceKernelMaxFreeMemSize() / 1024));
+    fclose(f);
+}
 void engine_gu_init(void);
 int luaopen_native(lua_State *L);
 
-static int exit_cb(int a1, int a2, void *c) { sceKernelExitGame(); return 0; }
+/* Quitting from HOME: leave at the end of a frame, when the GE is idle and no file is half written. The callback thread
+   only steps in when no frame ends within a second (a long load). */
+static volatile int exit_wanted = 0;
+static unsigned long long exit_t0;
+void host_frame_end(void) {
+    if (exit_wanted != 1) return;
+    exit_wanted = 2;
+    FILE *f = fopen("native_log.txt", "a");
+    if (f) { fprintf(f, "exit at the end of a frame, %d ms after HOME\n", (int)((sceKernelGetSystemTimeWide() - exit_t0) / 1000)); fclose(f); }
+    sceKernelExitGame();
+    sceKernelSleepThread();
+}
+static int exit_cb(int a1, int a2, void *c) {
+    exit_t0 = sceKernelGetSystemTimeWide();
+    exit_wanted = 1;
+    sceKernelDelayThread(1000000);
+    if (exit_wanted == 1) { exit_wanted = 2; sceKernelExitGame(); }   /* no log here: the main thread may hold the C library's locks */
+    return 0;
+}
 static int cb_thread(SceSize args, void *argp) {
     int cb = sceKernelCreateCallback("exit", exit_cb, NULL);
     sceKernelRegisterExitCallback(cb);
@@ -39,6 +64,7 @@ static void setup_callbacks(void) {
 }
 
 int main(int argc, char *argv[]) {
+    fpu_traps_off();
     setup_callbacks();
     /* run relative to the EBOOT directory so game files resolve */
     if (argc > 0 && argv[0]) {
@@ -46,7 +72,7 @@ int main(int argc, char *argv[]) {
         char *s = strrchr(dir, '/'); if (s) { s[1] = 0; chdir(dir); }
     }
     logf_ = fopen("native_log.txt", "w");
-    if (logf_) { fprintf(logf_, "boot argv0=%s\n", argc > 0 ? argv[0] : "?"); fflush(logf_); }
+    if (logf_) { fprintf(logf_, "build %s, FPU traps %d\nboot argv0=%s\n", BUILD_ID, fpu_traps(), argc > 0 ? argv[0] : "?"); fflush(logf_); }
     if (logf_) { fclose(logf_); logf_ = NULL; }
     step("gu_init begin");
     engine_gu_init();

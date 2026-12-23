@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+### 2026-12-23, first runs on a real PSP
+
+Balatro on the native backend boots and plays a hand on a PSP-3000. Results and figures: `docs/HARDWARE_PLAN.md`.
+
+- Native PSP backend: buffer flips wait for the vertical sync, and a frame does not draw into the buffer still on the screen.
+  The flip was immediate, so any frame longer than 16.7 ms showed half-drawn pictures on the console.
+- Native PSP backend: images and glyph pages are stored swizzled, the layout the GPU's texture cache reads fastest. Balatro's
+  main menu went from 26 to 39 fps on the console; PPSSPP does not show the difference.
+- Native PSP backend: quitting from HOME ends the frame first, so the GPU is idle and no save is cut in half. `native_log.txt`
+  says how long it took.
+
+### 2026-12-10, branch `fix/psp-fpu-traps`
+
+- Native PSP backend: the main and mixer threads turn the FPU traps off first (`native/src/fpu.h`). A PSP thread starts with
+  the overflow, divide-by-zero and invalid-operation traps on, and a trap stops the console; PPSSPP never traps. The leading
+  suspect for Balatro powering off a real PSP, not yet confirmed there. `native.fpu_traps()` reports the traps;
+  `FPU_TRAPS=1` at build time keeps them on, to compare.
+- `native_log.txt` names the build and gives the free memory at every step.
+- `tests/games/fpu`: probe game that does the trapping operations one by one on the console.
+
+### 2026-12-10
+
+- Docs: `docs/PPSSPP_2.0.md`, what the PPSSPP 2.0 release and its firmware support change for this project, and the
+  suspects for Balatro not running on a real PSP. `docs/HARDWARE_SPEC.md` and `docs/HARDWARE_PLAN.md`: how to find and
+  fix it, the project's next step. `PSP_firmware*` is ignored by git.
+
 ### 2026-12-07, branch `test/native-contract-on-device`
 
 - `lua tests/native_psp/device.lua [EBOOT.PBP]` runs the native PSP contract cases on the real engine in PPSSPP. The

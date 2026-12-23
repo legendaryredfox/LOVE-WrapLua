@@ -243,8 +243,9 @@ Open, in order:
   `tests/backend/` already does.
 - Heap: the PSP gives Lua about 40 to 45 MB, shared with textures and C allocations. "not enough memory" with no
   traceback is the symptom.
-- Verified only in PPSSPP. Balatro does not run on a real PSP (reported 2026-12-10, cause unknown): suspects and the logs
-  to collect are in `PPSSPP_2.0.md`.
+- Runs on a real PSP-3000 since 2026-12-23 (silent build). Console figures, apart from every PPSSPP number in this file: main menu
+  39.5 fps, blind select 8.1 fps, start of a hand 10.2 fps. In play the CPU is the limit; table and lessons in `HARDWARE_PLAN.md`.
+  Not tried on the console: audio, other games, `captureScreenshot`.
 - Contract cases on the real engine (2026-12-07, `lua tests/native_psp/device.lua`): 149 pass, 12 skipped (pad, audio
   clock and canvas pool are mock-only controls), 1 fails. The first run found a real bug: `psp_ffi.lua` built
   negative int16/int32 values through `v + 2^32`, which single precision numbers cannot hold (-100000 came back as

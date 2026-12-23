@@ -231,9 +231,14 @@ clock, the canvas pool). Run it after changing `love_psp.lua`, `psp_ffi.lua` or 
 both (no mock-only values such as its font metric or exact doubles: the default EBOOT runs single precision numbers).
 
 PPSSPP 2.0 (2026-12-09) can install the official PSP firmware, but its kernel stays simulated and CPU caches are not
-emulated, so a pass there is not a hardware pass. `balatro_psp` runs in PPSSPP and **not on a real PSP** (reported
-2026-12-10, it powers off). **Next step of the project: `docs/HARDWARE_PLAN.md`** (spec: `docs/HARDWARE_SPEC.md`).
-Read `docs/PPSSPP_2.0.md` before emulator or hardware work: it has the suspects, the logs to collect and the setup.
+emulated, so a pass there is not a hardware pass. `balatro_psp` plays on a real PSP-3000 since 2026-12-23, two to three times
+slower in play than in PPSSPP. **Next step of the project: the open items of `docs/HARDWARE_PLAN.md`, phase 2** (console
+frame rate). Read it and `docs/PPSSPP_2.0.md` before emulator or hardware work.
+
+Engine rules the console taught, none of which PPSSPP enforces: a new engine thread calls `fpu_traps_off()` first
+(`native/src/fpu.h`); nothing draws to the screen before `wait_flip()`; textures in RAM are swizzled (`SWZ_ROW`, `SWZ_X`), canvases
+are not; do not write to the Memory Stick periodically during play, it stalls the game.
+
 fps figures up to 2026-12-07 come from an older core: do not compare them with 2.0. Never commit or package the
 firmware files.
 

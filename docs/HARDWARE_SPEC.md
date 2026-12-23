@@ -1,6 +1,7 @@
 # Real PSP spec: find and fix the power-off
 
-Status: written 2026-12-10; the fix (section 5) is on branch `fix/psp-fpu-traps`, not yet run on the console. The order of work is in `HARDWARE_PLAN.md`; the evidence and its sources
+Status: written 2026-12-10; the fix (section 5) ran on the console on 2026-12-23 and Balatro plays there. H1 still lacks its
+comparison (section 6). The order of work is in `HARDWARE_PLAN.md`; the evidence and its sources
 are in `PPSSPP_2.0.md`.
 
 ## 1. Problem and goal

@@ -382,6 +382,8 @@ records its usual emulator and the areas it gets wrong in
   draws to the screen and drawing the Canvas does nothing. Native paths exist:
   vita2d has rendertarget textures with no Lua binding in lpp-vita (a small
   upstream patch), tiny3D has scene-to-texture surfaces; OneLua exposes none.
+- The **native PSP backend** runs on a real PSP-3000 (Balatro, silent build, 2026-12-23). `love.window.setMode` vsync is always on there: flips
+  wait for the vertical sync.
 - **Shader** is a stub, and so is **Mesh** except on the native PSP backend (`love.graphics.newMesh` over `native.draw_mesh`: default vertex format, fan, strip and triangles, vertex map and draw range, single-tile textures up to 512x512). Elsewhere no SDK exposes a programmable pipeline or
   arbitrary vertex submission to Lua, so Shader and Mesh are stubs.
 - **ImageFont** exists only on the native PSP backend (`love.graphics.newImageFont` from a filename, an Image or an

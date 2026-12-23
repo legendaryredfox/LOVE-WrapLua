@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### 2026-12-23, first runs on a real PSP
+
+Balatro on the native backend boots and plays a hand on a PSP-3000. Results and figures: `docs/HARDWARE_PLAN.md`.
+
+- Native PSP backend: buffer flips wait for the vertical sync, and a frame does not draw into the buffer still on the screen.
+  The flip was immediate, so any frame longer than 16.7 ms showed half-drawn pictures on the console.
+- Native PSP backend: images and glyph pages are stored swizzled, the layout the GPU's texture cache reads fastest. Balatro's
+  main menu went from 26 to 39 fps on the console; PPSSPP does not show the difference.
+- Native PSP backend: quitting from HOME ends the frame first, so the GPU is idle and no save is cut in half. `native_log.txt`
+  says how long it took.
+
 ### 2026-12-10, branch `fix/psp-fpu-traps`
 
 - Native PSP backend: the main and mixer threads turn the FPU traps off first (`native/src/fpu.h`). A PSP thread starts with

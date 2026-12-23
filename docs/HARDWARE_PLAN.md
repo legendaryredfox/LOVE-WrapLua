@@ -1,7 +1,8 @@
 # Real PSP plan
 
-Implements `HARDWARE_SPEC.md` (IDs H, T and R come from there). **This is the project's next step.** Phase 1 is done
-(2026-12-10, branch `fix/psp-fpu-traps`, not merged); phase 2 waits for the console. Phases 3 and 4 are alternatives, chosen by the result of phase 2.
+Implements `HARDWARE_SPEC.md` (IDs H, T and R come from there). Phase 1 is done (2026-12-10). **Phase 2 is under way: on
+2026-12-23 `BALFIX` booted on the PSP-3000 and played a hand, with no power-off** (results below). The project's next step is
+the console frame rate in play, then the rest of phase 4.
 
 ## Phase 1: fix and packages (no console), done 2026-12-10
 
@@ -60,6 +61,43 @@ Traps when building the Balatro folders:
 | `BALFIX` powers off, `CONTROL` runs | Balatro load: H2 first | phase 3 |
 | `CONTROL` powers off | the engine itself: H3, H5, H6 | phase 3, from 3.3 |
 
+### Results, 2026-12-23 (PSP-3000)
+
+Only `BALFIX` was rebuilt and run: the packages of 2026-12-10 were no longer in `build/`. `BALOLD` was not run, so by the spec
+**H1 is not confirmed**, only consistent with the result: with the traps off the console does not power off. The Memory Stick
+also held an older `BALATRO` folder with a OneLua EBOOT among native backend files. If that is the build that powered off, the
+report of 2026-12-10 says nothing about the native engine.
+
+| Run | Build | Result |
+|---|---|---|
+| 1 | FPU traps off | Boots, main menu at 22 fps. The picture flickers in time with the Memory Stick light |
+| 2 | flip on the vertical sync, no periodic log | No flicker, a hand plays to the end. Menu 26.3 fps, blind select 5.8 fps (tutorial open). Slow to quit |
+| 3 | swizzled textures, quit at the end of a frame, smaller border, still backgrounds | Menu 39.5 fps, quits in 55 ms, frame drops now and then |
+
+Run 3, averages per frame on the console, against PPSSPP with the same scripts (the scenes are close, not identical):
+
+| Screen | Console fps | Update | Draw | GPU wait | PPSSPP fps |
+|---|---|---|---|---|---|
+| Main menu | 39.5 | 7.1 ms | 12.8 ms | 1.1 ms | 59.4 |
+| Blind select | 8.1 | 50.5 ms | 67.8 ms | 0.4 ms | 18.7 |
+| Start of a hand | 10.2 | 42.1 ms | 51.2 ms | 0.1 ms | 26.8 |
+
+What this teaches:
+
+- **PPSSPP hides GPU cost.** The menu waited 12 ms per frame for the GPU on the console and 0 in PPSSPP. Swizzling removed it.
+- **In play the CPU is the limit**, and the console is two to three times slower than PPSSPP says. Judge play speed on the console.
+  The 16 KB data cache, which PPSSPP does not emulate, is the likely reason; not measured.
+- **Writing to the Memory Stick stalls the game.** The periodic statistics cost about 0.3 s every 30 frames. `quiet.flag` keeps
+  them in memory and writes averages and slow frames only when the game changes state.
+- One photo of run 1 seems to show the loading bar over the menu, about 20 s after it was last drawn. Not explained, not seen since.
+
+Open:
+
+1. Name the frame drops: the slow-frame recorder is on the stick (`boot.lua` in `balatro_psp`), its first log is pending.
+2. Blind select drawing, 68 ms per frame.
+3. The hand itself (`STATE 1`) has no console figure yet: a state is logged when the game leaves it.
+4. The 1.3 s stall when a run starts.
+
 ## Phase 3: if `BALFIX` still powers off
 
 One change per package, always on top of the fix. Start from the last line of the logs (table in `PPSSPP_2.0.md`).
@@ -78,8 +116,8 @@ is worth more than any new guess.
 
 | # | Task | Done when |
 |---|---|---|
-| 4.1 | Acceptance of the silent build (spec, section 6) | passed on the PSP-3000 |
+| 4.1 | Acceptance of the silent build (spec, section 6) | passed on the PSP-3000 (open: three cold starts with a full blind, one of 10 minutes) |
 | 4.2 | Balatro with `AUDIO=1` (T6) | passed, or a new issue of its own |
-| 4.3 | Rule in `AGENTS.md`: a new engine thread turns the FPU traps off first; `Implemented.md` and `Changelog.md` | written |
-| 4.4 | First fps figures on hardware, in `NATIVE_PSP_AUDIT.md`, apart from the PPSSPP ones | recorded |
-| 4.5 | Merge and push both repositories | after the user approves |
+| 4.3 | Rule in `AGENTS.md`: a new engine thread turns the FPU traps off first; `Implemented.md` and `Changelog.md` | done 2026-12-23 |
+| 4.4 | First fps figures on hardware, in `NATIVE_PSP_AUDIT.md`, apart from the PPSSPP ones | done 2026-12-23, except the hand |
+| 4.5 | Merge and push both repositories | done 2026-12-23 |

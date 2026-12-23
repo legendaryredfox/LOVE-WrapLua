@@ -46,7 +46,10 @@ binary. Useful options: `--memstick=DIR`, `--log=FILE`, `--loglevel=N`, `--cpu=i
 `--graphics=software`, `--debugger=PORT`, `--vsh` (boot the XMB). `-j`, `-i` and `-J` are gone and `-r` now means `--root`.
 `--graphics` is documented as Windows only, so check `--help` first. A 2.0 libretro core can go in through `PPSSPP_CORE`.
 
-## Balatro does not run on a real PSP
+## Balatro did not run on a real PSP
+
+**Update 2026-12-23:** with the FPU traps off it boots and plays on the PSP-3000 (`HARDWARE_PLAN.md`, phase 2). What follows is the
+analysis from before that run.
 
 Reported by the user on 2026-12-10: `balatro_psp` runs in PPSSPP but not on the console: a PSP-3000 on the last
 firmware (6.61) with the latest custom firmware (name not given). **The console powers off**; at which point is not
@@ -115,7 +118,7 @@ and `psp_log.txt` from the EBOOT folder. Delete the old logs before copying the 
 
 ## Next steps
 
-The power-off comes first: `HARDWARE_SPEC.md` and `HARDWARE_PLAN.md`. After it, for PPSSPP 2.0:
+For PPSSPP 2.0, now that the game runs on the console:
 
 1. Run `lua tests/native_psp/device.lua` on a 2.0 core: expected 149 passed, 1 failed, 12 skipped on the old one. See if
    the upper-case `listdir` failure is still there.

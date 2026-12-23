@@ -33,7 +33,7 @@
 #define GU_LIST_WORDS (1024 * 1024)
 
 static void trace(const char *what);
-static unsigned int __attribute__((aligned(16))) gu_list[GU_LIST_WORDS];
+static unsigned int __attribute__((aligned(64))) gu_list[GU_LIST_WORDS];
 
 /* ---------------------------------------------------------------- textures */
 /* fmt: 0 = RGBA8888, 1 = 8-bit indices + CLUT (256 entries), 2 = 4-bit indices + CLUT (16 entries). Pixel-art sheets
@@ -249,7 +249,15 @@ static VertT *bt = NULL; static int nbt = 0, bt_cap = 0;    /* textured: draw st
 static VertC *bc = NULL; static int nbc = 0, bc_cap = 0;    /* untextured */
 static Tile bt_tile; static int bt_linear = -1;
 static void poly_begin(void) { if (tex_mode_on) { sceGuDisable(GU_TEXTURE_2D); tex_mode_on = 0; } }
+/* A flip is latched for the next vsync, so until then the buffer this frame draws into is still on the screen. */
+static unsigned flip_vcount; static int flip_pending = 0;
+static void wait_flip(void) {
+    if (!flip_pending) return;
+    if (sceDisplayGetVcount() == flip_vcount) sceDisplayWaitVblankStart();
+    flip_pending = 0;
+}
 static void flush_batch(void) {
+    if ((nbt || nbc) && !cur_target) wait_flip();
     if (nbt) {
         bind_tile(&bt_tile, bt_linear);
         sceGuDrawArray(GU_TRIANGLES, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D, nbt, 0, bt);
@@ -606,6 +614,7 @@ static int l_clear(lua_State *L) { trace("clear");
         sceGuEnable(GU_BLEND);
         return 0;
     }
+    wait_flip();
     sceGuClearColor(pack_color(L, 1));
     sceGuClear(GU_COLOR_BUFFER_BIT);
     return 0;
@@ -617,14 +626,11 @@ static int l_end(lua_State *L) {
     sceGuFinish(); trace("sync");
     sceGuSync(0, 0);
     trace("vblank");
-    /* Wait for vblank only when the frame was shorter than one: the previous swap is then still
-       pending. A longer frame has already passed a vblank, so waiting again only adds ~8 ms. */
-    static unsigned long long last_swap = 0;
-    if (lua_toboolean(L, 1) && sceKernelGetSystemTimeWide() - last_swap < 16700) sceDisplayWaitVblankStart();
+    wait_flip();   /* a frame that drew nothing: at most one flip in flight */
     trace("swap");
     sceGuSwapBuffers();
+    flip_vcount = sceDisplayGetVcount(); flip_pending = 1;   /* read after the flip: a vblank in between only costs a wait */
     screen_draw_off = screen_draw_off ? 0 : 0x88000;
-    last_swap = sceKernelGetSystemTimeWide();
     frame_no++;
     return 0;
 }
@@ -942,6 +948,8 @@ static int l_inflate(lua_State *L) { trace("inflate");
 
 /* ---------------------------------------------------------------------- init */
 void engine_gu_init(void) {
+    /* the list is written uncached: a dirty line left from clearing .bss must not be evicted over it later */
+    sceKernelDcacheWritebackInvalidateAll();
     sceGuInit();
     sceGuStart(GU_DIRECT, gu_list);
     sceGuDrawBuffer(GU_PSM_8888, (void *)0, 512);
@@ -964,6 +972,8 @@ void engine_gu_init(void) {
     sceGuFinish(); sceGuSync(0, 0);
     sceDisplayWaitVblankStart();
     sceGuDisplay(GU_TRUE);
+    /* sceGuInit leaves the flip immediate, which shows half-drawn frames on the console */
+    guSwapBuffersBehaviour(PSP_DISPLAY_SETBUF_NEXTFRAME);
     sceCtrlSetSamplingCycle(0);
     sceCtrlSetSamplingMode(PSP_CTRL_MODE_ANALOG);
 }

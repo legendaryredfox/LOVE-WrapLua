@@ -33,7 +33,25 @@ static void step(const char *m) {
 void engine_gu_init(void);
 int luaopen_native(lua_State *L);
 
-static int exit_cb(int a1, int a2, void *c) { sceKernelExitGame(); return 0; }
+/* Quitting from HOME: leave at the end of a frame, when the GE is idle and no file is half written. The callback thread
+   only steps in when no frame ends within a second (a long load). */
+static volatile int exit_wanted = 0;
+static unsigned long long exit_t0;
+void host_frame_end(void) {
+    if (exit_wanted != 1) return;
+    exit_wanted = 2;
+    FILE *f = fopen("native_log.txt", "a");
+    if (f) { fprintf(f, "exit at the end of a frame, %d ms after HOME\n", (int)((sceKernelGetSystemTimeWide() - exit_t0) / 1000)); fclose(f); }
+    sceKernelExitGame();
+    sceKernelSleepThread();
+}
+static int exit_cb(int a1, int a2, void *c) {
+    exit_t0 = sceKernelGetSystemTimeWide();
+    exit_wanted = 1;
+    sceKernelDelayThread(1000000);
+    if (exit_wanted == 1) { exit_wanted = 2; sceKernelExitGame(); }   /* no log here: the main thread may hold the C library's locks */
+    return 0;
+}
 static int cb_thread(SceSize args, void *argp) {
     int cb = sceKernelCreateCallback("exit", exit_cb, NULL);
     sceKernelRegisterExitCallback(cb);

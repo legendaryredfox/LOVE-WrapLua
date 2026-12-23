@@ -33,6 +33,7 @@
 #define GU_LIST_WORDS (1024 * 1024)
 
 static void trace(const char *what);
+void host_frame_end(void);   /* main.c */
 static unsigned int __attribute__((aligned(64))) gu_list[GU_LIST_WORDS];
 
 /* ---------------------------------------------------------------- textures */
@@ -645,6 +646,7 @@ static int l_end(lua_State *L) {
     flip_vcount = sceDisplayGetVcount(); flip_pending = 1;   /* read after the flip: a vblank in between only costs a wait */
     screen_draw_off = screen_draw_off ? 0 : 0x88000;
     frame_no++;
+    host_frame_end();
     return 0;
 }
 /* native.screen_rgba() -> 480*272*4 bytes (R, G, B, 255): the frame end_frame finished last, read from the uncached

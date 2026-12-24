@@ -247,6 +247,27 @@ left are edges one pixel off, because the room sways by fractions of a pixel. **
 That comparison found three faults in the cache, all fixed, which the screenshots of November had not shown: rows repeated or lost where
 two strips meet, blinds not yet reached drawn without their veil (`draw_after`), and a dark edge around text with no opaque box behind it.
 
+### Cheaper update, 2026-12-23
+
+PPSSPP 2.0, one full blind with the stats log on, same script before and after. Not confirmed on the console.
+
+| Screen | Update before | Update after | Frame rate |
+|---|---|---|---|
+| Blind select | 19.5 ms | 11.1 ms | 21.3 to 25.4 fps |
+| Choosing cards | 14.0 ms | 9.3 ms | 30.9 to 35.3 fps |
+| Hand scoring | 14.0 ms | 9.9 ms | 29.8 to 31.0 fps |
+
+`OPT_ON=mvdiag` in `balatro_psp` times the two moveable loops by class. What it found, and what changed in `native/src/balatro/`:
+
+- The deck: 44 face-down cards laid out in Lua every frame, 1.1 ms, now 0.13 ms (`align_pile`).
+- Method lookup: `lua_getfield` hashed the name and walked the class chain for each of about 520 objects, twice a frame. The loops
+  now look it up once per class, and run `Card.move` and the update gate of `reduce.c` without a call frame.
+- Field lookup: `luaH_getstr` is inlined in `moveable.c`.
+- The cursor test asked about 200 drawn nodes in Lua every 0.3 s (an estimated 9 ms in that frame). `point_filter` first drops the nodes that are
+  clearly out of reach, and the game's own test decides the rest: 0.94 to 0.16 ms per frame on average.
+
+Each piece has a differential test against the game's Lua in `balatro_psp/tests/mv`, in double and in single precision.
+
 ## 5. Risks and open items
 
 - Lua 5.1's `math.randomseed` casts its seed to int; LuaJIT seeds from the whole double. Balatro seeds every draw with

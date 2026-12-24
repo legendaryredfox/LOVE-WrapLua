@@ -4,7 +4,9 @@
 local T = dofile("tests/runner.lua")
 dofile("tests/mock_platform.lua")
 
-local ROOT = "/tmp/lwl_fscache_" .. tostring(os.time()) .. "/"
+local unique = os.tmpname()   -- suites of several interpreters can run at the same time
+os.remove(unique)
+local ROOT = "/tmp/lwl_fscache_" .. unique:match("[^/]+$") .. "/"
 local DATA, SAVE = ROOT .. "data/", ROOT .. "save/"
 os.execute("mkdir -p " .. DATA .. "game/sub " .. SAVE)
 local function put(path, body) local f = io.open(path, "wb"); f:write(body); f:close() end

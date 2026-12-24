@@ -3,7 +3,13 @@ dofile("tests/mock_platform.lua")
 dofile("LOVE-WrapLua/filesystem.lua")
 
 -- After loading, redirect saveloc to a real temp dir and fix exists().
-local TMPDIR = "/tmp/lwl_test_" .. tostring(os.time()) .. "/"
+-- Named after a file only this process has, so suites of several interpreters can run at the same time.
+local function unique(prefix)
+    local name = os.tmpname()
+    os.remove(name)
+    return "/tmp/" .. prefix .. name:match("[^/]+$") .. "/"
+end
+local TMPDIR = unique("lwl_test_")
 os.execute("mkdir -p " .. TMPDIR)
 
 lv1lua.saveloc = TMPDIR
@@ -455,7 +461,7 @@ os.execute("rm -rf " .. TMPDIR)
 -- this block fails on any io.open left in the shared modules.
 __MODE = "3DS"
 dofile("tests/setup.lua")
-local ROOT = "/tmp/lwl_3ds_" .. tostring(os.time()) .. "/"
+local ROOT = unique("lwl_3ds_")
 os.execute("mkdir -p " .. ROOT .. "game " .. ROOT .. "save")
 lv1lua.dataloc = ROOT
 lv1lua.loveconf = { identity = "fs3ds" }
@@ -543,7 +549,7 @@ os.execute("rm -rf " .. ROOT)
 -- ── A backend that answers through lv1lua.fileio hooks (the native PSP one) ──
 -- stat gives kind, size and modtime in one call, saveDirectory picks the save folder, list and mkdir are native.
 dofile("tests/mock_common.lua")
-local NROOT = "/tmp/lwl_hooks_" .. tostring(os.time()) .. "/"
+local NROOT = unique("lwl_hooks_")
 os.execute("mkdir -p " .. NROOT .. "game/sub " .. NROOT .. "save")
 local function put(path, data) local f = io.open(NROOT .. path, "wb"); f:write(data); f:close() end
 put("game/hello.txt", "hi\n")

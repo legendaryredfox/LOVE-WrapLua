@@ -268,6 +268,29 @@ PPSSPP 2.0, one full blind with the stats log on, same script before and after. 
 
 Each piece has a differential test against the game's Lua in `balatro_psp/tests/mv`, in double and in single precision.
 
+### Sprites and SpriteBatch in C, 2026-12-24
+
+Plain LÖVE code, measured with `lua tests/native_psp/bench.lua` in PPSSPP (its times repeat between runs). Not confirmed on the console.
+
+| Case | Before | Now |
+|---|---|---|
+| 300 sprites, whole image | 6.02 ms | 1.55 ms |
+| 300 sprites, quad | 6.61 ms | 1.78 ms |
+| 300 sprites, quad turned and scaled | 6.96 ms | 2.17 ms |
+| 300 sprites, own colour | 7.26 ms | 2.43 ms |
+| 300 sprites, push and pop each | 7.94 ms | 3.11 ms |
+| 558 tiles, one draw each | 12.43 ms | 3.25 ms |
+| 558 tiles, `SpriteBatch` kept | 13.56 ms | 0.84 ms |
+| 558 tiles, `SpriteBatch` refilled every frame | 21.56 ms | 3.39 ms |
+| 300 particles, plain | 5.95 ms | 1.48 ms |
+| 300 particles, sizes, colours and spin | 14.44 ms | 9.48 ms |
+
+Most of a draw was the Lua wrapper: table reads and argument passing. `native/src/sprite.c` reads the fields of the objects itself.
+Balatro, choosing cards: draw 17.1 to 16.1 ms, 38.8 to 40.3 fps.
+
+Dearest cases left: the rich particles (31.6 us each), `printf` of a wrapped paragraph (6.0 ms a call), rectangles with round
+corners (225 us each), filled circles (168 us each) and `print` (69 us a line).
+
 ## 5. Risks and open items
 
 - Lua 5.1's `math.randomseed` casts its seed to int; LuaJIT seeds from the whole double. Balatro seeds every draw with

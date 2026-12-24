@@ -27,6 +27,13 @@ Balatro on the native backend boots and plays a hand on a PSP-3000. Results and 
 - Balatro build: update in play is a third cheaper in PPSSPP (14.0 to 9.3 ms per frame choosing cards). The moveable loops look a
   method up once per class and run a card's move and the update gate without a call frame, `native.balatro.align_pile` lays
   out the deck and the discard pile, and `native.balatro.point_filter` leaves out the nodes the cursor is clearly outside of.
+- Native PSP backend: `love.graphics.draw` for images, canvases and quads, and the whole `SpriteBatch`, are C functions
+  (`native/src/sprite.c`). In PPSSPP a sprite costs 5 to 10 us instead of 20 to 27, a kept `SpriteBatch` of 558 tiles 0.84 ms
+  instead of 13.56, and refilling it 3.39 ms instead of 21.56. The pictures are identical. Figures: `docs/NATIVE_PSP_AUDIT.md`.
+- Native PSP backend: `SpriteBatch` has `getTexture`, `setTexture`, `getBufferSize`, `type`, `typeOf` and `release`, which frees its
+  sprites.
+- `tests/native_psp/bench.lua` and `tests/games/bench`: the cost of common LÖVE drawing on the engine. `tests/games/sprites`: a
+  scene to compare the pictures of two engines.
 - `tests/native_psp/device.lua` stops when the EBOOT exits (2 seconds instead of 30 or more) and fails when it does not exit.
 - Tests: the filesystem suites use temporary folders of their own, so several interpreters can run the suite at the same time.
 

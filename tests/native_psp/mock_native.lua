@@ -55,6 +55,49 @@ for _, n in ipairs({ "tex_filter", "draw", "fill_poly", "fill_rect", "draw_mesh"
     M[n] = function(...) return rec(n, ...) end
 end
 local cr, cg, cb, ca = 1, 1, 1, 1
+-- native/src/sprite.c. Every sprite is recorded as a "draw" with the arguments of native.draw; a batch places its sprites inside
+-- the transform of the draw and multiplies its colours into the current one.
+local sprites = 0
+local function sprite(...) sprites = sprites + 1; rec("draw", ...) end
+function M.draw_calls() local n = sprites; sprites = 0; return n end
+function M.draw_object(Image, Canvas, Quad, other)
+    return function(o, a, ...)
+        local mt = type(o) == "table" and getmetatable(o)
+        if mt ~= Image and mt ~= Canvas then return other(o, a, ...) end
+        if not o._tex then if mt == Canvas then return end error("an image without a texture") end
+        if type(a) == "table" and getmetatable(a) == Quad then sprite(o._tex, a.x, a.y, a.w, a.h, ...)
+        else sprite(o._tex, 0, 0, o.w, o.h, a, ...) end
+    end
+end
+local function batch(sb) assert(type(sb) == "table" and type(sb._batch) == "table" and sb._batch.batch, "SpriteBatch expected"); return sb._batch end
+local function entry(b, q, ...)
+    if type(q) == "table" then
+        assert(type(q.x) == "number" and type(q.y) == "number" and type(q.w) == "number" and type(q.h) == "number", "a quad without a numeric viewport")
+        return { rect = { q.x, q.y, q.w, q.h }, color = b.color, ... }
+    end
+    return { color = b.color, q, ... }
+end
+function M.batch_new() return { batch = true } end
+function M.batch_add(sb, ...) local b = batch(sb); b[#b + 1] = entry(b, ...); return #b end
+function M.batch_set(sb, i, ...) local b = batch(sb); if type(i) == "number" and i >= 1 and i <= #b then b[math.floor(i)] = entry(b, ...) end end
+function M.batch_clear(sb) local b = batch(sb); for i = #b, 1, -1 do b[i] = nil end end
+M.batch_release = M.batch_clear
+function M.batch_count(sb) return #batch(sb) end
+function M.batch_color(sb, r, g, b, a)
+    if r ~= nil then assert(type(r) == "number" and type(g) == "number" and type(b) == "number", "number expected") end
+    batch(sb).color = r and { r, g, b, a or 1 } or nil
+end
+function M.batch_draw(sb)
+    local b, image = batch(sb), sb._image
+    if type(image) ~= "table" or not image._tex then return end
+    for i = 1, #b do
+        local s = b[i]
+        local r = s.rect or { 0, 0, image.w, image.h }
+        sprite(image._tex, r[1], r[2], r[3], r[4], s[1], s[2], s[3], s[4], s[5], s[6], s[7])
+        local c = s.color or { 1, 1, 1, 1 }
+        M.calls[#M.calls].color = { cr * c[1], cg * c[2], cb * c[3], ca * c[4] }
+    end
+end
 function M.set_color(a, b, c, d)
     if type(a) == "table" then a, b, c, d = a[1], a[2], a[3], a[4] end
     cr, cg, cb, ca = a, b, c, d or 1

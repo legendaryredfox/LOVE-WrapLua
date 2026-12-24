@@ -13,8 +13,9 @@
  *
  * native.balatro.mv_method(self, dt) is the same thing installed as Moveable.move: it runs the Lua implementation itself on a bail.
  *
- * native.balatro.mv_setup{ move_with_major = f, lr_clamp = f, fallback = f } interns the keys and registers the Lua functions
- * called back (fallback is only needed by mv_method). */
+ * native.balatro.mv_setup{ move_with_major = f, lr_clamp = f, fallback = f, card_move = f, card_popup = f } interns the keys and registers
+ * the Lua functions called back (fallback is only needed by mv_method; card_move is Card.move, which move_direct replaces, and
+ * card_popup(card) aligns the popup of a card that has one). */
 #define LUA_CORE
 #include "lua.h"
 #include "lauxlib.h"
@@ -23,7 +24,9 @@
 #include "ltable.h"
 #include "lstring.h"
 #include "lgc.h"
+#include "ltm.h"
 #include <math.h>
+#include <string.h>
 #ifdef PSP_LUA_FLOAT
 #include <pspmath.h>
 #define MV_SQRT sqrtf
@@ -37,6 +40,8 @@
 #define MV_COS cos
 #endif
 
+int rr_direct(lua_State *L, const TValue *fn, Table *o, lua_Number dt);   /* reduce.c */
+
 enum {
     K_G, K_FRAMES, K_MOVE, K_SETTINGS, K_paused, K_ROOM, K_T, K_VT, K_w, K_x, K_y, K_r, K_scale, K_h,
     K_FRAME, K_OLD_MAJOR, K_MAJOR, K_created_on_pause, K_alignment, K_prev_offset, K_offset, K_prev_type, K_type, K_lr_clamp,
@@ -45,6 +50,8 @@ enum {
     K_scale_bond, K_wh_bond, K_ARGS, K_get_major, K_temp_offs, K_layered_parallax, K_exp_times, K_max_vel, K_states, K_drag, K_hover, K_is,
     K_REFRESH, K_Strong, K_xy, K_update, K_collide, K_container, K_TILESCALE, K_TILESIZE, K_parent,
     K_Glued, K_Minor, K_Major, K_Weak,
+    K_move, K_children, K_h_popup, K_cards, K_facing, K_front, K_deck, K_discard, K_deck_height, K_shuffle_amt, K_discard_pos, K_rank,
+    K_CT, K_COLLISION_BUFFER,
     K_COUNT
 };
 static const char *const key_names[K_COUNT] = {
@@ -55,12 +62,24 @@ static const char *const key_names[K_COUNT] = {
     "scale_bond", "wh_bond", "ARGS", "get_major", "temp_offs", "layered_parallax", "exp_times", "max_vel", "states", "drag", "hover", "is",
     "REFRESH_FRAME_MAJOR_CACHE", "Strong", "xy", "update", "collide", "container", "TILESCALE", "TILESIZE", "parent",
     "Glued", "Minor", "Major", "Weak",
+    "move", "children", "h_popup", "cards", "facing", "front", "deck", "discard", "deck_height", "shuffle_amt", "discard_pos", "rank",
+    "CT", "COLLISION_BUFFER",
 };
 static TString *K[K_COUNT];
 static int keys_ready = 0;
 static int ref_with_major = LUA_NOREF, ref_lr_clamp = LUA_NOREF, ref_fallback = LUA_NOREF;
+static int ref_card_move = LUA_NOREF, ref_card_popup = LUA_NOREF;
 
-#define GS(h, k) luaH_getstr((h), K[k])
+/* luaH_getstr, inlined: a move reads about fifty fields, and the call costs as much as the lookup */
+static inline const TValue *field(const Table *t, const TString *key) {
+    const Node *n = gnode(t, lmod(key->tsv.hash, sizenode(t)));
+    do {
+        if (rawtsvalue(gkey(n)) == key && ttisstring(gkey(n))) return gval(n);
+        n = gnext(n);
+    } while (n);
+    return luaO_nilobject;
+}
+#define GS(h, k) field((h), K[k])
 #define IS_NUM(v) ttisnumber(v)
 #define IS_TBL(v) ttistable(v)
 #define FALSY(v) (ttisnil(v) || (ttisboolean(v) && bvalue(v) == 0))
@@ -68,23 +87,30 @@ static int ref_with_major = LUA_NOREF, ref_lr_clamp = LUA_NOREF, ref_fallback = 
 #define NUM(h, k) nvalue(GS((h), (k)))
 #define HALF(x) luai_numdiv((x), cast_num(2))
 
+/* the slot of a key, created when it is missing (which may rehash the table and move its other slots) */
+static inline TValue *slot(lua_State *L, Table *h, int k) {
+    const TValue *p = GS(h, k);
+    return p != luaO_nilobject ? (TValue *)p : luaH_setstr(L, h, K[k]);
+}
+
 static void put(lua_State *L, Table *h, int k, const TValue *v) {
-    TValue val = *v;   /* luaH_setstr may rehash the table v points into */
-    setobj2t(L, luaH_setstr(L, h, K[k]), &val);
+    TValue val = *v;   /* slot may rehash the table v points into */
+    setobj2t(L, slot(L, h, k), &val);
     h->flags = 0;
     luaC_barriert(L, h, &val);
 }
 static void put_num(lua_State *L, Table *h, int k, lua_Number n) {
-    setnvalue(luaH_setstr(L, h, K[k]), n);
+    setnvalue(slot(L, h, k), n);
     h->flags = 0;
 }
 static void put_bool(lua_State *L, Table *h, int k, int b) {
-    setbvalue(luaH_setstr(L, h, K[k]), b);
+    setbvalue(slot(L, h, k), b);
     h->flags = 0;
 }
 static void put_nil(lua_State *L, Table *h, int k) {
-    if (ttisnil(GS(h, k))) return;
-    setnilvalue(luaH_setstr(L, h, K[k]));
+    const TValue *p = GS(h, k);
+    if (ttisnil(p)) return;
+    setnilvalue((TValue *)p);
     h->flags = 0;
 }
 
@@ -113,7 +139,45 @@ static int l_mv_setup(lua_State *L) {
     if (ref_fallback != LUA_NOREF) luaL_unref(L, LUA_REGISTRYINDEX, ref_fallback);
     if (lua_isfunction(L, -1)) ref_fallback = luaL_ref(L, LUA_REGISTRYINDEX);
     else { lua_pop(L, 1); ref_fallback = LUA_NOREF; }
+    if (ref_card_move != LUA_NOREF) luaL_unref(L, LUA_REGISTRYINDEX, ref_card_move);
+    if (ref_card_popup != LUA_NOREF) luaL_unref(L, LUA_REGISTRYINDEX, ref_card_popup);
+    ref_card_move = ref_card_popup = LUA_NOREF;
+    lua_getfield(L, 1, "card_move");
+    lua_getfield(L, 1, "card_popup");
+    if (lua_isfunction(L, -1) && lua_isfunction(L, -2)) {
+        ref_card_popup = luaL_ref(L, LUA_REGISTRYINDEX);
+        ref_card_move = luaL_ref(L, LUA_REGISTRYINDEX);
+    }
     return 0;
+}
+
+/* ---- Method lookup for the two loops: hundreds of objects of a dozen classes, so what a class answers is kept for the length of
+   one loop. The value is copied: the class table keeps the function alive. */
+#define MCACHE 16
+typedef struct { Table *mt[MCACHE]; TValue fn[MCACHE]; } MethodCache;
+
+/* self[key] through a chain of tables whose __index is a table; NULL when the chain is anything else */
+static const TValue *class_method(lua_State *L, Table *self, TString *key) {
+    Table *t = self;
+    for (int depth = 0; depth < 16; depth++) {
+        const TValue *v = field(t, key);
+        if (!ttisnil(v)) return v;
+        if (!t->metatable) return NULL;
+        const TValue *ix = field(t->metatable, G(L)->tmname[TM_INDEX]);
+        if (!IS_TBL(ix)) return NULL;
+        t = hvalue(ix);
+    }
+    return NULL;
+}
+static const TValue *method_of(lua_State *L, MethodCache *mc, Table *self, TString *key) {
+    const TValue *own = field(self, key);
+    if (!ttisnil(own)) return own;
+    Table *mt = self->metatable;
+    unsigned i = (unsigned)(((size_t)mt >> 5) % MCACHE);
+    if (mt && mc->mt[i] == mt) return &mc->fn[i];
+    const TValue *v = class_method(L, self, key);
+    if (v) { mc->mt[i] = mt; mc->fn[i] = *v; }
+    return v;
 }
 
 /* Moveable:move's test for a Major with nothing to simulate: 1 idle, 0 not idle, -1 a field has the wrong type */
@@ -401,10 +465,14 @@ static int mwm_c(lua_State *L, Table *self, Table *role, Table *G, lua_Number dt
     return 1;
 }
 
+static int move_direct(lua_State *L, Table *self, const TValue *method, lua_Number dt);
+
 enum { PLAN_PAUSED, PLAN_GLUED, PLAN_MINOR, PLAN_MAJOR_IDLE, PLAN_MAJOR_ACTIVE, PLAN_NOROLE };
 
 /* major:move(dt) through the object: a subclass may override move */
 static void call_major_move(lua_State *L, const TValue *major, lua_Number dt) {
+    const TValue *m = class_method(L, hvalue(major), K[K_move]);
+    if (m && move_direct(L, hvalue(major), m, dt)) return;
     setobj2s(L, L->top, major); L->top++;
     lua_getfield(L, -1, "move");
     lua_pushvalue(L, -2);
@@ -441,6 +509,8 @@ static int move_obj(lua_State *L, Table *self, lua_Number dt) {
     int plan = PLAN_NOROLE;
     Table *T = NULL, *al = NULL, *role = NULL, *major = NULL, *room_T = NULL, *sp = NULL;
     Leaf lf;
+    const TValue *from[6];   /* a Glued object's source: x, y, w, h, r, scale of the major's VT */
+    lua_Number glued_w = 0;
     if (FALSY(GS(self, K_created_on_pause))) {
         v = GS(G, K_SETTINGS);
         if (!IS_TBL(v)) goto bail;
@@ -471,8 +541,10 @@ static int move_obj(lua_State *L, Table *self, lua_Number dt) {
                 if (!IS_TBL(mT) || !IS_TBL(mVT) || !IS_TBL(sVT)) goto bail;
                 if (!IS_TBL(GS(major, K_pinch)) || !IS_TBL(GS(major, K_shadow_parrallax))) goto bail;
                 static const int need[6] = { K_x, K_y, K_w, K_h, K_r, K_scale };
-                for (int i = 0; i < 6; i++) if (!IS_NUM(GS(hvalue(mVT), need[i]))) goto bail;
-                if (!IS_NUM(GS(hvalue(mT), K_w))) goto bail;
+                for (int i = 0; i < 6; i++) { from[i] = GS(hvalue(mVT), need[i]); if (!IS_NUM(from[i])) goto bail; }
+                const TValue *mw = GS(hvalue(mT), K_w);
+                if (!IS_NUM(mw)) goto bail;
+                glued_w = nvalue(mw);
             }
         } else if (IS_STR(rt, K_Minor)) {
             plan = PLAN_MINOR;
@@ -513,17 +585,20 @@ static int move_obj(lua_State *L, Table *self, lua_Number dt) {
     put_nil(L, self, K_CALCING);
     if (plan == PLAN_GLUED) {
         if (major) {
-            Table *mT = hvalue(GS(major, K_T)), *mVT = hvalue(GS(major, K_VT)), *sVT = hvalue(GS(self, K_VT));
+            /* copied first: a slot created in the object's VT may be created in the table from[] points into */
+            lua_Number v[6];
+            for (int i = 0; i < 6; i++) v[i] = nvalue(from[i]);
+            Table *sVT = hvalue(GS(self, K_VT));
             put(L, self, K_T, GS(major, K_T));
-            lua_Number mvw = NUM(mVT, K_w), mtw = NUM(mT, K_w);
+            lua_Number mvw = v[2], mtw = glued_w;
             /* VT.x = major.VT.x + (0.5*(1 - major.VT.w/major.T.w)*self.T.w), self.T being major.T by now */
-            put_num(L, sVT, K_x, luai_numadd(NUM(mVT, K_x),
+            put_num(L, sVT, K_x, luai_numadd(v[0],
                 luai_nummul(luai_nummul(cast_num(0.5), luai_numsub(cast_num(1), luai_numdiv(mvw, mtw))), mtw)));
-            put_num(L, sVT, K_y, NUM(mVT, K_y));
+            put_num(L, sVT, K_y, v[1]);
             put_num(L, sVT, K_w, mvw);
-            put_num(L, sVT, K_h, NUM(mVT, K_h));
-            put_num(L, sVT, K_r, NUM(mVT, K_r));
-            put_num(L, sVT, K_scale, NUM(mVT, K_scale));
+            put_num(L, sVT, K_h, v[3]);
+            put_num(L, sVT, K_r, v[4]);
+            put_num(L, sVT, K_scale, v[5]);
             put(L, self, K_pinch, GS(major, K_pinch));
             put(L, self, K_shadow_parrallax, GS(major, K_shadow_parrallax));
         }
@@ -574,6 +649,27 @@ static void run_fallback(lua_State *L, Table *self, lua_Number dt) {
     if (ref_fallback == LUA_NOREF) luaL_error(L, "native.balatro.mv_method needs mv_setup{fallback = f}");
     call_ref(L, ref_fallback, self, 1, dt);
 }
+static int l_mv_method(lua_State *L);
+
+/* v:move(dt) without a call frame, for the two methods known here: native.balatro.mv_method, and Card.move, which is a
+ * Moveable.move and then, for a card with a popup, the popup's alignment. 0 when it is another method (nothing done). */
+static int move_direct(lua_State *L, Table *self, const TValue *method, lua_Number dt) {
+    if (!ttisfunction(method)) return 0;
+    if (clvalue(method)->c.isC) {
+        if (clvalue(method)->c.f != l_mv_method) return 0;
+        if (!move_obj(L, self, dt)) run_fallback(L, self, dt);
+        return 1;
+    }
+    if (ref_card_move == LUA_NOREF) return 0;
+    const TValue *cm = luaH_getnum(hvalue(registry(L)), ref_card_move);
+    if (!ttisfunction(cm) || clvalue(cm) != clvalue(method)) return 0;
+    if (!move_obj(L, self, dt)) run_fallback(L, self, dt);
+    const TValue *ch = GS(self, K_children);
+    if (!IS_TBL(ch)) luaL_error(L, "attempt to index field 'children'");
+    if (!FALSY(GS(hvalue(ch), K_h_popup))) call_ref(L, ref_card_popup, self, 0, 0);
+    return 1;
+}
+
 static int l_mv_method(lua_State *L) {
     Table *self; lua_Number dt;
     if (move_args(L, &self, &dt) && move_obj(L, self, dt)) return 0;
@@ -587,11 +683,13 @@ static int l_mv_method(lua_State *L) {
 }
 
 /* native.balatro.mv_loop(moveables, game_move_frame, dt): for every object with FRAME.MOVE below the frame, v:move(dt) as
- * Game:update does. An object whose move is the native.balatro.mv_method installed by mv_setup skips the call frame. */
+ * Game:update does. An object whose move is known to move_direct skips the call frame. */
 static int l_mv_loop(lua_State *L) {
     luaL_checktype(L, 1, LUA_TTABLE);
     lua_Number gm = luaL_checknumber(L, 2), dt = luaL_checknumber(L, 3);
     if (!keys_ready) return luaL_error(L, "native.balatro.mv_setup has not run");
+    MethodCache mc;
+    memset(&mc, 0, sizeof mc);
     lua_settop(L, 3);
     lua_pushnil(L);
     while (lua_next(L, 1)) {
@@ -602,11 +700,9 @@ static int l_mv_loop(lua_State *L) {
         const TValue *fm = IS_TBL(fr) ? GS(hvalue(fr), K_MOVE) : NULL;
         if (!fm || !IS_NUM(fm)) return luaL_error(L, "attempt to compare a moveable FRAME.MOVE that is not a number");
         if (nvalue(fm) < gm) {
-            lua_getfield(L, 5, "move");
-            if (lua_tocfunction(L, -1) == l_mv_method) {
-                lua_pop(L, 1);
-                if (!move_obj(L, self, dt)) run_fallback(L, self, dt);
-            } else {
+            const TValue *m = method_of(L, &mc, self, K[K_move]);
+            if (!m || !move_direct(L, self, m, dt)) {
+                lua_getfield(L, 5, "move");
                 lua_pushvalue(L, 5);
                 lua_pushnumber(L, dt);
                 lua_call(L, 2, 0);
@@ -618,23 +714,28 @@ static int l_mv_loop(lua_State *L) {
 }
 
 /* native.balatro.mv_update_loop(moveables, dt, node_update): for every object whose update is not node_update, v:update(dt);
- * then v.states.collide.is = false. */
+ * then v.states.collide.is = false. An update wrapped by native.balatro.rr_make runs its gate here, and is only called when it is due. */
 static int l_mv_update_loop(lua_State *L) {
     luaL_checktype(L, 1, LUA_TTABLE);
     lua_Number dt = luaL_checknumber(L, 2);
     luaL_checkany(L, 3);
     if (!keys_ready) return luaL_error(L, "native.balatro.mv_setup has not run");
+    MethodCache mc;
+    memset(&mc, 0, sizeof mc);
     lua_settop(L, 3);
     lua_pushnil(L);
     while (lua_next(L, 1)) {
         if (!IS_TBL(L->top - 1)) return luaL_error(L, "attempt to index a non-table moveable");
         Table *self = hvalue(L->top - 1);
-        lua_getfield(L, 5, "update");
-        if (!lua_rawequal(L, 6, 3)) {
-            lua_pushvalue(L, 5);
-            lua_pushnumber(L, dt);
-            lua_call(L, 2, 0);
-        } else lua_pop(L, 1);
+        const TValue *m = method_of(L, &mc, self, K[K_update]);
+        if (!m || !(luaO_rawequalObj(m, L->base + 2) || rr_direct(L, m, self, dt))) {
+            lua_getfield(L, 5, "update");
+            if (!lua_rawequal(L, 6, 3)) {
+                lua_pushvalue(L, 5);
+                lua_pushnumber(L, dt);
+                lua_call(L, 2, 0);
+            } else lua_pop(L, 1);
+        }
         const TValue *st = GS(self, K_states);
         const TValue *cl = IS_TBL(st) ? GS(hvalue(st), K_collide) : NULL;
         if (!cl || !IS_TBL(cl)) return luaL_error(L, "attempt to index a moveable without states.collide");
@@ -644,6 +745,134 @@ static int l_mv_update_loop(lua_State *L) {
     return 0;
 }
 
+/* 1 when Node:collides_with_point is certainly false for the point: it is out of reach by more than a margin that covers the
+ * rounding of either version. Anything unexpected is a 0, and the game's own test then decides. */
+static int point_misses(Table *G, Table *node, lua_Number x, lua_Number y) {
+    const TValue *cv = GS(node, K_container);
+    if (FALSY(cv)) return 1;
+    const TValue *tv = GS(node, K_CT);
+    if (FALSY(tv)) tv = GS(node, K_T);
+    if (!IS_TBL(cv) || !IS_TBL(tv)) return 0;
+    lua_Number half = cast_num(0.5), slack = cast_num(0.01);
+    if (hvalue(cv) != node) {
+        const TValue *ct = GS(hvalue(cv), K_T);
+        if (!IS_TBL(ct)) return 0;
+        const TValue *cx = GS(hvalue(ct), K_x), *cy = GS(hvalue(ct), K_y), *cw = GS(hvalue(ct), K_w), *ch = GS(hvalue(ct), K_h), *cr = GS(hvalue(ct), K_r);
+        if (!IS_NUM(cx) || !IS_NUM(cy) || !IS_NUM(cw) || !IS_NUM(ch) || !IS_NUM(cr)) return 0;
+        lua_Number r = nvalue(cr);
+        if (MV_FABS(r) >= cast_num(0.09)) return 0;
+        if (r != 0) {
+            lua_Number hw = nvalue(cw) * half, hh = nvalue(ch) * half, c = MV_COS(r), s = MV_SIN(r), ox = x - hw, oy = y - hh;
+            x = oy * s + ox * c + hw;
+            y = oy * c - ox * s + hh;
+        }
+        x -= nvalue(cx);
+        y -= nvalue(cy);
+    }
+    Table *T = hvalue(tv);
+    const TValue *tx = GS(T, K_x), *ty = GS(T, K_y), *tw = GS(T, K_w), *th = GS(T, K_h), *tr = GS(T, K_r);
+    if (!IS_NUM(tx) || !IS_NUM(ty) || !IS_NUM(tw) || !IS_NUM(th) || !IS_NUM(tr)) return 0;
+    const TValue *cb = GS(G, K_COLLISION_BUFFER);
+    if (!IS_NUM(cb)) return 0;
+    lua_Number hw = nvalue(tw) * half, hh = nvalue(th) * half;
+    lua_Number dx = MV_FABS(x - nvalue(tx) - hw), dy = MV_FABS(y - nvalue(ty) - hh), reach = MV_FABS(nvalue(cb)) + slack;
+    if (nvalue(tr) != 0) { hw = hh = MV_FABS(hw) + MV_FABS(hh); }   /* turned: no further from the centre than half the diagonal */
+    return dx > hw + reach || dy > hh + reach;
+}
+
+/* native.balatro.point_filter(nodes, x, y, out): out gets, in order, the nodes that may collide with the point. */
+static int l_point_filter(lua_State *L) {
+    luaL_checktype(L, 1, LUA_TTABLE);
+    lua_Number x = luaL_checknumber(L, 2), y = luaL_checknumber(L, 3);
+    luaL_checktype(L, 4, LUA_TTABLE);
+    if (!keys_ready) return luaL_error(L, "native.balatro.mv_setup has not run");
+    Table *nodes = hvalue(L->base), *out = hvalue(L->base + 3);
+    const TValue *g = GS(hvalue(&L->l_gt), K_G);
+    int n = luaH_getn(nodes), old = luaH_getn(out), m = 0;
+    for (int i = 1; i <= n; i++) {
+        const TValue *v = luaH_getnum(nodes, i);
+        if (IS_TBL(g) && IS_TBL(v) && point_misses(hvalue(g), hvalue(v), x, y)) continue;
+        TValue val = *v;
+        setobj2t(L, luaH_setnum(L, out, ++m), &val);
+        luaC_barriert(L, out, &val);
+    }
+    for (int i = m + 1; i <= old; i++) setnilvalue(luaH_setnum(L, out, i));
+    return 0;
+}
+
+/* native.balatro.align_pile(area, half_height): CardArea:align_cards for a face-down pile, config.type "deck" or "discard", up to
+ * and including the cards' ranks. Returns
+ * false when a card has to be turned over or a field has an unexpected type; the caller then runs the Lua version, which
+ * sets every card again from the same inputs. half_height is the 1 or 2 the height of the pile is divided by. */
+static int l_align_pile(lua_State *L) {
+    luaL_checktype(L, 1, LUA_TTABLE);
+    lua_Number div = luaL_checknumber(L, 2);
+    if (!keys_ready) return luaL_error(L, "native.balatro.mv_setup has not run");
+    Table *self = hvalue(L->base);
+    const TValue *cfg = GS(self, K_config), *cv = GS(self, K_cards), *tv = GS(self, K_T);
+    if (!IS_TBL(cfg) || !IS_TBL(cv) || !IS_TBL(tv)) goto no;
+    const TValue *type = GS(hvalue(cfg), K_type);
+    int deck = IS_STR(type, K_deck);
+    if (!deck && !IS_STR(type, K_discard)) goto no;
+    Table *cards = hvalue(cv), *T = hvalue(tv);
+    const TValue *ax = GS(T, K_x), *ay = GS(T, K_y), *aw = GS(T, K_w), *ah = GS(T, K_h);
+    if (!IS_NUM(ax) || !IS_NUM(ay) || !IS_NUM(aw) || !IS_NUM(ah)) goto no;
+    lua_Number X = nvalue(ax), Y = nvalue(ay), W = nvalue(aw), H = nvalue(ah);
+    lua_Number px = 0, py = 0, shuffle = 0, height = 0, half = cast_num(0.5);
+    if (deck) {
+        const TValue *sp = GS(self, K_shadow_parrallax), *sh = GS(self, K_shuffle_amt), *dh = GS(hvalue(cfg), K_deck_height);
+        if (!IS_TBL(sp) || !IS_NUM(sh)) goto no;
+        const TValue *sx = GS(hvalue(sp), K_x), *sy = GS(hvalue(sp), K_y);
+        if (!IS_NUM(sx) || !IS_NUM(sy) || !(FALSY(dh) || IS_NUM(dh))) goto no;
+        shuffle = nvalue(sh);
+        height = luai_numdiv(FALSY(dh) ? cast_num(0.15) : nvalue(dh), cast_num(52));
+        px = luai_nummul(nvalue(sx), height);
+        py = luai_nummul(nvalue(sy), height);
+    }
+    int n = luaH_getn(cards);
+    lua_Number top = luai_numdiv(cast_num(n), div);
+    for (int k = 1; k <= n; k++) {
+        const TValue *c = luaH_getnum(cards, k);
+        if (!IS_TBL(c)) goto no;
+        Table *card = hvalue(c);
+        const TValue *st = GS(card, K_states), *ct = GS(card, K_T);
+        if (IS_STR(GS(card, K_facing), K_front) || !IS_TBL(st) || !IS_TBL(ct)) goto no;
+        const TValue *dr = GS(hvalue(st), K_drag);
+        if (!IS_TBL(dr)) goto no;
+        put_num(L, card, K_rank, cast_num(k));
+        if (!FALSY(GS(hvalue(dr), K_is))) continue;
+        Table *CT = hvalue(ct);
+        const TValue *cw = GS(CT, K_w), *chh = GS(CT, K_h);
+        if (!IS_NUM(cw) || !IS_NUM(chh)) goto no;
+        lua_Number dx = luai_numsub(W, nvalue(cw)), dy = luai_numsub(H, nvalue(chh)), x, y, r;
+        if (deck) {
+            const TValue *csp = GS(card, K_shadow_parrallax);
+            if (!IS_TBL(csp) || !IS_NUM(GS(hvalue(csp), K_x))) goto no;
+            lua_Number kn = cast_num(k), up = luai_numsub(top, kn), side = (k & 1) ? cast_num(1) : cast_num(0);
+            x = luai_numadd(luai_numadd(luai_numadd(X, luai_nummul(half, dx)), luai_nummul(px, up)),
+                luai_nummul(luai_nummul(luai_nummul(cast_num(0.9), shuffle), luai_numsub(cast_num(1), luai_nummul(kn, cast_num(0.01)))), side));
+            y = luai_numadd(luai_numadd(Y, luai_nummul(half, dy)), luai_nummul(py, up));
+            r = luai_numadd(cast_num(0), luai_nummul(luai_nummul(luai_nummul(cast_num(0.3), shuffle), luai_numadd(cast_num(1), luai_nummul(kn, cast_num(0.05)))), side));
+            x = luai_numadd(x, luai_numdiv(NUM(hvalue(csp), K_x), cast_num(30)));
+        } else {
+            const TValue *dp = GS(card, K_discard_pos);
+            if (!IS_TBL(dp)) goto no;
+            const TValue *ox = GS(hvalue(dp), K_x), *oy = GS(hvalue(dp), K_y), *orr = GS(hvalue(dp), K_r);
+            if (!IS_NUM(ox) || !IS_NUM(oy) || !IS_NUM(orr)) goto no;
+            x = luai_numadd(X, luai_nummul(dx, nvalue(ox)));
+            y = luai_numadd(Y, luai_nummul(dy, nvalue(oy)));
+            r = nvalue(orr);
+        }
+        put_num(L, CT, K_x, x);
+        put_num(L, CT, K_y, y);
+        put_num(L, CT, K_r, r);
+    }
+    lua_pushboolean(L, 1);
+    return 1;
+no:
+    lua_pushboolean(L, 0);
+    return 1;
+}
 
 /* Balatro's prep_draw(moveable, scale, rotate, offset) and Node:translate_container() reduced to the engine's matrix calls.
  * As with mv_method, an argument or field of an unexpected type means nothing is done here and the Lua function runs. */
@@ -789,5 +1018,7 @@ int mv_open(lua_State *L) {
     lua_pushcfunction(L, l_tc_method); lua_setfield(L, -2, "tc_method");
     lua_pushcfunction(L, l_mv_loop); lua_setfield(L, -2, "mv_loop");
     lua_pushcfunction(L, l_mv_update_loop); lua_setfield(L, -2, "mv_update_loop");
+    lua_pushcfunction(L, l_align_pile); lua_setfield(L, -2, "align_pile");
+    lua_pushcfunction(L, l_point_filter); lua_setfield(L, -2, "point_filter");
     return 0;
 }

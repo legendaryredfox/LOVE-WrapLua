@@ -57,53 +57,73 @@ static int get_now(lua_State *L, lua_Number *out) {
     return 1;
 }
 
-static int rr_update(lua_State *L) {
-    int n = lua_gettop(L);
-    RState *st = (RState *)lua_touserdata(L, lua_upvalueindex(2));
-    if (n < 1 || !ttistable(L->base)) goto pass;
-    Table *o = hvalue(L->base);
+enum { SKIP, RUN, RUN_DT };
+
+/* Decides one call for one object: not due, the original update with the caller's dt, or with the dt left in *out. */
+static int gate(lua_State *L, RState *st, Table *o, lua_Number *out) {
     lua_Number now = 0;
     if (st->has_age) {
-        if (!get_now(L, &now)) goto pass;
+        if (!get_now(L, &now)) return RUN;
         const TValue *ct = luaH_getstr(o, R[R_ct]);
-        if (FALSY(ct)) { put_num(L, o, R_ct, now + st->age); goto pass; }
-        if (!ttisnumber(ct)) goto pass;
-        if (nvalue(ct) > now) goto pass;
+        if (FALSY(ct)) { put_num(L, o, R_ct, now + st->age); return RUN; }
+        if (!ttisnumber(ct) || nvalue(ct) > now) return RUN;
     }
     st->count += 1;
     const TValue *rid = luaH_getstr(o, R[R_id]);
-    if ((ttisnumber(rid) && nvalue(rid) == st->id) || st->updated >= st->limit) return 0;
+    if ((ttisnumber(rid) && nvalue(rid) == st->id) || st->updated >= st->limit) return SKIP;
     const TValue *cv = luaH_getstr(o, R[R_c]);
     lua_Number c;
     if (FALSY(cv)) c = 1;
     else if (ttisnumber(cv)) c = nvalue(cv) + 1;
-    else goto pass;
+    else return RUN;
     put_num(L, o, R_c, c);
-    if (c < st->rate) return 0;
+    if (c < st->rate) return SKIP;
     put_num(L, o, R_id, st->id);
     put_num(L, o, R_c, 0);
-    if (!st->has_age && !get_now(L, &now)) goto pass;
+    if (!st->has_age && !get_now(L, &now)) return RUN;
     const TValue *sv = luaH_getstr(o, R[R_s]);
-    int replace = 0;
-    lua_Number dt = 0;
+    int run = RUN;
     if (!FALSY(sv)) {
-        if (!ttisnumber(sv)) goto pass;
-        dt = now - nvalue(sv);
-        replace = 1;
+        if (!ttisnumber(sv)) return RUN;
+        *out = now - nvalue(sv);
+        run = RUN_DT;
     }
     put_num(L, o, R_s, now);
     st->updated += 1;
-    if (replace) {
-        if (n < 2) lua_settop(L, 2);
-        lua_pushnumber(L, dt);
-        lua_replace(L, 2);
-        n = lua_gettop(L);
+    return run;
+}
+
+static int rr_update(lua_State *L) {
+    int n = lua_gettop(L);
+    if (n >= 1 && ttistable(L->base)) {
+        lua_Number dt = 0;
+        int run = gate(L, (RState *)lua_touserdata(L, lua_upvalueindex(2)), hvalue(L->base), &dt);
+        if (run == SKIP) return 0;
+        if (run == RUN_DT) {
+            if (n < 2) lua_settop(L, 2);
+            lua_pushnumber(L, dt);
+            lua_replace(L, 2);
+            n = lua_gettop(L);
+        }
     }
-pass:
     lua_pushvalue(L, lua_upvalueindex(1));
     lua_insert(L, 1);
     lua_call(L, n, LUA_MULTRET);
     return lua_gettop(L);
+}
+
+/* o:update(dt) when fn, the object's update, is a gate made by rr_make: only an update that is due costs a call. 0 when it is not one. */
+int rr_direct(lua_State *L, const TValue *fn, Table *o, lua_Number dt) {
+    if (!ttisfunction(fn) || !clvalue(fn)->c.isC || clvalue(fn)->c.f != rr_update) return 0;
+    TValue *up = clvalue(fn)->c.upvalue;
+    int run = gate(L, (RState *)(rawuvalue(&up[1]) + 1), o, &dt);
+    if (run == SKIP) return 1;
+    luaL_checkstack(L, 3, "update");
+    setobj2s(L, L->top, &up[0]); L->top++;
+    sethvalue(L, L->top, o); L->top++;
+    lua_pushnumber(L, dt);
+    lua_call(L, 2, 0);
+    return 1;
 }
 
 static int rr_cycle(lua_State *L) {

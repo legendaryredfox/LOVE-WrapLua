@@ -39,6 +39,8 @@ int luaopen_native(lua_State *L);
 /* Quitting from HOME: leave at the end of a frame, when the GE is idle and no file is half written. The callback thread
    only steps in when no frame ends within a second (a long load). */
 static volatile int exit_wanted = 0;
+static volatile int exit_seen = 0;   /* the game knows and is finishing its writes */
+int host_exit_wanted(void) { if (exit_wanted == 1) exit_seen = 1; return exit_wanted == 1; }
 static unsigned long long exit_t0;
 void host_frame_end(void) {
     if (exit_wanted != 1) return;
@@ -52,6 +54,7 @@ static int exit_cb(int a1, int a2, void *c) {
     exit_t0 = sceKernelGetSystemTimeWide();
     exit_wanted = 1;
     sceKernelDelayThread(1000000);
+    for (int i = 0; i < 40 && exit_wanted == 1 && exit_seen; i++) sceKernelDelayThread(100000);
     if (exit_wanted == 1) { exit_wanted = 2; sceKernelExitGame(); }   /* no log here: the main thread may hold the C library's locks */
     return 0;
 }

@@ -6,5 +6,5 @@ return {
     "tex_filter", "draw", "fill_poly", "fill_rect", "draw_mesh", "line", "prep_draw", "begin_frame", "clear",
     "end_frame", "scissor", "blend", "font_draw", "cpu", "exit", "tex_mem", "palette", "canvas_set", "suppress",
     "set_color", "canvas_new", "image_load", "image_from_rgba", "screen_rgba", "png_encode", "font_load", "hash",
-    "audio_new", "audio_play",
+    "audio_new", "audio_play", "deflate", "file_write",
 }

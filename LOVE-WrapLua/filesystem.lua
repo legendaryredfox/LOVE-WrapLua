@@ -208,9 +208,13 @@ function love.filesystem.write(file, data, size)
     file = clean(file)
     ensureParents(file)
     dropSaveCache()
+    local content = size and string.sub(data, 1, size) or data
+    if fileio().write then
+        local ok = fileio().write(lv1lua.saveloc..file, content)
+        if ok ~= nil then return ok, not ok and "Write error" or nil end
+    end
     local f = open(lv1lua.saveloc..file, mode)
     if not f then return false, "Cannot open for writing" end
-    local content = size and string.sub(data, 1, size) or data
     local ok = f:write(content)
     f:close()
     return ok ~= nil, ok == nil and "Write error" or nil

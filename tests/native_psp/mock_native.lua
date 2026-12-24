@@ -146,7 +146,47 @@ end
 function M.mkdir(p) return os.execute("mkdir '" .. p .. "' 2>/dev/null") == 0 end
 function M.remove(p) return os.execute("rm -r '" .. p .. "' 2>/dev/null") == 0 end
 function M.inflate(d) return d end
-function M.deflate(d) return d end
+function M.deflate(d, level) rec("deflate", d, level); return d end
+-- native/src/filejob.c. A job is on disk after the second poll, or at once for whoever waits.
+local job
+local function finish()
+    if not job or job.done ~= nil then return end
+    local f = io.open(job.path, "wb")
+    job.done = f ~= nil
+    if f then f:write(job.data); f:close() end
+end
+function M.file_write(path, data)
+    rec("file_write", path, data)
+    if job then return false end
+    job = { path = path, data = data, polls = 0 }
+    return true
+end
+function M.file_poll()
+    if not job then return nil end
+    job.polls = job.polls + 1
+    if job.polls > 1 then finish() end
+    local done = job.done
+    if done ~= nil then job = nil end
+    return done
+end
+function M.file_wait() finish() end
+function M.exit_wanted() return false end
+-- Too deep for the C stack: the caller copies in Lua.
+function M.table_copy(v)
+    local seen, deep = {}, false
+    local function copy(x, depth)
+        if type(x) ~= "table" or getmetatable(x) then return x end
+        if seen[x] then return seen[x] end
+        if depth >= 100 then deep = true; return x end
+        local c = {}
+        seen[x] = c
+        for k, y in pairs(x) do c[copy(k, depth + 1)] = copy(y, depth + 1) end
+        return c
+    end
+    local c = copy(v, 0)
+    if deep then return false end
+    return true, c
+end
 -- native/src/hash.c: the raw digest, or nil for an unknown name. The desktop reference is the vendored sha2.lua,
 -- loaded with `jit` and the backend's ffi shim hidden so it takes its pure Lua path.
 local sha2

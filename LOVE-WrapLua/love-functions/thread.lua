@@ -45,7 +45,9 @@ end
 
 function Channel:push(v)
     self.last = self.last + 1
-    self.q[self.last] = copy(v, {})
+    local h = hooks()
+    if h.copy and type(v) == "table" then v = h.copy(v, copy) else v = copy(v, {}) end
+    self.q[self.last] = v
     return self.last
 end
 
@@ -210,10 +212,12 @@ function Thread:getError() return self._error end
 -- a thread that waits for the main thread would never end.
 function Thread:wait()
     if inThread() then return end
+    love.thread._waiting = true   -- nothing else runs meanwhile, so a hook has no reason to work in the background
     for _ = 1, 10000 do
-        if not self.running then return end
+        if not self.running then break end
         self:_resume()
     end
+    love.thread._waiting = nil
 end
 
 function love.thread.newThread(src)

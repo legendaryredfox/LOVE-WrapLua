@@ -84,6 +84,45 @@ lv1lua.fileio = {
     remove = function(path) return N.stat(path) ~= nil and N.remove(path) or false end,
     saveDirectory = function() return SAVE end,
 }
+-- A write from a love.thread goes to the engine's file thread and the thread waits for it, so the game keeps running, as in LOVE.
+-- Returns nil for a write the caller has to do itself. Everything else that touches files waits for a write under way.
+local writing = 0
+for _, name in ipairs({ "open", "loadfile", "stat", "exists", "isDir", "list", "mkdir", "remove" }) do
+    local fn = lv1lua.fileio[name]
+    lv1lua.fileio[name] = function(...)
+        if writing > 0 then N.file_wait() end
+        return fn(...)
+    end
+end
+lv1lua.fileio.write = function(path, data)
+    if type(data) ~= "string" or not love.thread._inThread() or love.thread._waiting then return nil end
+    writing = writing + 1
+    local started = N.file_write(path, data)
+    while started == false do
+        coroutine.yield()
+        started = N.file_write(path, data)
+    end
+    local done
+    while started and done == nil do
+        if love.thread._waiting then N.file_wait() else coroutine.yield() end
+        done = N.file_poll()
+    end
+    writing = writing - 1
+    return done
+end
+-- Before the program ends: let the threads finish the files they are writing, for 4 seconds at most.
+local function finish_writes()
+    local t = N.time()
+    love.thread._step()
+    while writing > 0 and N.time() - t < 4 do
+        N.file_wait()
+        love.thread._step()
+    end
+end
+do
+    local exit = N.exit
+    N.exit = function() finish_writes(); return exit() end
+end
 lv1lua.exists = lv1lua.fileio.exists
 love.filesystem = {}
 do
@@ -137,7 +176,7 @@ love.system = {
 }
 love.arg = { parseGameArguments = function() return {} end }
 love.data = {
-    compress = function(_, _, data) return N.deflate(data) end,
+    compress = function(_, _, data, level) return N.deflate(data, level) end,
     decompress = function(_, _, data) return N.inflate(data) end,
 }
 
@@ -772,6 +811,7 @@ function g.present()
         PSP_LOG(string.format("present #%d t=%.1f lua=%dKB tex=%dKB draws/frame~%d canvas=%s", present_n, love.timer.getTime(), collectgarbage("count"), (N.tex_mem and N.tex_mem() or 0) / 1024, draws_n, tostring(current_canvas ~= nil)))
     end
     draws_n = 0
+    if N.exit_wanted() then finish_writes() end
     N.end_frame(true)
     if screenshots[1] then flushScreenshots() end
     N.begin_frame()
@@ -932,6 +972,11 @@ do
 end
 local thread = love.thread
 lv1lua.threadHooks = {
+    copy = function(v, copy)
+        local ok, c = N.table_copy(v)
+        if ok then return c end
+        return copy(v, {})
+    end,
     accept = function(code) return not (code and code:find("https", 1, true)) end,
     started = function(co, t)
         if PSP_MEMWATCH then debug.sethook(co, PSP_MEMWATCH, "", 20000) end

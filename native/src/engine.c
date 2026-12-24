@@ -34,6 +34,7 @@
 
 static void trace(const char *what);
 void host_frame_end(void);   /* main.c */
+int host_exit_wanted(void);
 static unsigned int __attribute__((aligned(64))) gu_list[GU_LIST_WORDS];
 
 /* ---------------------------------------------------------------- textures */
@@ -918,6 +919,7 @@ static int l_heap(lua_State *L) {
     lua_pushinteger(L, (lua_Integer)mi.uordblks); lua_pushinteger(L, (lua_Integer)mi.arena); return 2;
 }
 static int l_cpu(lua_State *L) { int mhz = (int)luaL_checkinteger(L, 1); scePowerSetClockFrequency(mhz, mhz, mhz / 2); return 0; }
+static int l_exit_wanted(lua_State *L) { lua_pushboolean(L, host_exit_wanted()); return 1; }
 static int l_exit(lua_State *L) { (void)L; sceKernelExitGame(); return 0; }
 // The FPU traps the calling thread has on (fpu.h), and those of the mixer thread once it has started.
 extern volatile int mixer_fpu_traps;
@@ -988,8 +990,11 @@ static int l_png_encode(lua_State *L) {
 }
 static int l_deflate(lua_State *L) { trace("deflate");
     size_t n; const char *s = luaL_checklstring(L, 1, &n);
+    int level = luaL_optinteger(L, 2, -1);
+    if (level < 0 || level > 9) level = Z_DEFAULT_COMPRESSION;
     uLongf cap = compressBound(n); unsigned char *out = malloc(cap);
-    if (compress2(out, &cap, (const Bytef *)s, n, 6) != Z_OK) { free(out); lua_pushnil(L); return 1; }
+    if (!out) return luaL_error(L, "not enough memory");
+    if (compress2(out, &cap, (const Bytef *)s, n, level) != Z_OK) { free(out); lua_pushnil(L); return 1; }
     lua_pushlstring(L, (char *)out, cap); free(out); return 1;
 }
 static int l_inflate(lua_State *L) { trace("inflate");
@@ -1055,10 +1060,11 @@ static const luaL_Reg funcs[] = {
     {"font_load", l_font_load}, {"font_width", l_font_width}, {"font_has", l_font_has}, {"font_draw", l_font_draw},
     {"pad", l_pad}, {"time", l_time}, {"sleep", l_sleep}, {"mem", l_mem}, {"heap", l_heap}, {"tex_mem", l_texmem}, {"canvas_new", l_canvas_new}, {"canvas_set", l_canvas_set}, {"suppress", l_suppress}, {"canvas_pixel", l_canvas_pixel}, {"palette", l_palette}, {"cpu", l_cpu}, {"fpu_traps", l_fpu_traps}, {"exit", l_exit},
     {"listdir", l_listdir}, {"stat", l_stat}, {"mkdir", l_mkdir}, {"remove", l_remove},
-    {"png_encode", l_png_encode}, {"screen_rgba", l_screen_rgba}, {"deflate", l_deflate}, {"inflate", l_inflate}, {NULL, NULL}
+    {"png_encode", l_png_encode}, {"screen_rgba", l_screen_rgba}, {"exit_wanted", l_exit_wanted}, {"deflate", l_deflate}, {"inflate", l_inflate}, {NULL, NULL}
 };
 void audio_register(lua_State *L);
 void hash_register(lua_State *L);
+void filejob_register(lua_State *L);
 #ifdef GAME_BALATRO
 int balatro_open(lua_State *L);
 #endif
@@ -1068,6 +1074,7 @@ int luaopen_native(lua_State *L) {
     luaL_register(L, "native", funcs);
     audio_register(L);
     hash_register(L);
+    filejob_register(L);
 #ifdef GAME_BALATRO
     balatro_open(L);
 #endif

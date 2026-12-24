@@ -81,6 +81,7 @@ defined, so calling it errors.
 | captureScreenshot | stub | stub | ✓ file name only (`System.takeScreenshot`, format from the extension, PNG by default); a callback cannot be served | stub | stub |
 
 On the native PSP backend a SpriteBatch keeps its sprites in the engine, already placed, and drawing it does not enter Lua.
+The particles of a ParticleSystem live there too. On every backend a ParticleSystem holds at most the buffer size it was made with.
 
 SpriteBatch, Text and ParticleSystem objects replay their draws inside the
 transform of the call that draws them, so `draw(batch, x, y, r, sx, sy, ox, oy)`

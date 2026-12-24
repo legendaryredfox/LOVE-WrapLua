@@ -82,8 +82,54 @@ describe("graphics drawing", function()
         local c = N.last("draw")
         if c then eq(c[3], 4); eq(c[4], 2); eq(c[5], 8); eq(c[6], 6); eq(c[7], 1); eq(c[8], 2) end
     end)
-    it("rectangle fill", function() N.reset(); g.rectangle("fill", 0, 0, 5, 5); ok(N.count("fill_rect") + N.count("fill_poly") >= 1) end)
-    it("line", function() N.reset(); g.line(0, 0, 10, 10); ok(N.count("line") + N.count("fill_poly") >= 1) end)
+    it("getWrap breaks lines at spaces, keeps empty lines and gives the widest line", function()
+        local f = g.newFont(12)
+        local function wrapped(text, limit)   -- by the widths the font reports
+            local lines, best = {}, 0
+            for para in (text .. "\n"):gmatch("([^\n]*)\n") do
+                local line = ""
+                for word in para:gmatch("%S+") do
+                    local try = line == "" and word or line .. " " .. word
+                    if line ~= "" and f:getWidth(try) > limit then lines[#lines + 1] = line; line = word else line = try end
+                end
+                lines[#lines + 1] = line
+            end
+            for _, line in ipairs(lines) do best = math.max(best, f:getWidth(line)) end
+            return best, lines
+        end
+        for _, text in ipairs({ "", " ", "\n", "one", "one two\n", "\n\n a  b\tc ", "AVATAR To We. The quick brown fox jumps over it",
+            "supercalifragilistic words", "\195\129gua a\195\167\195\163o r\195\161pida" }) do
+            for _, limit in ipairs({ 0, 30, 60.5, 1000 }) do
+                local w, lines = f:getWrap(text, limit); local w2, lines2 = wrapped(text, limit)
+                eq(table.concat(lines, "|"), table.concat(lines2, "|")); eq(#lines, #lines2); ok(math.abs(w - w2) < 0.01, w .. " against " .. w2)
+            end
+        end
+    end)
+    it("printf hands the whole text, limit and alignment to the engine", function()
+        local f = g.newFont(12); g.setFont(f); f:setLineHeight(2)
+        N.reset(); g.printf({ { 1, 0, 0 }, "a b", { 0, 1, 0 }, " c" }, 5, 6, 70, "right", 0.5); local c = N.last("font_printf")
+        eq(c[3], "a b c"); eq(c[4], 70); eq(c[5], "right"); eq(c[6], 2 * f:getHeight()); eq(c[7], 5); eq(c[8], 6); eq(c[9], 0.5)
+        g.printf(12, 0, 0, 70); g.printf("", 0, 0, 70, "center"); g.printf("a", 0, 0, 0, "justify")
+    end)
+    it("rectangle fill", function() N.reset(); g.rectangle("fill", 0, 0, 5, 5); eq(N.count("fill_rect"), 1) end)
+    it("a rectangle outline and a rounded one keep the mode, the line width and the radii", function()
+        g.setLineWidth(2); N.reset(); g.rectangle("line", 1, 2, 30, 20); local c = N.last("round_rect")
+        eq(c[2], false); eq(c[3], 2); eq(c[4], 1); eq(c[5], 2); eq(c[6], 30); eq(c[7], 20); eq(c[8], nil)
+        N.reset(); g.rectangle("fill", 1, 2, 30, 20, 5, 4); c = N.last("round_rect"); eq(c[2], true); eq(c[8], 5); eq(c[9], 4)
+        N.reset(); g.rectangle("fill", 1, 2, 30, 20, 0); eq(N.count("fill_rect"), 1); g.setLineWidth(1)
+    end)
+    it("polygon and line take a table or coordinates", function()
+        N.reset(); g.polygon("fill", 0, 0, 9, 0, 9, 9); g.polygon("line", { 0, 0, 9, 0, 9, 9 }); eq(N.count("polygon"), 2)
+        local c = N.calls[1]; eq(c[2], true); eq(c[4], 0); eq(c[9], 9); c = N.calls[2]; eq(c[2], false); eq(c[4][3], 9)
+        N.reset(); g.line({ 0, 0, 5, 5, 9, 0 }); g.line(1, 2, 3, 4); eq(N.count("polyline"), 2); eq(N.last("polyline")[6], 4)
+        g.line(); g.line(1, 2); g.line({}); g.polygon("fill", {}); g.polygon("line", { 1, 2, 3, 4 })
+    end)
+    it("circle and ellipse pass radii and segments, however few or many", function()
+        N.reset(); g.circle("line", 5, 6, 7); local c = N.last("ellipse"); eq(c[2], false); eq(c[4], 5); eq(c[6], 7); eq(c[7], 7); eq(c[8], 24)
+        g.ellipse("fill", 5, 6, 7, 8, 40); c = N.last("ellipse"); eq(c[2], true); eq(c[7], 8); eq(c[8], 40)
+        g.circle("fill", 5, 6, 7, 1); g.circle("fill", 5, 6, 7, 1000); g.circle("line", 5, 6, 0)
+    end)
+    it("line", function() N.reset(); g.line(0, 0, 10, 10); eq(N.count("polyline"), 1) end)
     it("transform stack push/pop", function()
         N.reset(); g.push(); g.translate(1, 2); g.pop(); eq(N.count("push"), 1); eq(N.count("pop"), 1)
     end)
@@ -176,7 +222,7 @@ end)
 describe("extra API", function()
     it("base64 roundtrip", function() eq(love.data.encode("string", "base64", "hello!"), "aGVsbG8h"); eq(love.data.decode("string", "base64", "aGVsbG8h"), "hello!") end)
     it("hex encode", function() eq(love.data.encode("string", "hex", "AB"), "4142") end)
-    it("ellipse draws", function() N.reset(); love.graphics.ellipse("fill", 0, 0, 4, 2); ok(N.count("fill_poly") >= 1) end)
+    it("ellipse draws", function() N.reset(); love.graphics.ellipse("fill", 0, 0, 4, 2); eq(N.count("ellipse"), 1) end)
     it("stencil is a no-op that runs the callback path", function() love.graphics.stencil(function() end); love.graphics.setStencilTest() end)
 end)
 
@@ -571,9 +617,9 @@ describe("api added by extras.lua", function()
         eq(g.getStackDepth(), d)
     end)
     it("arc draws an outline and a fill", function()
-        N.reset(); g.arc("line", "open", 100, 100, 20, 0, math.pi, 8); ok(N.count("line") >= 8)
-        N.reset(); g.arc("line", "pie", 100, 100, 20, 0, math.pi, 8); ok(N.count("line") >= 9)
-        N.reset(); g.arc("fill", 100, 100, 20, 0, 4, 8); ok(N.count("fill_poly") >= 7)
+        N.reset(); g.arc("line", "open", 100, 100, 20, 0, 3, 8); local c = N.last("arc"); eq(c[2], false); eq(c[4], "open"); eq(c[7], 20); eq(c[9], 3); eq(c[10], 8)
+        N.reset(); g.arc("line", 100, 90, 20, 0, 3); c = N.last("arc"); eq(c[4], "pie"); eq(c[5], 100); eq(c[6], 90); eq(c[10], 20)
+        N.reset(); g.arc("fill", 100, 100, 20, 0, 4, 8); eq(N.last("arc")[2], true); g.arc("fill", 100, 100, 20, 0, 4, 0)
     end)
     it("a SpriteBatch counts, replays every sprite and clears", function()
         local img = g.newImage("pic.png"); local q = g.newQuad(0, 0, 8, 8, 32, 16)
@@ -608,6 +654,16 @@ describe("api added by extras.lua", function()
         ps:setSizes(1, 2); ps:emit(3); eq(ps:getCount(), 3)
         N.draw_calls(); g.draw(ps, 0, 0); eq(N.draw_calls(), 3)
         ps:update(2); eq(ps:getCount(), 0)
+    end)
+    it("a ParticleSystem emits at its rate, stops at its buffer, resets and draws with every curve", function()
+        local ps = g.newParticleSystem(g.newImage("pic.png"), 100)
+        ps:setParticleLifetime(1, 2); ps:setEmissionRate(10); ps:update(1); eq(ps:getCount(), 0)
+        ps:start(); ps:update(0.25); eq(ps:getCount(), 2); ps:update(0.25); eq(ps:getCount(), 5)
+        ps:emit(500); eq(ps:getCount(), 100); ps:stop(); ps:update(0.1); eq(ps:getCount(), 100)
+        ps:setSizes(1, 2, 0); ps:setColors(1, 1, 1, 1, 0, 0, 0, 0); ps:setSizeVariation(1); ps:setRotation(1, 2); ps:setSpin(1)
+        local d = g.getStackDepth(); g.setColor(0.5, 1, 1, 1); N.draw_calls(); g.draw(ps, 5, 5, 1, 2, 2); eq(N.draw_calls(), 100)
+        eq(g.getStackDepth(), d); eq((g.getColor()), 0.5); g.setColor(1, 1, 1, 1)
+        ps:reset(); eq(ps:getCount(), 0); g.draw(ps); eq(N.draw_calls(), 0); eq(ps:clone():getCount(), 0)
     end)
     it("newFile reads, writes, appends, seeks and reports its size", function()
         local f = love.filesystem.newFile("note.txt", "w"); ok(f:isOpen()); eq(f:getMode(), "w")

@@ -1,7 +1,7 @@
 -- API the native backend gains from the wrapper's shared modules and from small additions of its own, loaded
 -- after love_psp.lua and shared.lua:
 --   SpriteBatch, ParticleSystem (with size, colour and spin curves)    shared core/spritebatch.lua, core/particles.lua
---   points, arc, line style, line join, point size, colour mask, depth mode, wireframe and friends, intersectScissor,
+--   points, line style, line join, point size, colour mask, depth mode, wireframe and friends, intersectScissor,
 --   getStackDepth, getStats
 --   love.event.wait, love.math.getRandomState / setRandomState
 --   do-nothing answers for window, mouse, touch, audio effect, system and keyboard functions a game may probe
@@ -38,6 +38,19 @@ if N.batch_new then
     function SpriteBatch:release() N.batch_release(self); return true end
     function g.newSpriteBatch(image, maxsprites)
         return lv1lua.util.registerDrawObject(setmetatable({ _image = image, _maxsprites = maxsprites or 1000, _batch = N.batch_new() }, SpriteBatch))
+    end
+end
+
+-- ── ParticleSystem ───────────────────────────────────────────────
+-- The shared object keeps the settings; the particles live, move and are drawn in the engine (native/src/particles.c).
+if N.particles_new then
+    local new = g.newParticleSystem
+    local count, emit, update, draw, clear = N.particles_count, N.particles_emit, N.particles_update, N.particles_draw, N.particles_clear
+    function g.newParticleSystem(image, buffer)
+        local ps = new(image, buffer)
+        ps._particles = N.particles_new()
+        ps.getCount, ps.emit, ps.update, ps._draw, ps.reset = count, emit, update, draw, clear
+        return ps
     end
 end
 
@@ -234,33 +247,6 @@ function g.points(...)
         return
     end
     for i = 1, #first - 1, 2 do fill(first[i] - half, first[i + 1] - half, size, size) end
-end
-
--- ── arc ──────────────────────────────────────────────────────────
--- arc(drawmode, arctype, x, y, radius, angle1, angle2 [, segments]); arctype "pie" (default), "open", "closed".
--- A filled arc of more than half a turn is not convex, so it is drawn as a fan of triangles.
-function g.arc(mode, arctype, x, y, radius, a1, a2, segments)
-    if type(arctype) == "number" then                       -- arc(mode, x, y, radius, a1, a2 [, segments])
-        arctype, x, y, radius, a1, a2, segments = "pie", arctype, x, y, radius, a1, a2
-    end
-    arctype = arctype or "pie"
-    segments = segments or 20
-    local pts = {}
-    for i = 0, segments do
-        local a = a1 + (a2 - a1) * i / segments
-        pts[#pts + 1] = x + math.cos(a) * radius
-        pts[#pts + 1] = y + math.sin(a) * radius
-    end
-    if mode == "fill" then
-        local n = #pts / 2
-        for i = 2, n - 1 do
-            g.polygon("fill", { x, y, pts[2 * i - 1], pts[2 * i], pts[2 * i + 1], pts[2 * i + 2] })
-        end
-        return
-    end
-    if arctype == "pie" then table.insert(pts, 1, y); table.insert(pts, 1, x) end
-    for i = 1, #pts - 3, 2 do g.line(pts[i], pts[i + 1], pts[i + 2], pts[i + 3]) end
-    if arctype ~= "open" then g.line(pts[#pts - 1], pts[#pts], pts[1], pts[2]) end
 end
 
 -- ── event.wait ───────────────────────────────────────────────────

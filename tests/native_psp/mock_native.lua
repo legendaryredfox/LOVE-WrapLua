@@ -51,7 +51,7 @@ function M.clear(r, g, b, a)
     return rec("clear", r, g, b, a)
 end
 function M.end_frame(...) screen = drawing; return rec("end_frame", ...) end
-for _, n in ipairs({ "tex_filter", "draw", "fill_poly", "fill_rect", "draw_mesh", "line", "prep_draw", "begin_frame", "scissor", "blend", "font_draw", "cpu", "exit", "tex_mem", "palette", "canvas_set", "suppress" }) do
+for _, n in ipairs({ "tex_filter", "draw", "polygon", "polyline", "ellipse", "arc", "round_rect", "fill_rect", "draw_mesh", "prep_draw", "begin_frame", "scissor", "blend", "font_draw", "font_printf", "cpu", "exit", "tex_mem", "palette", "canvas_set", "suppress" }) do
     M[n] = function(...) return rec(n, ...) end
 end
 local cr, cg, cb, ca = 1, 1, 1, 1
@@ -167,6 +167,20 @@ end
 function M.font_load(p, size) rec("font_load", p, size); return { font = p }, size * 0.8, -size * 0.2, size end
 function M.font_width(f, s) return #s * 6 end
 function M.font_has(f, s) return true end
+function M.font_wrap(f, s, limit)
+    assert(type(s) == "string" and type(limit) == "number", "font_wrap(font, string, number)")
+    local lines, best = {}, 0
+    for para in (s .. "\n"):gmatch("([^\n]*)\n") do
+        local line
+        for word in para:gmatch("%S+") do
+            if line and M.font_width(f, line .. " " .. word) > limit then lines[#lines + 1] = line; line = nil end
+            line = line and line .. " " .. word or word
+        end
+        lines[#lines + 1] = line or ""
+    end
+    for _, line in ipairs(lines) do best = math.max(best, M.font_width(f, line)) end
+    return best, lines
+end
 M.now = 0
 function M.time() M.now = M.now + 1 / 60; return M.now end
 function M.sleep() end

@@ -288,8 +288,31 @@ Plain LÖVE code, measured with `lua tests/native_psp/bench.lua` in PPSSPP (its 
 Most of a draw was the Lua wrapper: table reads and argument passing. `native/src/sprite.c` reads the fields of the objects itself.
 Balatro, choosing cards: draw 17.1 to 16.1 ms, 38.8 to 40.3 fps.
 
-Dearest cases left: the rich particles (31.6 us each), `printf` of a wrapped paragraph (6.0 ms a call), rectangles with round
-corners (225 us each), filled circles (168 us each) and `print` (69 us a line).
+### Shapes, wrapped text and particles in C, 2026-12-24
+
+Same bench and the same limits: PPSSPP only, not confirmed on the console.
+
+| Case | Before | Now |
+|---|---|---|
+| 300 particles, plain, draw | 1.48 ms | 0.51 ms |
+| 300 particles, sizes, colours and spin, draw | 9.48 ms | 0.69 ms |
+| 300 particles, update | 1.98 ms | 0.12 ms |
+| `printf`, one wrapped paragraph of 270 characters | 5.99 ms | 0.44 ms |
+| `print`, 20 fixed lines | 1.37 ms | 0.80 ms |
+| `print`, 20 changing numbers | 1.37 ms | 1.08 ms |
+| 40 rectangles with round corners, filled | 9.01 ms | 0.43 ms |
+| 100 rectangle outlines | 2.54 ms | 0.78 ms |
+| 50 circles, filled | 8.40 ms | 0.40 ms |
+| 50 circles, outline | 13.17 ms | 1.12 ms |
+| 50 arcs, filled | 20.35 ms | 0.75 ms |
+| 200 lines | 2.70 ms | 0.98 ms |
+
+The time went to building a table of points per shape, to measuring every line of a paragraph again for each word, and to looking up
+kerning pairs in the font. The scene in `tests/games/shapes` differs from the older engine in 31 of 130560 pixels, on the edges of the
+arcs. Balatro, choosing cards: 40.2 to 40.7 fps.
+
+Dearest cases left: `print` (40 to 54 us a line) and circle outlines (22 us). Plain Lua is now the larger part of a frame: moving 300
+objects takes 1.6 ms, as much as drawing them.
 
 ## 5. Risks and open items
 

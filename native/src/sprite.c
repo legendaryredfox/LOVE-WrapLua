@@ -10,7 +10,7 @@
  * native.batch_new() returns the storage of a batch. The rest take the batch object, a table that holds it in _batch and the
  * texture's object in _image: batch_add(sb, [quad,] x, y, r, sx, sy, ox, oy) -> index, batch_set(sb, index, ...),
  * batch_clear(sb), batch_count(sb), batch_color(sb [, r, g, b, a]), batch_draw(sb, x, y, r, sx, sy, ox, oy), batch_release(sb).
- * native.draw_calls() returns the sprites drawn since the last call, those of a batch included. */
+ * native.draw_calls() returns the sprites drawn since the last call, those of a batch or a ParticleSystem included. */
 #define LUA_CORE
 #include <stdlib.h>
 #include <string.h>
@@ -50,6 +50,7 @@ static void rect_of(lua_State *L, const Table *object, int arg, float *r) {
 }
 
 static int calls = 0;
+void eng_count_sprites(int n) { calls += n; }
 static int l_draw_calls(lua_State *L) { lua_pushinteger(L, calls); calls = 0; return 1; }
 
 static int draw_any(lua_State *L) {

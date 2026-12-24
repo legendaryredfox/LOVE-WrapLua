@@ -655,6 +655,7 @@ function Font:type() return "Font" end
 function Font:typeOf(t) return t == "Font" or t == "Object" end
 function Font:getWrap(text, limit)
     text = plain(text)
+    if self._f then return N.font_wrap(self._f, text, limit) end
     local lines, maxw = {}, 0
     for para in (text .. "\n"):gmatch("([^\n]*)\n") do
         local line = ""
@@ -730,59 +731,30 @@ function g.print(text, x, y, r, sx, sy, ox, oy)
 end
 function g.printf(text, x, y, limit, align, r, sx, sy, ox, oy)
     local font = g.getFont()
-    local _, lines = font:getWrap(text, limit)
     local lh = font:getHeight() * font.lineheight
+    if font._f then return N.font_printf(font._f, plain(text), limit, align, lh, x, y, r, sx, sy, ox, oy) end
+    local _, lines = font:getWrap(text, limit)
     for i, line in ipairs(lines) do
-        local w = font:getWidth(line)
         local dx = 0
-        if align == "center" then dx = (limit - w) / 2 elseif align == "right" then dx = limit - w end
-        if font._g then imgdraw(font, line, x, y, r, sx, sy, ox, oy, dx, (i - 1) * lh)
-        else fontdraw(font._f, line, x, y, r, sx, sy, ox, oy, dx, (i - 1) * lh) end
+        if align == "center" then dx = (limit - font:getWidth(line)) / 2 elseif align == "right" then dx = limit - font:getWidth(line) end
+        imgdraw(font, line, x, y, r, sx, sy, ox, oy, dx, (i - 1) * lh)
     end
 end
 
 -- primitives (transform + colour applied in C)
-local fill_poly, fill_rect, nline = N.fill_poly, N.fill_rect, N.line
-local function segment(x1, y1, x2, y2) nline(x1, y1, x2, y2, linew) end
-local function rounded(x, y, w, h, rx, ry)
-    rx = min(rx, w / 2); ry = min(ry or rx, h / 2)
-    local pts, seg = {}, 6
-    local function corner(cx, cy, a0)
-        for i = 0, seg do
-            local a = a0 + (math.pi / 2) * i / seg
-            pts[#pts + 1] = cx + cos(a) * rx; pts[#pts + 1] = cy + sin(a) * ry
-        end
-    end
-    corner(x + w - rx, y + h - ry, 0); corner(x + rx, y + h - ry, math.pi / 2)
-    corner(x + rx, y + ry, math.pi); corner(x + w - rx, y + ry, math.pi * 1.5)
-    return pts
-end
-local function outline(pts)
-    local n = #pts
-    for i = 1, n, 2 do local j = (i + 2 > n) and 1 or i + 2; nline(pts[i], pts[i + 1], pts[j], pts[j + 1], linew) end
-end
+local fill_rect, round_rect, polygon, polyline, ellipse, arc = N.fill_rect, N.round_rect, N.polygon, N.polyline, N.ellipse, N.arc
 function g.rectangle(mode, x, y, w, h, rx, ry)
-    if rx and rx > 0 then
-        local pts = rounded(x, y, w, h, rx, ry)
-        if mode == "fill" then fill_poly(pts) else outline(pts) end
-    elseif mode == "fill" then fill_rect(x, y, w, h)
-    else outline({ x, y, x + w, y, x + w, y + h, x, y + h }) end
+    if mode == "fill" and not (rx and rx > 0) then return fill_rect(x, y, w, h) end
+    round_rect(mode == "fill", linew, x, y, w, h, rx, ry)
 end
-function g.polygon(mode, ...)
-    local pts = ...
-    if type(pts) ~= "table" then pts = { ... } end
-    if mode == "fill" then fill_poly(pts) else outline(pts) end
-end
-function g.line(...)
-    local pts = ...
-    if type(pts) ~= "table" then pts = { ... } end
-    for i = 1, #pts - 3, 2 do nline(pts[i], pts[i + 1], pts[i + 2], pts[i + 3], linew) end
-end
-function g.circle(mode, x, y, r, segs)
-    segs = segs or 24
-    local pts = {}
-    for i = 0, segs - 1 do local a = 2 * math.pi * i / segs; pts[#pts + 1] = x + cos(a) * r; pts[#pts + 1] = y + sin(a) * r end
-    g.polygon(mode, pts)
+function g.polygon(mode, ...) polygon(mode == "fill", linew, ...) end
+function g.line(...) polyline(linew, ...) end
+function g.circle(mode, x, y, r, segs) ellipse(mode == "fill", linew, x, y, r, r, segs or 24) end
+function g.ellipse(mode, x, y, rx, ry, segs) ellipse(mode == "fill", linew, x, y, rx, ry or rx, segs or 24) end
+-- arc(drawmode, arctype, x, y, radius, angle1, angle2 [, segments]); arctype "pie" (default), "open", "closed", or left out.
+function g.arc(mode, arctype, x, y, radius, a1, a2, segments)
+    if type(arctype) == "number" then arctype, x, y, radius, a1, a2, segments = "pie", arctype, x, y, radius, a1, a2 end
+    arc(mode == "fill", linew, arctype or "pie", x, y, radius, a1, a2, segments or 20)
 end
 function g.points() end
 
@@ -1190,12 +1162,6 @@ end
 -- ----------------------------------------------------------------------- extra API (third-party games)
 do
     local g, noop = love.graphics, function() end
-    function g.ellipse(mode, x, y, rx, ry, segs)
-        segs = segs or 24
-        local pts = {}
-        for i = 0, segs - 1 do local a = i / segs * 2 * math.pi; pts[#pts + 1] = x + cos(a) * rx; pts[#pts + 1] = y + sin(a) * (ry or rx) end
-        g.polygon(mode, pts)
-    end
     g.stencil, g.setStencilTest, g.getStencilTest = noop, noop, function() return "always", 0 end   -- no stencil buffer: everything draws
     g.flushBatch = noop
     -- an inert fallback for a host that does not load extras.lua; extras.lua replaces it with the shared ParticleSystem

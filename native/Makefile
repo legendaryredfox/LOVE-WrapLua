@@ -4,7 +4,7 @@ GAME ?=
 FPU_TRAPS ?=
 TARGET = BALATRO
 ifeq ($(GAME),balatro)
-GAME_OBJS = src/balatro/balatro.o src/balatro/moveable.o src/balatro/uiwalk.o src/balatro/reduce.o
+GAME_OBJS = src/balatro/balatro.o src/balatro/moveable.o src/balatro/uiwalk.o src/balatro/reduce.o src/balatro/pack.o
 GAME_FLAGS = -DGAME_BALATRO
 endif
 ifeq ($(FPU_TRAPS),1)

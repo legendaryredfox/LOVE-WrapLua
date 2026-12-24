@@ -6,12 +6,14 @@
 int mv_open(lua_State *L);
 int uw_open(lua_State *L);
 int rr_open(lua_State *L);
+int pk_open(lua_State *L);
 
 int balatro_open(lua_State *L) {
     lua_newtable(L);
     mv_open(L);
     uw_open(L);
     rr_open(L);
+    pk_open(L);
     lua_setfield(L, -2, "balatro");
     return 0;
 }

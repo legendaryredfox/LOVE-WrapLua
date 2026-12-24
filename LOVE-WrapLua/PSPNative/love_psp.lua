@@ -1032,7 +1032,9 @@ function J:getName() return "PSP" end
 function J:getGUID() return "psp" end
 function J:getID() return 1, 1 end
 function J:isConnected() return true end
-function J:getGamepadMappingString() return "" end
+-- Games pick their button pictures by the name in the mapping: this one makes them show cross, circle, square and triangle.
+local PAD_MAPPING = ",PlayStation Portable,a:b0,b:b1,x:b2,y:b3,back:b4,start:b5,leftshoulder:b6,rightshoulder:b7,dpup:h0.1,dpright:h0.2,dpdown:h0.4,dpleft:h0.8,leftx:a0,lefty:a1,"
+function J:getGamepadMappingString() return "0" .. PAD_MAPPING end
 function J:isGamepadDown(...)
     for i = 1, select("#", ...) do if gp.down[(select(i, ...))] then return true end end
     return false
@@ -1174,7 +1176,7 @@ do
     love.keyboard.getKeyFromScancode = function(sc) return sc end
     love.keyboard.getScancodeFromKey = function(k) return k end
     -- the PSP pad is always a known gamepad: report a mapping so games skip their "unsupported device" setup
-    love.joystick.getGamepadMappingString = function(guid) return tostring(guid) .. ",PSP,a:b0,b:b1,x:b2,y:b3,back:b4,start:b5,leftshoulder:b6,rightshoulder:b7,dpup:h0.1,dpright:h0.2,dpdown:h0.4,dpleft:h0.8,leftx:a0,lefty:a1," end
+    love.joystick.getGamepadMappingString = function(guid) return tostring(guid) .. PAD_MAPPING end
     love.joystick.setGamepadMapping = function() return true end
     love.joystick.loadGamepadMappings = noop
     love.joystick.saveGamepadMappings = function() return "" end

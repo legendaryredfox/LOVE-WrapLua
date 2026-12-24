@@ -80,6 +80,7 @@ love._console_name = love._console_name or "PSP"
 lv1lua.load("LOVE-WrapLua/joystick.lua")
 setmetatable(pad, getmetatable(love.joystick.getJoysticks()[1]))
 love.joystick.getJoysticks = function() return { pad } end
+function pad:getGamepadMappingString() return love.joystick.getGamepadMappingString("0") end
 for _, k in ipairs({ "getGamepadMappingString", "setGamepadMapping", "loadGamepadMappings", "saveGamepadMappings" }) do
     love.joystick[k] = nativeJoystick[k] or love.joystick[k]
 end

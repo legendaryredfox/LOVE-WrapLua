@@ -151,6 +151,8 @@ describe("love.joystick from the shared module", function()
         ok(not j:isVibrationSupported()); eq(j:setVibration(1, 1), false)
         ok(tostring(j:getName()):find("PSP", 1, true), j:getName())
         ok(love.joystick.getGamepadMappingString("psp"):find("a:b0", 1, true))
+        local name = love.joystick.getJoysticks()[1]:getGamepadMappingString():match("^%x*,(.-),")   -- as games pick button pictures
+        ok(name and name:match("Play[Ss]tation"))
         eq(package.loaded["love.joystick"], love.joystick)
     end)
 end)

@@ -3,8 +3,8 @@
 -- call log on both.
 return {
     "push", "pop", "origin", "reset_stack", "translate", "scale", "rotate", "shear",
-    "tex_filter", "draw", "fill_poly", "fill_rect", "draw_mesh", "line", "prep_draw", "begin_frame", "clear",
-    "end_frame", "scissor", "blend", "font_draw", "cpu", "exit", "tex_mem", "palette", "canvas_set", "suppress",
+    "tex_filter", "draw", "polygon", "polyline", "ellipse", "arc", "round_rect", "fill_rect", "draw_mesh", "prep_draw", "begin_frame", "clear",
+    "end_frame", "scissor", "blend", "font_draw", "font_printf", "cpu", "exit", "tex_mem", "palette", "canvas_set", "suppress",
     "set_color", "canvas_new", "image_load", "image_from_rgba", "screen_rgba", "png_encode", "font_load", "hash",
     "audio_new", "audio_play", "deflate", "file_write",
 }

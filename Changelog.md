@@ -30,10 +30,15 @@ Balatro on the native backend boots and plays a hand on a PSP-3000. Results and 
 - Native PSP backend: `love.graphics.draw` for images, canvases and quads, and the whole `SpriteBatch`, are C functions
   (`native/src/sprite.c`). In PPSSPP a sprite costs 5 to 10 us instead of 20 to 27, a kept `SpriteBatch` of 558 tiles 0.84 ms
   instead of 13.56, and refilling it 3.39 ms instead of 21.56. The pictures are identical. Figures: `docs/NATIVE_PSP_AUDIT.md`.
+- Native PSP backend: polygons, lines, circles, ellipses, arcs, rounded rectangles, the word wrap of `printf` and `Font:getWrap`, and
+  the particles of a `ParticleSystem` are C. In PPSSPP a filled circle costs 8 us instead of 168, a wrapped paragraph 0.44 ms
+  instead of 6.0, 300 particles with curves 0.69 ms instead of 9.5. Kerning pairs are kept, so `print` of a fixed line costs 40 us
+  instead of 69. A circle, ellipse or arc has 256 segments at most.
+- `ParticleSystem:emit` stops at the buffer size, on every backend; it grew without limit.
 - Native PSP backend: `SpriteBatch` has `getTexture`, `setTexture`, `getBufferSize`, `type`, `typeOf` and `release`, which frees its
   sprites.
-- `tests/native_psp/bench.lua` and `tests/games/bench`: the cost of common LÖVE drawing on the engine. `tests/games/sprites`: a
-  scene to compare the pictures of two engines.
+- `tests/native_psp/bench.lua` and `tests/games/bench`: the cost of common LÖVE drawing on the engine. `tests/games/sprites` and
+  `tests/games/shapes`: scenes to compare the pictures of two engines.
 - `tests/native_psp/device.lua` stops when the EBOOT exits (2 seconds instead of 30 or more) and fails when it does not exit.
 - Tests: the filesystem suites use temporary folders of their own, so several interpreters can run the suite at the same time.
 

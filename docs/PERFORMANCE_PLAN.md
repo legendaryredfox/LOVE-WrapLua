@@ -43,7 +43,7 @@ The 30 fps working target of the native phase is met (update 14.6 ms, draw 17.1 
    cache itself still lives in `balatro_psp/psp/opt.lua`. Decided 2026-12-07: the cache's engine half (atlas, strip blits)
    becomes a generic `native` feature, built for every game; the Balatro-specific part (which UI boxes to cache, the
    signature walk) stays game-side. Not started.
-3. Decided 2026-12-07: shadows are off by default on the PSP (about 2.7 ms by itself), with an option to turn them back
+3. (done 2026-12-23, in `balatro_psp`) Decided 2026-12-07: shadows are off by default on the PSP (about 2.7 ms by itself), with an option to turn them back
    on. Not started.
 4. Hardware: Balatro plays on a PSP-3000 since 2026-12-23, at 8 to 10 fps in play against 39.5 in the menu. This comes first:
    the frame drops, then blind select drawing (`HARDWARE_PLAN.md`, phase 2, open items).
@@ -64,7 +64,7 @@ numbers are in `NATIVE_PSP_AUDIT.md` section 4. The diff is `lua tools/lovepsp.l
 screens are reached with `AUTOPLAY=screen:<name>` in `balatro_psp`. Opening the pack exposed a game-breaking bug that was not
 the cache: Lua 5.1's `math.randomseed` dropped fractional seeds, fixed in `love_psp.lua`.
 
-Next: implement the generic-cache and shadows-off decisions (items 2, 3).
+Next: the generic cache (item 2). The cache and shadows off are the default in `balatro_psp` since 2026-12-23.
 
 ## Status of the OneLua and other backends, 2026-11-17
 

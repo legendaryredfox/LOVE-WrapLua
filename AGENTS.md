@@ -56,6 +56,7 @@ game/                 The game (main.lua, conf.lua, assets); libraries/anim8.lua
 docs/adr/             Architecture decision records.
 native/               C engine for the native PSP backend (src/, Makefile, Lua 5.1.5 tarball + PSP patch).
                       src/balatro/: game-specific fast paths (native.balatro), built only with --game=balatro.
+                      src/filejob.c: background file write for love.thread code, and the channel table copy.
 tools/lovepsp.lua     Dev steps in Lua: build the EBOOT, package a game, print a directory manifest, diff two screenshots.
 tests/                See "Running the tests".
 LOVE-WrapLua/

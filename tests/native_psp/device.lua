@@ -66,11 +66,16 @@ must("cp " .. q(eboot) .. " " .. q(pkg .. "/EBOOT.PBP"))
 local cfg = scratch .. ".cfg"
 write(cfg, 'audio_driver = "null"\naudio_sync = "false"\nvideo_vsync = "false"\nfastforward_ratio = "0.0"\n'
     .. 'menu_enable_widgets = "false"\nvideo_font_enable = "false"\n')
--- The runner exits the EBOOT when it is done; the frame cap only ends a run that hangs.
+-- RetroArch keeps running after the EBOOT exits, so the run is stopped once the core logs the exit. The frame cap and the
+-- timeout only end a run that hangs. A signal to `timeout` reaches the whole group: xvfb-run, Xvfb and RetroArch.
 local frames = os.getenv("DEVICE_FRAMES") or "6000"
-run("timeout " .. (os.getenv("DEVICE_TIMEOUT") or "300") .. " xvfb-run -a -s '-screen 0 960x544x24' retroarch -L "
+local ralog = scratch .. ".ra.log"
+local EXITED = "grep -q sceKernelExitGame " .. q(ralog)
+run("timeout " .. (os.getenv("DEVICE_TIMEOUT") or "300") .. " xvfb-run -a -s '-screen 0 960x544x24' retroarch -v -L "
     .. q(core) .. " " .. q(pkg .. "/EBOOT.PBP") .. " --max-frames=" .. frames .. " --appendconfig=" .. q(cfg)
-    .. " > " .. q(scratch .. ".ra.log") .. " 2>&1")
+    .. " > " .. q(ralog) .. " 2>&1 & p=$!; while kill -0 $p 2>/dev/null; do if " .. EXITED
+    .. "; then kill $p; break; fi; sleep 0.2; done; wait $p 2>/dev/null")
+local exited = run(EXITED)
 
 local f = io.open(pkg .. "/device_results.txt", "rb")
 local results = f and f:read("*a") or ""
@@ -84,6 +89,7 @@ end
 if os.getenv("DEVICE_KEEP") then
     io.write("package: " .. pkg .. "\n")
 else
-    run("rm -rf " .. q(src) .. " " .. q(pkg) .. " " .. q(cfg) .. " " .. q(scratch .. ".ra.log"))
+    run("rm -rf " .. q(src) .. " " .. q(pkg) .. " " .. q(cfg) .. " " .. q(ralog))
 end
-os.exit(tonumber(failed) == 0 and 0 or 1)
+if not exited then io.write("the EBOOT did not exit after the tests\n") end
+os.exit(tonumber(failed) == 0 and exited and 0 or 1)

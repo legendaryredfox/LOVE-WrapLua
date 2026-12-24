@@ -91,12 +91,72 @@ What this teaches:
   them in memory and writes averages and slow frames only when the game changes state.
 - One photo of run 1 seems to show the loading bar over the menu, about 20 s after it was last drawn. Not explained, not seen since.
 
-Open:
+### Shop power-off, 2026-12-23
 
-1. Name the frame drops: the slow-frame recorder is on the stick (`boot.lua` in `balatro_psp`), its first log is pending.
-2. Blind select drawing, 68 ms per frame.
-3. The hand itself (`STATE 1`) has no console figure yet: a state is logged when the game leaves it.
-4. The 1.3 s stall when a run starts.
+The next run powered the console off at least 2 seconds into the shop, right after the save there; the save files were intact. Only 764 KB
+of user memory was left to the system. With 3 MB left to it (`PSP_HEAP_THRESHOLD_SIZE_KB`) the shop and the next round work on the console.
+The same build also collects garbage by time and checks allocations, so the reserve is the likely cause, not a proven one.
+
+### Run 4, 2026-12-23: a whole blind, before the shop fix
+
+The run that ended in the shop is the first with figures for the hand and with the slow-frame recorder:
+
+| Screen | Console fps | Update | Draw | GPU wait |
+|---|---|---|---|---|
+| Main menu | 41.3 | 7.5 ms | 10.0 ms | 2.3 ms |
+| Blind select | 8.4 | 54.5 ms | 60.0 ms | 0.3 ms |
+| Choosing cards (`STATE 1`) | 7.6 to 7.7 | 51 to 55 ms | 70 to 71 ms | 0.1 ms |
+| Hand being scored (`STATE 2`) | 9.6 to 9.8 | 37 to 41 ms | 58 to 59 ms | 0.1 ms |
+| Cash out (`STATE 8`) | 9.8 | 40.7 ms | 56.1 ms | 0.4 ms |
+
+The frame drops have names now:
+
+- **Saves: 715 to 831 ms each**, on every frame that writes `save.jkr`, `profile.jkr` and `settings.jkr`. 520 to 540 ms of it is outside
+  update and draw, where the save thread packs and writes.
+- Start of a run: one frame of 1.36 s, and one of 583 ms on the blind screen.
+- Drawing cards and opening popups: 225 to 326 ms, in update, with 75 to 420 KB of new Lua memory.
+
+### Drawing at a lower resolution: rejected
+
+Asked on 2026-12-23: render the pixel art small and scale it up. It would only save GPU work, and in play the CPU waits 0.1 to 0.4 ms per
+frame for the GPU. It would also cost legibility: a card is 71x95 pixels in the art and about 55 wide on the 480x272 screen, so the
+screen is already below the size of the art. Larger elements and fewer of them at once are the way to a readable screen.
+
+### The save stall: ready for the console, 2026-12-23
+
+Cost of the parts of one save, measured in PPSSPP with the save copied from the console (55,636 bytes of text). The console is slower:
+
+| Part | Before | Now | Change |
+|---|---|---|---|
+| Copy into the channel | 35.9 ms | 11.6 ms | `native.table_copy` |
+| `STR_PACK` | 116.3 ms | 16.7 ms | `native.balatro.str_pack`; 44.8 ms before it wrote whole numbers without `sprintf` |
+| Deflate | 13.8 ms | 4.4 ms | level 1, which the game asks for, instead of 6 |
+| Write, each of the three files | 11.5 ms | in the background | `native.file_write`, for writes made by a `love.thread` |
+
+Before the change to whole numbers, the worst frame while the game's own save thread wrote `save.jkr`, `settings.jkr` and
+`profile.jkr` took 58.5 ms. Not measured again since.
+
+Checked in PPSSPP and on the desktop:
+
+- The contract on the engine: 158 pass, 1 fails (the known `getDirectoryItems` case), 12 skipped. The EBOOT exits about 2 seconds
+  after it starts. The long run seen before was RetroArch, which stays open after the program ends until its frame limit; the
+  engine without this work behaves the same. `device.lua` now stops at the exit, and fails when there is none.
+- The packer gives the same text as the game's `STR_PACK` for 3000 random tables on each of five seeds, with double and single
+  precision numbers, and for the save from the console. The earlier `attempt to call a table value` came from the test: a random
+  key named `is`, which the game's version calls too.
+- The save copied by the channel, packed and loaded again has the same contents.
+- Balatro plays a whole blind up to the shop, its saved files load, and choosing cards stays at 24.5 fps.
+
+`BALSAVE` (XMB title `4BALSAV`) in `balatro_psp/build/hardware/PSP/GAME/` has this work. `BALFIX` next to it is the older build,
+for comparison. Nothing here has run on the console yet: not the file thread, nor quitting from HOME during a save.
+
+Open, in this order:
+
+1. The save stall: run `BALSAVE` on the console, play one blind to the shop, quit from HOME right after a save, and read `psp_log.txt`.
+   Compare with the 715 to 831 ms of run 4.
+2. Update and draw in play, 125 ms per frame together.
+3. The 1.36 s stall when a run starts.
+4. The build with larger cards and text (`handheld.lua` in `balatro_psp`) and text rasterized at its drawn size has no console figures yet.
 
 ## Phase 3: if `BALFIX` still powers off
 

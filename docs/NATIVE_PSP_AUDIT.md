@@ -152,7 +152,7 @@ and Tremor were then removed (ADR 002).
 ### UI layer cache in a canvas (2026-11-17, in progress, not merged anywhere)
 
 Code: section 7 of `~/development/games/balatro_psp/psp/opt.lua` (that repository is a local git repository since
-2026-11-22, with no remote). Switch on with `OPT_ON=shadowoff,uicache[,walk2]` in `tools/build_native.sh`; add
+2026-11-22, with no remote). On by default since 2026-12-23 (`OPT_OFF=uicache,shadowoff` switches it off, see "On by default" below); add
 `uidiag2` for per-box timing and the reason a box is not cached (`UICACHE box ...` lines in `psp_log.txt`).
 Section 6 (`uidiag`) is the measurement that justified it, section 8 (`shadowoff`) forces Balatro's shadows option off.
 
@@ -221,6 +221,31 @@ Open, in order:
    Opening the pack first crashed PPSSPP on both sides; that was `math.randomseed` (see section 5), not the cache.
 5. If it pays, move the code from `opt.lua` into a reusable place and decide whether the PSP default is shadows off
    (also worth about `-2.7 ms` by itself).
+
+### On by default, and cheaper drawing, 2026-12-23
+
+Measured in PPSSPP, not yet on the console. Builds as they go to the console (`quiet.flag`), a whole blind, before and after:
+
+| Screen | Before | After |
+|---|---|---|
+| Blind select | 18.5 fps, draw 33.2 ms | 22.8 fps, draw 23.4 ms |
+| Choosing cards | 22.9 to 23.4 fps, draw 26.6 to 27.1 ms | 27.8 to 31.7 fps, draw 16.2 to 19.7 ms |
+| Hand being scored | 25.3 to 26.2 fps, draw 22.8 to 23.3 ms | 30.0 to 31.3 fps, draw 17.0 to 17.9 ms |
+
+- The game's shadow option starts as "Off", once, and is remembered in the settings file, so the game's menu can turn it on again.
+- `Sprite:draw_shader` no longer sends ten values to a shader that does nothing, `DynaText:draw` adds up the pen position instead of a
+  translate per letter, and elements that only hold an object skip the general path (`OPT_OFF=sprite,dynatext,uiobject`).
+- The atlas is filled in shelves, takes back the space of boxes no longer drawn, and has a third canvas (512x64).
+- `boot.lua` counts draw calls only without `quiet.flag`.
+- `walk2` stays off: 0.6 ms, for changes that show one frame late.
+
+Checks: `OPT_ON=drawcheck` runs the game's own functions next to the new ones and compares every draw (place, size, colour): no
+difference in about 160,000 calls. `OPT_ON=abshot AUTOPLAY=screen:<name>` draws one frozen frame both ways and saves two pictures. What is
+left are edges one pixel off, because the room sways by fractions of a pixel. **The pictures need the software renderer**
+(`ppsspp_software_rendering`): with the GPU one, `captureScreenshot` returns old memory, and any two pictures come out equal.
+
+That comparison found three faults in the cache, all fixed, which the screenshots of November had not shown: rows repeated or lost where
+two strips meet, blinds not yet reached drawn without their veil (`draw_after`), and a dark edge around text with no opaque box behind it.
 
 ## 5. Risks and open items
 

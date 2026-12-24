@@ -150,11 +150,14 @@ Checked in PPSSPP and on the desktop:
 `BALSAVE` (XMB title `4BALSAV`) in `balatro_psp/build/hardware/PSP/GAME/` has this work. `BALFIX` next to it is the older build,
 for comparison. Nothing here has run on the console yet: not the file thread, nor quitting from HOME during a save.
 
+The project goes on without console runs for now (2026-12-23): work is measured in PPSSPP and marked as such.
+
 Open, in this order:
 
 1. The save stall: run `BALSAVE` on the console, play one blind to the shop, quit from HOME right after a save, and read `psp_log.txt`.
    Compare with the 715 to 831 ms of run 4.
-2. Update and draw in play, 125 ms per frame together.
+2. Update and draw in play, 125 ms per frame together. Draw is 25 to 40 % cheaper in PPSSPP since 2026-12-23 (`NATIVE_PSP_AUDIT.md`, "On by
+   default"), after `BALSAVE` was packaged; update is next, `Moveable:move` first (7 of 13 ms).
 3. The 1.36 s stall when a run starts.
 4. The build with larger cards and text (`handheld.lua` in `balatro_psp`) and text rasterized at its drawn size has no console figures yet.
 

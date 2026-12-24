@@ -101,6 +101,7 @@ function love.graphics.newParticleSystem(image, buffer)
     function ps:getCount()           return count end
     function ps:emit(n)
         local spread = self._spread or 0
+        n = math.min(n, self._buffer - count)   -- a full system emits nothing until a particle dies
         for i=1,n do
             local angle = (self._dir or 0) + random() * spread - spread/2
             local speed = self._minspeed + random()*(self._maxspeed-self._minspeed)

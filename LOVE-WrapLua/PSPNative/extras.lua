@@ -15,6 +15,32 @@ lv1lua.load("LOVE-WrapLua/core/drawobject.lua")
 lv1lua.load("LOVE-WrapLua/core/spritebatch.lua")
 lv1lua.load("LOVE-WrapLua/core/particles.lua")
 
+-- ── SpriteBatch ──────────────────────────────────────────────────
+-- The sprites live in the engine (native/src/sprite.c): adding one is a C call, and drawing the batch never enters Lua. The
+-- shared version stays for a host without it.
+if N.batch_new then
+    local SpriteBatch = { add = N.batch_add, set = N.batch_set, clear = N.batch_clear, getCount = N.batch_count, _draw = N.batch_draw }
+    SpriteBatch.__index = SpriteBatch
+    function SpriteBatch:flush() end
+    function SpriteBatch:attachAttribute() end
+    function SpriteBatch:getImage() return self._image end
+    function SpriteBatch:getTexture() return self._image end
+    function SpriteBatch:setTexture(image) self._image = image end
+    function SpriteBatch:getBufferSize() return self._maxsprites end
+    function SpriteBatch:setColor(r, gr, b, a)
+        if type(r) == "table" then r, gr, b, a = r[1], r[2], r[3], r[4] end
+        self._color = r and { r, gr, b, a or 1 } or nil
+        N.batch_color(self, r, gr, b, a)
+    end
+    function SpriteBatch:getColor() if self._color then return unpack(self._color, 1, 4) end end
+    function SpriteBatch:type() return "SpriteBatch" end
+    function SpriteBatch:typeOf(t) return t == "SpriteBatch" or t == "Drawable" or t == "Object" end
+    function SpriteBatch:release() N.batch_release(self); return true end
+    function g.newSpriteBatch(image, maxsprites)
+        return lv1lua.util.registerDrawObject(setmetatable({ _image = image, _maxsprites = maxsprites or 1000, _batch = N.batch_new() }, SpriteBatch))
+    end
+end
+
 -- ── Mesh ─────────────────────────────────────────────────────────
 -- Vertices live in one flat table (x, y, u, v, r, g, b, a per vertex) that native.draw_mesh reads directly. Only the
 -- default vertex format is supported; a texture must be a single tile (up to 512x512).

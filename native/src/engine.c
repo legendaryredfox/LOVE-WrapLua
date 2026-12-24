@@ -19,6 +19,7 @@
 #include "lua.h"
 #include "lauxlib.h"
 #include "fpu.h"
+#include "sprite.h"
 
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG
@@ -47,7 +48,7 @@ typedef struct { int x0, y0, w, h, pw, ph; uint32_t *px; int fmt; const uint32_t
 #define SWZ_ROW(rb, y) ((size_t)((y) >> 3) * (rb) * 8 + (size_t)((y) & 7) * 16)
 #define SWZ_X(xb) ((size_t)((xb) >> 4) * 128 + ((xb) & 15))
 static size_t tile_row_bytes(const Tile *k) { return k->fmt == 0 ? (size_t)k->pw * 4 : k->fmt == 1 ? (size_t)k->pw : (size_t)k->pw / 2; }
-typedef struct { int w, h, ntx, nty, linear; Tile *tiles; uint32_t *clut; size_t bytes; unsigned vram_off; } Tex;   /* vram_off != 0: canvas (pixels live in VRAM) */
+typedef struct Tex { int w, h, ntx, nty, linear; Tile *tiles; uint32_t *clut; size_t bytes; unsigned vram_off; } Tex;   /* vram_off != 0: canvas (pixels live in VRAM) */
 static size_t tex_bytes_total = 0;
 static int use_palette = 1;          /* native.palette(false) stores everything as RGBA8888 (A/B and fallback) */   /* live texture RAM (pixels + palettes), for telemetry */
 
@@ -418,39 +419,52 @@ void eng_translate_container(float a, float b, float r, float c, float d) {
     M[0] = m0 * cr + m2 * sr; M[1] = m1 * cr + m3 * sr; M[2] = -m0 * sr + m2 * cr; M[3] = -m1 * sr + m3 * cr;
     M[4] += M[0] * c + M[2] * d; M[5] += M[1] * c + M[3] * d;
 }
-/* o = M * T(x,y) R(r) S(sx,sy) T(-ox,-oy) */
-static void compose(float x, float y, float r, float sx, float sy, float ox, float oy, float *o) {
+/* o = B * T(x,y) R(r) S(sx,sy) T(-ox,-oy) */
+static void compose(const float *B, float x, float y, float r, float sx, float sy, float ox, float oy, float *o) {
     float la, lb, lc, ld;
     if (r != 0) { float c = vfpu_cosf(r), s = vfpu_sinf(r); la = c * sx; lb = s * sx; lc = -s * sy; ld = c * sy; }
     else { la = sx; lb = 0; lc = 0; ld = sy; }
     float le = x - (la * ox + lc * oy), lf = y - (lb * ox + ld * oy);
-    o[0] = M[0] * la + M[2] * lb; o[1] = M[1] * la + M[3] * lb;
-    o[2] = M[0] * lc + M[2] * ld; o[3] = M[1] * lc + M[3] * ld;
-    o[4] = M[0] * le + M[2] * lf + M[4]; o[5] = M[1] * le + M[3] * lf + M[5];
+    o[0] = B[0] * la + B[2] * lb; o[1] = B[1] * la + B[3] * lb;
+    o[2] = B[0] * lc + B[2] * ld; o[3] = B[1] * lc + B[3] * ld;
+    o[4] = B[0] * le + B[2] * lf + B[4]; o[5] = B[1] * le + B[3] * lf + B[5];
 }
-static void compose_args(lua_State *L, int i, float *o) {
+static void compose_under(lua_State *L, int i, const float *B, float *o) {
     float x = luaL_optnumber(L, i, 0), y = luaL_optnumber(L, i + 1, 0), r = luaL_optnumber(L, i + 2, 0);
     float sx = luaL_optnumber(L, i + 3, 1), sy = luaL_optnumber(L, i + 4, sx);
     float ox = luaL_optnumber(L, i + 5, 0), oy = luaL_optnumber(L, i + 6, 0);
-    compose(x, y, r, sx, sy, ox, oy, o);
+    compose(B, x, y, r, sx, sy, ox, oy, o);
+}
+static void compose_args(lua_State *L, int i, float *o) { compose_under(L, i, M, o); }
+void eng_place(lua_State *L, int i, float *o) { compose_under(L, i, M, o); }
+void eng_local(lua_State *L, int i, float *o) {
+    static const float identity[6] = {1, 0, 0, 1, 0, 0};
+    compose_under(L, i, identity, o);
+}
+unsigned eng_color(float r, float g, float b, float a) { return pack4(cur_r * r, cur_g * g, cur_b * b, cur_a * a); }
+void eng_tex_size(const Tex *t, float *w, float *h) { *w = t->w; *h = t->h; }
+
+/* the part of the texture in rect (x, y, w, h), one quad per tile it touches */
+void eng_draw_region(const Tex *t, const float *rect, const float *m, unsigned col) {
+    if (suppress_draw || !t->tiles) return;
+    float sx = rect[0], sy = rect[1], ex = sx + rect[2], ey = sy + rect[3];
+    for (int i = 0, n = t->ntx * t->nty; i < n; i++) {
+        const Tile *k = &t->tiles[i];
+        float tx0 = k->x0, ty0 = k->y0, tx1 = k->x0 + k->w, ty1 = k->y0 + k->h;
+        float ix0 = sx > tx0 ? sx : tx0, iy0 = sy > ty0 ? sy : ty0, ix1 = ex < tx1 ? ex : tx1, iy1 = ey < ty1 ? ey : ty1;
+        if (ix1 <= ix0 || iy1 <= iy0) continue;
+        emit_quad(k, t->linear, ix0 - tx0, iy0 - ty0, ix1 - tx0, iy1 - ty0, ix0 - sx, iy0 - sy, ix1 - sx, iy1 - sy, m, col);
+    }
 }
 
 /* native.draw(tex, qx,qy,qw,qh, [x,y,r,sx,sy,ox,oy]) with current matrix+colour */
 static int l_draw(lua_State *L) {
     if (suppress_draw) return 0;
     Tex *t = luaL_checkudata(L, 1, "balatro.tex");
-    float sx = luaL_checknumber(L, 2), sy = luaL_checknumber(L, 3), sw = luaL_checknumber(L, 4), sh = luaL_checknumber(L, 5);
-    float m[6]; compose_args(L, 6, m);
-    unsigned col = pack4(cur_r, cur_g, cur_b, cur_a);
-    if (!t->tiles) return 0;
-    for (int ty = 0; ty < t->nty; ty++) for (int tx = 0; tx < t->ntx; tx++) {
-        const Tile *k = &t->tiles[ty * t->ntx + tx];
-        float ix0 = fmaxf(sx, k->x0), iy0 = fmaxf(sy, k->y0);
-        float ix1 = fminf(sx + sw, k->x0 + k->w), iy1 = fminf(sy + sh, k->y0 + k->h);
-        if (ix1 <= ix0 || iy1 <= iy0) continue;
-        emit_quad(k, t->linear, ix0 - k->x0, iy0 - k->y0, ix1 - k->x0, iy1 - k->y0,
-                  ix0 - sx, iy0 - sy, ix1 - sx, iy1 - sy, m, col);
-    }
+    float rect[4], m[6];
+    for (int i = 0; i < 4; i++) rect[i] = luaL_checknumber(L, 2 + i);
+    compose_args(L, 6, m);
+    eng_draw_region(t, rect, m, eng_color(1, 1, 1, 1));
     return 0;
 }
 
@@ -1065,6 +1079,7 @@ static const luaL_Reg funcs[] = {
 void audio_register(lua_State *L);
 void hash_register(lua_State *L);
 void filejob_register(lua_State *L);
+void sprite_register(lua_State *L);
 #ifdef GAME_BALATRO
 int balatro_open(lua_State *L);
 #endif
@@ -1075,6 +1090,7 @@ int luaopen_native(lua_State *L) {
     audio_register(L);
     hash_register(L);
     filejob_register(L);
+    sprite_register(L);
 #ifdef GAME_BALATRO
     balatro_open(L);
 #endif

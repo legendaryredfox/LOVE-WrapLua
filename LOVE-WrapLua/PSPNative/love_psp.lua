@@ -530,6 +530,8 @@ function g.draw(obj, a, b, c, d, e, f, h, i)
     end
     -- Canvas / Video / Shader stubs draw nothing
 end
+-- The engine draws images, canvases and quads itself (native/src/sprite.c) and calls the function above for the rest.
+if N.draw_object then g.draw = N.draw_object(Image, Canvas, Quad, g.draw) end
 
 -- fonts
 local font_cache = {}
@@ -808,6 +810,7 @@ end
 function g.present()
     present_n = present_n + 1
     if PSP_FRAMELOG and present_n % PSP_FRAMELOG == 0 then
+        if N.draw_calls then draws_n = draws_n + N.draw_calls() / PSP_FRAMELOG end
         PSP_LOG(string.format("present #%d t=%.1f lua=%dKB tex=%dKB draws/frame~%d canvas=%s", present_n, love.timer.getTime(), collectgarbage("count"), (N.tex_mem and N.tex_mem() or 0) / 1024, draws_n, tostring(current_canvas ~= nil)))
     end
     draws_n = 0

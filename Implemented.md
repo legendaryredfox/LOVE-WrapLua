@@ -80,6 +80,8 @@ defined, so calling it errors.
 | getStats / getRendererInfo / isGammaCorrect / isActive / present | ✓ (stats are all zero) | ✓ | ✓ | ✓ | ✓ |
 | captureScreenshot | stub | stub | ✓ file name only (`System.takeScreenshot`, format from the extension, PNG by default); a callback cannot be served | stub | stub |
 
+On the native PSP backend a SpriteBatch keeps its sprites in the engine, already placed, and drawing it does not enter Lua.
+
 SpriteBatch, Text and ParticleSystem objects replay their draws inside the
 transform of the call that draws them, so `draw(batch, x, y, r, sx, sy, ox, oy)`
 places, turns and scales the whole object. ParticleSystem is a basic emitter:

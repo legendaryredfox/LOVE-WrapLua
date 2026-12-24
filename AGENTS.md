@@ -57,6 +57,7 @@ docs/adr/             Architecture decision records.
 native/               C engine for the native PSP backend (src/, Makefile, Lua 5.1.5 tarball + PSP patch).
                       src/balatro/: game-specific fast paths (native.balatro), built only with --game=balatro.
                       src/filejob.c: background file write for love.thread code, and the channel table copy.
+                      src/sprite.c: love.graphics.draw for images, canvases and quads, and SpriteBatch storage.
 tools/lovepsp.lua     Dev steps in Lua: build the EBOOT, package a game, print a directory manifest, diff two screenshots.
 tests/                See "Running the tests".
 LOVE-WrapLua/
@@ -230,6 +231,11 @@ commit.
 calls `tests/native_psp/recorded.lua` lists and skips cases that need a mock-only control (pad injection, the audio
 clock, the canvas pool). Run it after changing `love_psp.lua`, `psp_ffi.lua` or the engine; write cases that hold on
 both (no mock-only values such as its font metric or exact doubles: the default EBOOT runs single precision numbers).
+
+`lua tests/native_psp/bench.lua [EBOOT.PBP] [game_dir]` runs `tests/games/bench` in PPSSPP and prints what each kind of drawing
+costs in plain LÖVE code (sprites, tile maps, particles, text, shapes). Judge engine work with it. `tests/games/sprites` draws one
+scene with every way of placing a sprite and saves `sprites.png`: compare the pictures of two engines with `lovepsp.lua pngdiff`,
+with PPSSPP's software renderer on.
 
 PPSSPP 2.0 (2026-12-09) can install the official PSP firmware, but its kernel stays simulated and CPU caches are not
 emulated, so a pass there is not a hardware pass. `balatro_psp` plays on a real PSP-3000 since 2026-12-23, two to three times

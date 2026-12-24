@@ -1,0 +1,136 @@
+-- What do the common parts of a 2D game cost? Each case is ordinary LÖVE code, drawn for some frames; the log gets its mean
+-- time per frame and per item. The game needs no files and also runs on desktop LÖVE. On the native PSP backend:
+--   lua tests/native_psp/bench.lua
+local g = love.graphics
+local log = PSP_LOG or print
+local WARM, FRAMES = 5, 40
+local W, H = 480, 272
+local floor, sin = math.floor, math.sin
+
+local sheet, quads, font = nil, {}, nil
+local seed = 1
+local function rnd(n) seed = (seed * 75 + 74) % 65537; return seed % n end   -- the same numbers on every platform
+
+local cases = {}
+local function case(name, items, setup, draw, update) cases[#cases + 1] = { name = name, items = items, setup = setup, draw = draw, update = update } end
+
+-- ── sprites ──────────────────────────────────────────────────────
+local spr
+local function sprites(n)
+    return function()
+        spr = {}
+        for i = 1, n do spr[i] = { x = rnd(W - 16), y = rnd(H - 16), vx = rnd(100) - 50, vy = rnd(100) - 50, r = rnd(628) / 100, quad = quads[rnd(#quads) + 1] } end
+    end
+end
+case("sprites, whole image", 300, sprites(300), function() for i = 1, #spr do local s = spr[i]; g.draw(sheet, s.x, s.y) end end)
+case("sprites, quad", 300, sprites(300), function() for i = 1, #spr do local s = spr[i]; g.draw(sheet, s.quad, s.x, s.y) end end)
+case("sprites, quad turned and scaled", 300, sprites(300), function()
+    for i = 1, #spr do local s = spr[i]; g.draw(sheet, s.quad, s.x, s.y, s.r, 1.5, 1.5, 8, 8) end
+end)
+case("sprites, own colour", 300, sprites(300), function()
+    for i = 1, #spr do local s = spr[i]; g.setColor(1, s.r / 7, 0.5, 1); g.draw(sheet, s.quad, s.x, s.y) end
+    g.setColor(1, 1, 1, 1)
+end)
+case("sprites, push and pop each", 300, sprites(300), function()
+    for i = 1, #spr do local s = spr[i]; g.push(); g.translate(s.x, s.y); g.rotate(s.r); g.draw(sheet, s.quad, -8, -8); g.pop() end
+end)
+case("moving 300 objects (Lua only)", 300, sprites(300), function() end, function(dt)
+    for i = 1, #spr do
+        local s = spr[i]
+        s.x, s.y = s.x + s.vx * dt, s.y + s.vy * dt
+        if s.x < 0 or s.x > W - 16 then s.vx = -s.vx end
+        if s.y < 0 or s.y > H - 16 then s.vy = -s.vy end
+    end
+end)
+
+-- ── a screen of 16x16 tiles ──────────────────────────────────────
+local COLS, ROWS = 31, 18
+local map, batch
+local function tiles() map = {}; for i = 1, COLS * ROWS do map[i] = quads[rnd(#quads) + 1] end end
+case("tile map, draw per tile", COLS * ROWS, tiles, function()
+    local ox = -(love.timer.getTime() * 20 % 16)
+    for y = 0, ROWS - 1 do for x = 0, COLS - 1 do g.draw(sheet, map[y * COLS + x + 1], ox + x * 16, y * 16) end end
+end)
+local function fill()
+    batch:clear()
+    for y = 0, ROWS - 1 do for x = 0, COLS - 1 do batch:add(map[y * COLS + x + 1], x * 16, y * 16) end end
+end
+case("tile map, SpriteBatch kept", COLS * ROWS, function() tiles(); batch = g.newSpriteBatch(sheet, COLS * ROWS); fill() end,
+    function() g.draw(batch, -(love.timer.getTime() * 20 % 16), 0) end)
+case("tile map, SpriteBatch refilled", COLS * ROWS, function() tiles(); batch = g.newSpriteBatch(sheet, COLS * ROWS) end, function() fill(); g.draw(batch, 0, 0) end)
+
+-- ── particles ────────────────────────────────────────────────────
+local ps
+local function particles(rich)
+    return function()
+        ps = g.newParticleSystem(sheet, 300)
+        ps:setParticleLifetime(100, 100); ps:setEmissionRate(0); ps:setSpeed(5, 40); ps:setSpread(6.28); ps:setPosition(W / 2, H / 2)
+        if rich then ps:setSizes(0.5, 1, 0.2); ps:setColors(1, 1, 1, 1, 1, 0.5, 0, 1, 1, 0, 0, 0); ps:setSpin(-3, 3) end
+        ps:start(); ps:emit(300)
+    end
+end
+case("particles, plain, draw", 300, particles(false), function() g.draw(ps, 0, 0) end)
+case("particles, size colour spin, draw", 300, particles(true), function() g.draw(ps, 0, 0) end)
+case("particles, update", 300, particles(false), function() end, function(dt) ps:update(dt) end)
+
+-- ── text ─────────────────────────────────────────────────────────
+case("print, 20 fixed lines", 20, nil, function() for i = 1, 20 do g.print("The quick brown fox", 10, i * 12) end end)
+local n = 0
+case("print, 20 changing numbers", 20, nil, function() n = n + 1; for i = 1, 20 do g.print("Score " .. n * i, 10, i * 12) end end)
+local LONG = ("The quick brown fox jumps over the lazy dog. "):rep(6)
+case("printf, one wrapped paragraph", 1, nil, function() g.printf(LONG, 10, 10, 300, "center") end)
+local text
+case("Text object, 20 lines", 20, function() text = g.newText(font, "The quick brown fox") end, function() for i = 1, 20 do g.draw(text, 10, i * 12) end end)
+
+-- ── shapes ───────────────────────────────────────────────────────
+case("rectangle fill", 200, nil, function() for i = 1, 200 do g.rectangle("fill", i, i, 20, 10) end end)
+case("rectangle line", 100, nil, function() for i = 1, 100 do g.rectangle("line", i, i, 20, 10) end end)
+case("rectangle fill, round corners", 40, nil, function() for i = 1, 40 do g.rectangle("fill", i * 4, i, 60, 30, 6, 6) end end)
+case("circle fill", 50, nil, function() for i = 1, 50 do g.circle("fill", i * 8, 50, 12) end end)
+case("line", 200, nil, function() for i = 1, 200 do g.line(i, 0, i + 50, 100) end end)
+local poly = { 0, 0, 20, 0, 30, 15, 15, 30, 0, 20 }
+case("polygon fill", 100, nil, function() for i = 1, 100 do g.polygon("fill", poly) end end)
+
+-- ── run ──────────────────────────────────────────────────────────
+function love.load()
+    local data = love.image.newImageData(64, 64)
+    data:mapPixel(function(x, y)
+        local edge = x % 16 == 0 or y % 16 == 0
+        return edge and 1 or floor(x / 16) / 4 + 0.2, floor(y / 16) / 4 + 0.2, edge and 1 or 0.4, 1
+    end)
+    sheet = g.newImage(data)
+    for i = 0, 15 do quads[i + 1] = g.newQuad(i % 4 * 16, floor(i / 4) * 16, 16, 16, 64, 64) end
+    font = g.newFont(12)
+    g.setFont(font)
+end
+
+local at, frame, spent, kb = 1, 0, 0, 0
+local now = love.timer.getTime
+function love.update()
+    local c = cases[at]
+    if not c then return end
+    if frame == 0 and c.setup then c.setup(); collectgarbage() end
+    if c.update then
+        local t = now()
+        c.update(1 / 60)
+        if frame >= WARM then spent = spent + now() - t end
+    end
+end
+
+function love.draw()
+    local c = cases[at]
+    if not c then return end
+    if frame == WARM then collectgarbage("stop"); kb = collectgarbage("count") end
+    love.timer.sleep(0.02)   -- the last buffer flip is over by then: no draw below waits for the screen
+    local t = now()
+    c.draw()
+    if frame >= WARM then spent = spent + now() - t end
+    frame = frame + 1
+    if frame == WARM + FRAMES then
+        local ms = spent * 1000 / FRAMES
+        log(string.format("BENCH %-34s %6.2f ms/frame %6.1f us/item %6.1f KB/frame", c.name, ms, ms * 1000 / c.items, (collectgarbage("count") - kb) / FRAMES))
+        collectgarbage("restart")
+        at, frame, spent = at + 1, 0, 0
+        if not cases[at] then log("BENCH end"); love.event.quit() end
+    end
+end

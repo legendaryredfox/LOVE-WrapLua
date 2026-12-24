@@ -12,6 +12,20 @@ Balatro on the native backend boots and plays a hand on a PSP-3000. Results and 
   main menu went from 26 to 39 fps on the console; PPSSPP does not show the difference.
 - Native PSP backend: quitting from HOME ends the frame first, so the GPU is idle and no save is cut in half. `native_log.txt`
   says how long it took.
+- Native PSP backend: 3 MB of memory stay with the system instead of 764 KB. Balatro powered the console off in its shop, right
+  after a save; with the reserve the shop works. The cause is not proven beyond that.
+- Native PSP backend: text is rasterized at the size it is drawn at and placed on whole pixels. Glyphs came from one 40 pixel
+  picture, so small text lost most of its rows and columns. Glyph pages take a quarter of the memory.
+- Native PSP backend: a failed allocation in the font, texture and zlib code no longer writes through a null pointer.
+- Native PSP backend: the pad's mapping string names a PlayStation pad, so games show cross, circle, square and triangle, and
+  `Joystick:getGamepadMappingString` exists.
+- Native PSP backend: `love.filesystem.write` inside a `love.thread` writes on a real PSP thread (`native/src/filejob.c`) and
+  only the calling thread waits. Other file calls wait for a write under way, and quitting waits for it up to 4 seconds. Not yet
+  run on the console; open points in `docs/HARDWARE_PLAN.md`.
+- Native PSP backend: tables sent through a channel are copied in C, and `love.data.compress` honours the level.
+- Balatro build: `native.balatro.str_pack` packs a save in C: 16.7 ms against 116.3 ms for the game's Lua version, in PPSSPP.
+- `tests/native_psp/device.lua` stops when the EBOOT exits (2 seconds instead of 30 or more) and fails when it does not exit.
+- Tests: the filesystem suites use temporary folders of their own, so several interpreters can run the suite at the same time.
 
 ### 2026-12-10, branch `fix/psp-fpu-traps`
 

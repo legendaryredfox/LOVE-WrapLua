@@ -157,7 +157,7 @@ Open, in this order:
 1. The save stall: run `BALSAVE` on the console, play one blind to the shop, quit from HOME right after a save, and read `psp_log.txt`.
    Compare with the 715 to 831 ms of run 4.
 2. Update and draw in play, 125 ms per frame together. Draw is 25 to 40 % cheaper in PPSSPP since 2026-12-23 (`NATIVE_PSP_AUDIT.md`, "On by
-   default"), after `BALSAVE` was packaged; update is next, `Moveable:move` first (7 of 13 ms).
+   default"), after `BALSAVE` was packaged; update is a third cheaper there since the same day ("Cheaper update").
 3. The 1.36 s stall when a run starts.
 4. The build with larger cards and text (`handheld.lua` in `balatro_psp`) and text rasterized at its drawn size has no console figures yet.
 

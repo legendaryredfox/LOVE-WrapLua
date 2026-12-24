@@ -24,6 +24,9 @@ Balatro on the native backend boots and plays a hand on a PSP-3000. Results and 
   run on the console; open points in `docs/HARDWARE_PLAN.md`.
 - Native PSP backend: tables sent through a channel are copied in C, and `love.data.compress` honours the level.
 - Balatro build: `native.balatro.str_pack` packs a save in C: 16.7 ms against 116.3 ms for the game's Lua version, in PPSSPP.
+- Balatro build: update in play is a third cheaper in PPSSPP (14.0 to 9.3 ms per frame choosing cards). The moveable loops look a
+  method up once per class and run a card's move and the update gate without a call frame, `native.balatro.align_pile` lays
+  out the deck and the discard pile, and `native.balatro.point_filter` leaves out the nodes the cursor is clearly outside of.
 - `tests/native_psp/device.lua` stops when the EBOOT exits (2 seconds instead of 30 or more) and fails when it does not exit.
 - Tests: the filesystem suites use temporary folders of their own, so several interpreters can run the suite at the same time.
 

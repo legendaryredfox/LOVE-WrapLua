@@ -18,6 +18,9 @@
 PSP_MODULE_INFO("Balatro", 0, 1, 0);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
 PSP_HEAP_SIZE_KB(-1024);
+/* A negative heap size only means "all that is free minus this threshold", 512 KB unless set. The system needs more: with about
+   1 MB of user memory free, Memory Stick writes misbehave on a real console. */
+PSP_HEAP_THRESHOLD_SIZE_KB(3072);
 #include <pspgu.h>
 
 int luaopen_bit(lua_State *L);

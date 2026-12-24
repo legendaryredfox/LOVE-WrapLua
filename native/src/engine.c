@@ -123,9 +123,12 @@ static int tex_from_rgba(lua_State *L, unsigned char *img, int w, int h) {
     t->w = w; t->h = h;
     t->ntx = (w + TILE_MAX - 1) / TILE_MAX; t->nty = (h + TILE_MAX - 1) / TILE_MAX;
     t->tiles = calloc(t->ntx * t->nty, sizeof(Tile));
+    if (!t->tiles) { lua_pop(L, 1); return 0; }
     t->linear = 0;
     if (fmt) {
-        t->clut = memalign(16, 256 * 4); memset(t->clut, 0, 256 * 4);
+        t->clut = memalign(16, 256 * 4);
+        if (!t->clut) { tex_free(t); lua_pop(L, 1); return 0; }
+        memset(t->clut, 0, 256 * 4);
         memcpy(t->clut, pal, npal * 4);
         sceKernelDcacheWritebackRange(t->clut, 256 * 4);
         t->bytes += 256 * 4;
@@ -582,6 +585,7 @@ static int l_canvas_new(lua_State *L) {
     luaL_getmetatable(L, "balatro.tex"); lua_setmetatable(L, -2);
     t->w = w; t->h = h; t->ntx = t->nty = 1; t->linear = 0; t->vram_off = off;
     t->tiles = calloc(1, sizeof(Tile));
+    if (!t->tiles) { t->vram_off = 0; vram_free(off); lua_pushnil(L); lua_pushstring(L, "out of memory"); return 2; }
     Tile *k = &t->tiles[0];
     k->w = w; k->h = h; k->pw = CANVAS_STRIDE; k->ph = ph; k->px = (uint32_t *)(VRAM_BASE + off);
     return 1;
@@ -683,12 +687,15 @@ static int l_blend(lua_State *L) { trace("blend");
 }
 
 /* -------------------------------------------------------------------- fonts */
-#define GLYPH_HASH 4096
-typedef struct { int cp; int has; float xoff, yoff, w, h, adv; int page; float u0, v0, u1, v1; } Glyph;
+#define GLYPH_HASH 8192
+#define GLYPH_MAX 40   /* largest size glyphs are rasterized at; larger text is stretched from it */
+/* One entry per character and raster size. Size 0 holds the advance only, in pixels of the font's own size; the bitmap entries
+   are in raster pixels. */
+typedef struct { unsigned key; float adv; short xoff, yoff, w, h, u, v, page; } Glyph;
 typedef struct { Tile tile; int cx, cy, rowh; } Page;
 typedef struct {
     unsigned char *data; stbtt_fontinfo info;
-    float lscale, rscale, ratio, ascent, descent, lineh;
+    float size, lscale, ascent, descent, lineh;
     Page *pages; int npages; Glyph *glyphs;
 } Font;
 
@@ -700,7 +707,7 @@ static int font_gc(lua_State *L) {
 }
 static int l_font_load(lua_State *L) { trace("fontload");
     const char *path = luaL_checkstring(L, 1);
-    float size = luaL_checknumber(L, 2), rsize = luaL_optnumber(L, 3, size);
+    float size = luaL_checknumber(L, 2);
     FILE *fp = fopen(path, "rb");
     if (!fp) { lua_pushnil(L); lua_pushfstring(L, "cannot open %s", path); return 2; }
     fseek(fp, 0, SEEK_END); long len = ftell(fp); fseek(fp, 0, SEEK_SET);
@@ -711,52 +718,75 @@ static int l_font_load(lua_State *L) { trace("fontload");
     fclose(fp);
     if (!stbtt_InitFont(&f->info, f->data, stbtt_GetFontOffsetForIndex(f->data, 0))) { lua_pushnil(L); lua_pushstring(L, "bad font"); return 2; }
     f->lscale = stbtt_ScaleForPixelHeight(&f->info, size);
-    f->rscale = stbtt_ScaleForPixelHeight(&f->info, rsize);
-    f->ratio = f->lscale / f->rscale;
+    f->size = size;
     int a, d, g; stbtt_GetFontVMetrics(&f->info, &a, &d, &g);
     f->ascent = a * f->lscale; f->descent = d * f->lscale; f->lineh = (a - d + g) * f->lscale;
     f->glyphs = calloc(GLYPH_HASH, sizeof(Glyph));
+    if (!f->glyphs) { lua_pushnil(L); lua_pushstring(L, "out of memory"); return 2; }
     lua_pushnumber(L, f->ascent); lua_pushnumber(L, f->descent); lua_pushnumber(L, f->lineh);
     return 4;
 }
+/* Glyph pages hold one byte per pixel, the coverage; the palette turns it into white with that alpha. */
+static uint32_t __attribute__((aligned(64))) glyph_clut[256];
 static Page *font_new_page(Font *f) {
-    f->pages = realloc(f->pages, (f->npages + 1) * sizeof(Page));
+    if (!glyph_clut[255]) {
+        for (unsigned i = 0; i < 256; i++) glyph_clut[i] = (i << 24) | 0x00FFFFFF;
+        sceKernelDcacheWritebackRange(glyph_clut, sizeof glyph_clut);
+    }
+    uint32_t *px = memalign(64, TILE_MAX * TILE_MAX);
+    Page *pages = px ? realloc(f->pages, (f->npages + 1) * sizeof(Page)) : NULL;
+    if (!pages) { free(px); return NULL; }
+    f->pages = pages;
     Page *p = &f->pages[f->npages++]; memset(p, 0, sizeof *p);
+    p->tile.fmt = 1; p->tile.clut = glyph_clut;
     p->tile.swz = 1;
     p->tile.pw = p->tile.ph = TILE_MAX; p->tile.w = p->tile.h = TILE_MAX;
-    p->tile.px = memalign(16, TILE_MAX * TILE_MAX * 4);
-    memset(p->tile.px, 0, TILE_MAX * TILE_MAX * 4);
+    p->tile.px = px;
+    memset(px, 0, TILE_MAX * TILE_MAX);
+    sceKernelDcacheWritebackRange(px, TILE_MAX * TILE_MAX);
     p->cx = p->cy = 1; p->rowh = 0;
     return p;
 }
-static Glyph *font_glyph(Font *f, int cp) {
-    unsigned h = ((unsigned)cp * 2654435761u) % GLYPH_HASH;
+/* The raster size for text drawn px pixels high: every size up to 20, then coarser steps so few sizes fill the pages. */
+static int glyph_size(float px) {
+    int q = (int)(px + 0.5f);
+    if (q > 28) q = (q + 2) & ~3; else if (q > 20) q = (q + 1) & ~1;
+    return q < 4 ? 4 : q > GLYPH_MAX ? GLYPH_MAX : q;
+}
+static Glyph *font_glyph(Font *f, int cp, int q) {
+    unsigned key = ((unsigned)cp << 6 | (unsigned)q) + 1;
+    unsigned h = (key * 2654435761u) >> 19;
     for (int probe = 0; probe < GLYPH_HASH; probe++, h = (h + 1) % GLYPH_HASH) {
         Glyph *g = &f->glyphs[h];
-        if (g->has && g->cp == cp) return g;
-        if (!g->has) {
-            g->has = 1; g->cp = cp;
-            int adv, lsb; stbtt_GetCodepointHMetrics(&f->info, cp, &adv, &lsb);
-            g->adv = adv * f->lscale;
-            int x0, y0, x1, y1; stbtt_GetCodepointBitmapBox(&f->info, cp, f->rscale, f->rscale, &x0, &y0, &x1, &y1);
+        if (g->key == key) return g;
+        if (!g->key) {
+            g->key = key; g->page = -1;
+            if (!q) {
+                int adv, lsb; stbtt_GetCodepointHMetrics(&f->info, cp, &adv, &lsb);
+                g->adv = adv * f->lscale;
+                return g;
+            }
+            float rs = stbtt_ScaleForPixelHeight(&f->info, q);
+            int x0, y0, x1, y1; stbtt_GetCodepointBitmapBox(&f->info, cp, rs, rs, &x0, &y0, &x1, &y1);
             int bw = x1 - x0, bh = y1 - y0;
-            g->page = -1;
             if (bw > 0 && bh > 0 && bw + 2 <= TILE_MAX && bh + 2 <= TILE_MAX) {
                 Page *p = f->npages ? &f->pages[f->npages - 1] : font_new_page(f);
+                if (!p) return g;   /* out of memory: the glyph keeps its width and draws nothing */
                 if (p->cx + bw + 1 > TILE_MAX) { p->cx = 1; p->cy += p->rowh + 1; p->rowh = 0; }
-                if (p->cy + bh + 1 > TILE_MAX) { p = font_new_page(f); }
+                if (p->cy + bh + 1 > TILE_MAX) { p = font_new_page(f); if (!p) return g; }
                 unsigned char *bm = malloc(bw * bh);
-                stbtt_MakeCodepointBitmap(&f->info, bm, bw, bh, bw, f->rscale, f->rscale, cp);
+                if (!bm) return g;
+                stbtt_MakeCodepointBitmap(&f->info, bm, bw, bh, bw, rs, rs, cp);
                 for (int y = 0; y < bh; y++) {
-                    unsigned char *row = (unsigned char *)p->tile.px + SWZ_ROW(TILE_MAX * 4, p->cy + y);
-                    for (int x = 0; x < bw; x++)
-                        *(uint32_t *)(row + SWZ_X((p->cx + x) * 4)) = ((uint32_t)bm[y * bw + x] << 24) | 0x00FFFFFF;
+                    unsigned char *row = (unsigned char *)p->tile.px + SWZ_ROW(TILE_MAX, p->cy + y);
+                    for (int x = 0; x < bw; x++) row[SWZ_X(p->cx + x)] = bm[y * bw + x];
                 }
                 free(bm);
-                sceKernelDcacheWritebackRange(p->tile.px, TILE_MAX * TILE_MAX * 4);
+                int b0 = p->cy >> 3, b1 = (p->cy + bh - 1) >> 3;   /* the 8-row blocks the glyph touches */
+                sceKernelDcacheWritebackRange((unsigned char *)p->tile.px + b0 * TILE_MAX * 8, (b1 - b0 + 1) * TILE_MAX * 8);
+                if (bound_px == p->tile.px) bound_px = NULL;       /* bind again: the GE caches texture blocks */
                 g->page = f->npages - 1;
-                g->u0 = (float)p->cx; g->v0 = (float)p->cy; g->u1 = (float)(p->cx + bw); g->v1 = (float)(p->cy + bh);
-                g->xoff = x0 * f->ratio; g->yoff = y0 * f->ratio; g->w = bw * f->ratio; g->h = bh * f->ratio;
+                g->u = p->cx; g->v = p->cy; g->xoff = x0; g->yoff = y0; g->w = bw; g->h = bh;
                 p->cx += bw + 1; if (bh > p->rowh) p->rowh = bh;
             }
             return g;
@@ -780,7 +810,7 @@ static int l_font_width(lua_State *L) { trace("fwidth");
     while (*s) {
         int cp = utf8_next(&s);
         if (cp == '\n') { if (w > best) best = w; w = 0; prev = 0; continue; }
-        Glyph *g = font_glyph(f, cp); if (!g) continue;
+        Glyph *g = font_glyph(f, cp, 0); if (!g) continue;
         w += g->adv + kern_adv(f, prev, cp); prev = cp;
     }
     lua_pushnumber(L, w > best ? w : best);
@@ -804,26 +834,40 @@ static int l_font_draw(lua_State *L) {
     m[4] += m[0] * lx + m[2] * ly; m[5] += m[1] * lx + m[3] * ly;
     unsigned col = pack4(cur_r * luaL_optnumber(L, 12, 1), cur_g * luaL_optnumber(L, 13, 1), cur_b * luaL_optnumber(L, 14, 1), cur_a * luaL_optnumber(L, 15, 1));
     float pen = 0, base = f->ascent; int prev = 0;
+    /* Glyphs are rasterized at the size they are drawn at. Upright text then maps one texel to one pixel, on whole pixels;
+       turned, stretched or very large text is filtered. */
+    float sx = sqrtf(m[0] * m[0] + m[1] * m[1]), sy = sqrtf(m[2] * m[2] + m[3] * m[3]), px = f->size * sy;
+    int q = glyph_size(px);
+    int crisp = m[0] > 0 && m[3] > 0 && fabsf(m[1]) < 0.02f * sx && fabsf(m[2]) < 0.02f * sy
+        && fabsf(sx - sy) < 0.06f * sy && fabsf(px - q) <= 0.06f * px + 0.5f;
+    float k = f->size / q;
     while (*s) {
         int cp = utf8_next(&s);
         if (cp == '\n') { pen = 0; base += f->lineh; prev = 0; continue; }
-        Glyph *g = font_glyph(f, cp); if (!g) continue;
+        Glyph *a = font_glyph(f, cp, 0), *g = a ? font_glyph(f, cp, q) : NULL; if (!g) continue;
         pen += kern_adv(f, prev, cp); prev = cp;
         if (g->page >= 0) {
-            VertT *v = tex_reserve(&f->pages[g->page].tile, 1, 6);
-            float x0 = pen + g->xoff, y0 = base + g->yoff, x1 = x0 + g->w, y1 = y0 + g->h;
-            float xs[4] = {x0, x1, x0, x1}, ys[4] = {y0, y0, y1, y1};
-            float us[4] = {g->u0, g->u1, g->u0, g->u1}, vs[4] = {g->v0, g->v0, g->v1, g->v1};
-            VertT q[4];
-            for (int i = 0; i < 4; i++) {
-                q[i].u = us[i]; q[i].v = vs[i]; q[i].color = col; q[i].z = 0;
-                q[i].x = m[0] * xs[i] + m[2] * ys[i] + m[4];
-                q[i].y = m[1] * xs[i] + m[3] * ys[i] + m[5];
+            VertT *v = tex_reserve(&f->pages[g->page].tile, !crisp, 6);
+            float u0 = g->u, v0 = g->v, u1 = u0 + g->w, v1 = v0 + g->h;
+            float us[4] = {u0, u1, u0, u1}, vs[4] = {v0, v0, v1, v1};
+            VertT c[4];
+            if (crisp) {
+                float x0 = floorf(m[0] * pen + m[2] * base + m[4] + 0.5f) + g->xoff, y0 = floorf(m[1] * pen + m[3] * base + m[5] + 0.5f) + g->yoff;
+                c[0].x = c[2].x = x0; c[1].x = c[3].x = x0 + g->w;
+                c[0].y = c[1].y = y0; c[2].y = c[3].y = y0 + g->h;
+            } else {
+                float x0 = pen + g->xoff * k, y0 = base + g->yoff * k, x1 = x0 + g->w * k, y1 = y0 + g->h * k;
+                float xs[4] = {x0, x1, x0, x1}, ys[4] = {y0, y0, y1, y1};
+                for (int i = 0; i < 4; i++) {
+                    c[i].x = m[0] * xs[i] + m[2] * ys[i] + m[4];
+                    c[i].y = m[1] * xs[i] + m[3] * ys[i] + m[5];
+                }
             }
-            v[0] = q[0]; v[1] = q[1]; v[2] = q[2]; v[3] = q[1]; v[4] = q[3]; v[5] = q[2];
+            for (int i = 0; i < 4; i++) { c[i].u = us[i]; c[i].v = vs[i]; c[i].color = col; c[i].z = 0; }
+            v[0] = c[0]; v[1] = c[1]; v[2] = c[2]; v[3] = c[1]; v[4] = c[3]; v[5] = c[2];
             nbt += 6;
         }
-        pen += g->adv;
+        pen += a->adv;
     }
     return 0;
 }
@@ -953,9 +997,14 @@ static int l_inflate(lua_State *L) { trace("inflate");
     z_stream z; memset(&z, 0, sizeof z);
     if (inflateInit(&z) != Z_OK) { lua_pushnil(L); return 1; }
     size_t cap = n * 4 + 1024, len = 0; unsigned char *out = malloc(cap);
+    if (!out) { inflateEnd(&z); return luaL_error(L, "not enough memory"); }
     z.next_in = (Bytef *)s; z.avail_in = n; int r;
     do {
-        if (len == cap) { cap *= 2; out = realloc(out, cap); }
+        if (len == cap) {
+            unsigned char *grown = realloc(out, cap * 2);
+            if (!grown) { free(out); inflateEnd(&z); return luaL_error(L, "not enough memory"); }
+            out = grown; cap *= 2;
+        }
         z.next_out = out + len; z.avail_out = cap - len;
         r = inflate(&z, Z_NO_FLUSH);
         len = cap - z.avail_out;

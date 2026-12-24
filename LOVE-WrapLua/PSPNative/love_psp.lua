@@ -499,8 +499,7 @@ function g.newFont(path, size)
     size = size or 12
     local p = resolve(path)
     if not p then error("Could not open font " .. tostring(path), 2) end
-    local rsize = size > 40 and 40 or size
-    local nf, asc, desc, lh = N.font_load(p, size, rsize)
+    local nf, asc, desc, lh = N.font_load(p, size)
     if not nf then error("font load failed: " .. tostring(asc), 2) end
     return setmetatable({ _f = nf, size = size, asc = asc, desc = desc, lh = lh, lineheight = 1 }, Font)
 end

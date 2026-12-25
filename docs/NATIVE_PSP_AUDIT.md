@@ -341,6 +341,34 @@ and "ui") and evicted each other; the hash is better and a pair has two places. 
 
 Dearest text case left: a `Text` object (27 us a line), which still goes through Lua.
 
+### The interpreter, 2026-12-24
+
+Measured the same way, not confirmed on the console.
+
+| Case | Before | Now |
+|---|---|---|
+| moving 300 objects | 1.59 ms | 0.98 ms |
+| 1000 calls of a Lua function | 1.22 ms | 0.86 ms |
+| 300 method calls | 0.93 ms | 0.62 ms |
+| 300 inherited method calls | 1.01 ms | 0.69 ms |
+| 1000 array reads and writes | 1.06 ms | 0.68 ms |
+| 1000 `math.floor` | 1.75 ms | 1.18 ms |
+| 200 small tables | 0.95 ms | 0.71 ms |
+| 300 sprites, whole image | 1.56 ms | 1.31 ms |
+| 300 sprites, push and pop each | 3.12 ms | 2.36 ms |
+
+Balatro, choosing cards: update 8.7 to 7.5 ms, draw 15.8 to 12.9 ms, 40.8 to 48.9 fps. The C heap took 25.1 MB instead of 26.5.
+
+The patch to Lua (`native/third_party/lua-5.1.5-psp.patch`) does the common cases inside `luaV_execute` and leaves the rest to the
+stock functions: a string key by the address of the string, through `__index` while it is a table; whole numbers in the array part;
+comparisons of numbers; calls and returns of Lua functions without varargs, and of C functions. Hooks no longer cost a test per
+instruction: while one is set, a second dispatch table leads every instruction to the code that runs it.
+
+To check a change to the patch, build the patched Lua on the desktop and run the official 5.1 test suite
+(https://www.lua.org/tests/) and `tests/run_all.lua` with it, once with `-fsanitize=address -Dlua_assert=assert -include assert.h`
+in `MYCFLAGS`. Use `make all MYCFLAGS=...`: `make linux` replaces the flags. Both passed, and so did the suite with
+`-fsanitize=undefined`, but for reports that stock Lua gives too.
+
 ## 5. Risks and open items
 
 - Lua 5.1's `math.randomseed` casts its seed to int; LuaJIT seeds from the whole double. Balatro seeds every draw with

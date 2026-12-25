@@ -13,6 +13,7 @@
 #include "lauxlib.h"
 #include "lualib.h"
 #include "fpu.h"
+#include "luaalloc.h"
 #include "build_id.h"
 
 PSP_MODULE_INFO("Balatro", 0, 1, 0);
@@ -69,6 +70,10 @@ static void setup_callbacks(void) {
     if (t >= 0) sceKernelStartThread(t, 0, NULL);
 }
 
+static int panic(lua_State *L) {
+    fprintf(stderr, "PANIC: unprotected error in call to Lua API (%s)\n", lua_tostring(L, -1));
+    return 0;
+}
 int main(int argc, char *argv[]) {
     fpu_traps_off();
     setup_callbacks();
@@ -83,7 +88,8 @@ int main(int argc, char *argv[]) {
     step("gu_init begin");
     engine_gu_init();
     step("gu_init done");
-    lua_State *L = luaL_newstate();
+    lua_State *L = lua_newstate(lua_pool_alloc, NULL);
+    if (L) lua_atpanic(L, panic);
     step("newstate");
     luaL_openlibs(L);
     luaopen_bit(L); lua_pop(L, 1);

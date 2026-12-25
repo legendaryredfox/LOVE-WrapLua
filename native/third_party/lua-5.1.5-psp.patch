@@ -1,6 +1,6 @@
 diff -ruN lua-5.1.5/src/lmathlib.c lua-5.1.5-psp/src/lmathlib.c
 --- lua-5.1.5/src/lmathlib.c	2007-12-27 11:02:25.000000000 -0200
-+++ lua-5.1.5-psp/src/lmathlib.c	2026-12-24 21:00:53.872703874 -0300
++++ lua-5.1.5-psp/src/lmathlib.c	2026-12-24 21:13:33.679501211 -0300
 @@ -17,6 +17,31 @@
  #include "lualib.h"
  
@@ -19,7 +19,7 @@ diff -ruN lua-5.1.5/src/lmathlib.c lua-5.1.5-psp/src/lmathlib.c
 +#define acos acosf
 +#define atan atanf
 +#define atan2 atan2f
-+#define floor floorf
++#define floor psp_floorf
 +#define ceil ceilf
 +#define fmod fmodf
 +#define sqrt sqrtf
@@ -35,7 +35,7 @@ diff -ruN lua-5.1.5/src/lmathlib.c lua-5.1.5-psp/src/lmathlib.c
  #define RADIANS_PER_DEGREE (PI/180.0)
 diff -ruN lua-5.1.5/src/lstrlib.c lua-5.1.5-psp/src/lstrlib.c
 --- lua-5.1.5/src/lstrlib.c	2010-05-14 12:34:19.000000000 -0300
-+++ lua-5.1.5-psp/src/lstrlib.c	2026-12-24 21:01:43.302123847 -0300
++++ lua-5.1.5-psp/src/lstrlib.c	2026-12-24 21:11:06.833866492 -0300
 @@ -19,6 +19,10 @@
  #include "lauxlib.h"
  #include "lualib.h"
@@ -59,7 +59,7 @@ diff -ruN lua-5.1.5/src/lstrlib.c lua-5.1.5-psp/src/lstrlib.c
          }
 diff -ruN lua-5.1.5/src/luaconf.h lua-5.1.5-psp/src/luaconf.h
 --- lua-5.1.5/src/luaconf.h	2008-02-11 14:25:08.000000000 -0200
-+++ lua-5.1.5-psp/src/luaconf.h	2026-12-24 21:01:43.302123847 -0300
++++ lua-5.1.5-psp/src/luaconf.h	2026-12-24 21:14:22.358485958 -0300
 @@ -348,7 +348,7 @@
  ** CHANGE it to 2 if you want the old behaviour, or undefine it to turn
  ** off the advisory error when nesting [[...]].
@@ -69,19 +69,27 @@ diff -ruN lua-5.1.5/src/luaconf.h lua-5.1.5-psp/src/luaconf.h
  
  /*
  @@ LUA_COMPAT_GFIND controls compatibility with old 'string.gfind' name.
-@@ -502,7 +502,11 @@
+@@ -502,7 +502,19 @@
  */
  
  #define LUA_NUMBER_DOUBLE
 +#ifdef PSP_LUA_FLOAT
 +#define LUA_NUMBER	float   /* PSP FPU is single precision; doubles are emulated in software */
++/* newlib's floorf works on the bits of the number; the FPU truncates in one instruction */
++static __inline__ float psp_floorf (float x) {
++  if (x > -8388608.0f && x < 8388608.0f) {
++    float t = (float)(int)x;
++    return t == x ? x : t > x ? t - 1.0f : t;
++  }
++  return x;  /* no fraction, or not a number */
++}
 +#else
  #define LUA_NUMBER	double
 +#endif
  
  /*
  @@ LUAI_UACNUMBER is the result of an 'usual argument conversion'
-@@ -518,11 +522,24 @@
+@@ -518,11 +530,24 @@
  @@ LUAI_MAXNUMBER2STR is maximum size of previous conversion.
  @@ lua_str2number converts a string to a number.
  */
@@ -106,12 +114,12 @@ diff -ruN lua-5.1.5/src/luaconf.h lua-5.1.5-psp/src/luaconf.h
  
  
  /*
-@@ -534,8 +551,13 @@
+@@ -534,8 +559,13 @@
  #define luai_numsub(a,b)	((a)-(b))
  #define luai_nummul(a,b)	((a)*(b))
  #define luai_numdiv(a,b)	((a)/(b))
 +#ifdef PSP_LUA_FLOAT
-+#define luai_nummod(a,b)	((a) - floorf((a)/(b))*(b))
++#define luai_nummod(a,b)	((a) - psp_floorf((a)/(b))*(b))
 +#define luai_numpow(a,b)	(powf(a,b))
 +#else
  #define luai_nummod(a,b)	((a) - floor((a)/(b))*(b))
@@ -122,13 +130,74 @@ diff -ruN lua-5.1.5/src/luaconf.h lua-5.1.5-psp/src/luaconf.h
  #define luai_numlt(a,b)		((a)<(b))
 diff -ruN lua-5.1.5/src/lvm.c lua-5.1.5-psp/src/lvm.c
 --- lua-5.1.5/src/lvm.c	2011-08-17 17:43:11.000000000 -0300
-+++ lua-5.1.5-psp/src/lvm.c	2026-12-24 21:00:53.872703874 -0300
-@@ -374,11 +374,58 @@
++++ lua-5.1.5-psp/src/lvm.c	2026-12-24 21:16:45.802767628 -0300
+@@ -358,7 +358,56 @@
+ #define dojump(L,pc,i)	{(pc) += (i); luai_threadyield(L);}
+ 
+ 
+-#define Protect(x)	{ L->savedpc = pc; {x;}; base = L->base; }
++#ifndef NEXT_DISPATCH
++#define NEXT_DISPATCH	((void)0)
++#endif
++/* the call may set or clear a hook as well as move the stack */
++#define Protect(x)	{ L->savedpc = pc; {x;}; base = L->base; NEXT_DISPATCH; }
++
++
++/* The common table accesses, inside the interpreter loop. A key that is a
++** string constant is an interned string, so its slot is found by address. */
++static inline const TValue *str_slot (const Table *t, const TString *key) {
++  const Node *n = gnode(t, lmod(key->tsv.hash, sizenode(t)));
++  do {
++    if (ttisstring(gkey(n)) && rawtsvalue(gkey(n)) == key) return gval(n);
++    n = gnext(n);
++  } while (n);
++  return luaO_nilobject;
++}
++/* t[key], following __index while it is a table; NULL: leave it to luaV_gettable */
++static const TValue *str_index (lua_State *L, Table *t, const TString *key) {
++  int loop;
++  for (loop = 0; loop < MAXTAGLOOP; loop++) {
++    const TValue *tm;
++    const TValue *v = str_slot(t, key);
++    if (!ttisnil(v) || (tm = fasttm(L, t->metatable, TM_INDEX)) == NULL) return v;
++    if (!ttistable(tm)) return NULL;
++    t = hvalue(tm);
++  }
++  return NULL;
++}
++/* the place of t[key] in the array part, or NULL */
++static inline TValue *array_slot (const Table *t, const TValue *key) {
++  lua_Number n = nvalue(key);
++  int k;
++  lua_number2int(k, n);
++  if (cast(unsigned int, k) - 1u < cast(unsigned int, t->sizearray) && luai_numeq(cast_num(k), n))
++    return &t->array[k-1];
++  return NULL;
++}
++#define get_field(t, key) { \
++        const TValue *v = str_slot(t, key); \
++        if (ttisnil(v) && (t)->metatable) v = str_index(L, t, key); \
++        if (v) { setobj2s(L, ra, v); NEXT; } }
++/* A place that holds a value, or any place of a table without a metatable, is written without looking for __newindex. */
++#define set_place(t, v, val) { \
++          setobj2t(L, cast(TValue *, v), val); \
++          (t)->flags = 0; \
++          luaC_barriert(L, t, val); }
++#define set_field(t, key, val) { \
++        const TValue *v = str_slot(t, key); \
++        if (!ttisnil(v) || (v != luaO_nilobject && !(t)->metatable)) { set_place(t, v, val); NEXT; } }
+ 
+ 
+ #define arith_op(op,tm) { \
+@@ -374,21 +423,74 @@
  
  
  
 +#if defined(__GNUC__) && !defined(LUA_NO_THREADED)
-+#define NEXT { i = *pc++; if (L->hookmask) { pc--; goto top; } ra = RA(i); goto *disptab[GET_OPCODE(i)]; }
++/* While a hook is set every entry leads to the top of the loop, which runs the hook. */
++#define NEXT { i = *pc++; ra = RA(i); goto *dispatch[GET_OPCODE(i)]; }
++#undef NEXT_DISPATCH
++#define NEXT_DISPATCH	(dispatch = L->hookmask ? hooktab : disptab)
 +#else
 +#define NEXT continue
 +#endif
@@ -173,6 +242,8 @@ diff -ruN lua-5.1.5/src/lvm.c lua-5.1.5-psp/src/lvm.c
 +    &&L_OP_CLOSURE,
 +    &&L_OP_VARARG
 +  };
++  static const void *const hooktab[NUM_OPCODES] = { [0 ... NUM_OPCODES - 1] = &&L_HOOK };
++  const void *const *dispatch;
    LClosure *cl;
    StkId base;
    TValue *k;
@@ -182,18 +253,28 @@ diff -ruN lua-5.1.5/src/lvm.c lua-5.1.5-psp/src/lvm.c
   reentry:  /* entry point */
    lua_assert(isLua(L->ci));
    pc = L->savedpc;
-@@ -387,8 +434,8 @@
+   cl = &clvalue(L->ci->func)->l;
+   base = L->base;
    k = cl->p->k;
++  NEXT_DISPATCH;
    /* main loop of interpreter */
    for (;;) {
 -    const Instruction i = *pc++;
 -    StkId ra;
-+   top:
++    if (0) { L_HOOK: pc--; }
 +    i = *pc++;
      if ((L->hookmask & (LUA_MASKLINE | LUA_MASKCOUNT)) &&
          (--L->hookcount == 0 || L->hookmask & LUA_MASKLINE)) {
        traceexec(L, pc);
-@@ -404,98 +451,98 @@
+@@ -397,6 +499,7 @@
+         return;
+       }
+       base = L->base;
++      NEXT_DISPATCH;
+     }
+     /* warning!! several calls may realloc the stack and invalidate `ra' */
+     ra = RA(i);
+@@ -404,98 +507,125 @@
      lua_assert(base <= L->top && L->top <= L->stack + L->stacksize);
      lua_assert(L->top == L->ci->top || luaG_checkopenop(i));
      switch (GET_OPCODE(i)) {
@@ -236,6 +317,7 @@ diff -ruN lua-5.1.5/src/lvm.c lua-5.1.5-psp/src/lvm.c
 +      L_OP_GETGLOBAL: case OP_GETGLOBAL: {
          TValue g;
          TValue *rb = KBx(i);
++        get_field(cl->env, rawtsvalue(rb));
          sethvalue(L, &g, cl->env);
          lua_assert(ttisstring(rb));
          Protect(luaV_gettable(L, &g, rb, ra));
@@ -243,14 +325,26 @@ diff -ruN lua-5.1.5/src/lvm.c lua-5.1.5-psp/src/lvm.c
 +        NEXT;
        }
 -      case OP_GETTABLE: {
-+      L_OP_GETTABLE: case OP_GETTABLE: {
-         Protect(luaV_gettable(L, RB(i), RKC(i), ra));
+-        Protect(luaV_gettable(L, RB(i), RKC(i), ra));
 -        continue;
++      L_OP_GETTABLE: case OP_GETTABLE: {
++        const TValue *rb = RB(i);
++        TValue *rc = RKC(i);
++        if (ttistable(rb)) {
++          Table *h = hvalue(rb);
++          if (ttisstring(rc)) get_field(h, rawtsvalue(rc))
++          else if (ttisnumber(rc)) {
++            const TValue *v = array_slot(h, rc);
++            if (v && (!ttisnil(v) || !h->metatable)) { setobj2s(L, ra, v); NEXT; }
++          }
++        }
++        Protect(luaV_gettable(L, rb, rc, ra));
 +        NEXT;
        }
 -      case OP_SETGLOBAL: {
 +      L_OP_SETGLOBAL: case OP_SETGLOBAL: {
          TValue g;
++        set_field(cl->env, rawtsvalue(KBx(i)), ra);
          sethvalue(L, &g, cl->env);
          lua_assert(ttisstring(KBx(i)));
          Protect(luaV_settable(L, &g, KBx(i), ra));
@@ -266,9 +360,20 @@ diff -ruN lua-5.1.5/src/lvm.c lua-5.1.5-psp/src/lvm.c
 +        NEXT;
        }
 -      case OP_SETTABLE: {
-+      L_OP_SETTABLE: case OP_SETTABLE: {
-         Protect(luaV_settable(L, ra, RKB(i), RKC(i)));
+-        Protect(luaV_settable(L, ra, RKB(i), RKC(i)));
 -        continue;
++      L_OP_SETTABLE: case OP_SETTABLE: {
++        TValue *rb = RKB(i);
++        TValue *rc = RKC(i);
++        if (ttistable(ra)) {
++          Table *h = hvalue(ra);
++          if (ttisstring(rb)) set_field(h, rawtsvalue(rb), rc)
++          else if (ttisnumber(rb)) {
++            TValue *v = array_slot(h, rb);
++            if (v && (!ttisnil(v) || !h->metatable)) { set_place(h, v, rc); NEXT; }
++          }
++        }
++        Protect(luaV_settable(L, ra, rb, rc));
 +        NEXT;
        }
 -      case OP_NEWTABLE: {
@@ -283,9 +388,15 @@ diff -ruN lua-5.1.5/src/lvm.c lua-5.1.5-psp/src/lvm.c
 -      case OP_SELF: {
 +      L_OP_SELF: case OP_SELF: {
          StkId rb = RB(i);
++        TValue *rc = RKC(i);
          setobjs2s(L, ra+1, rb);
-         Protect(luaV_gettable(L, rb, RKC(i), ra));
+-        Protect(luaV_gettable(L, rb, RKC(i), ra));
 -        continue;
++        if (ttistable(rb)) {
++          Table *h = hvalue(rb);
++          get_field(h, rawtsvalue(rc));
++        }
++        Protect(luaV_gettable(L, rb, rc, ra));
 +        NEXT;
        }
 -      case OP_ADD: {
@@ -329,7 +440,7 @@ diff -ruN lua-5.1.5/src/lvm.c lua-5.1.5-psp/src/lvm.c
          TValue *rb = RB(i);
          if (ttisnumber(rb)) {
            lua_Number nb = nvalue(rb);
-@@ -504,14 +551,14 @@
+@@ -504,14 +634,14 @@
          else {
            Protect(Arith(L, ra, rb, rb, TM_UNM));
          }
@@ -348,7 +459,7 @@ diff -ruN lua-5.1.5/src/lvm.c lua-5.1.5-psp/src/lvm.c
          const TValue *rb = RB(i);
          switch (ttype(rb)) {
            case LUA_TTABLE: {
-@@ -529,20 +576,20 @@
+@@ -529,65 +659,139 @@
              )
            }
          }
@@ -374,8 +485,14 @@ diff -ruN lua-5.1.5/src/lvm.c lua-5.1.5-psp/src/lvm.c
 +      L_OP_EQ: case OP_EQ: {
          TValue *rb = RKB(i);
          TValue *rc = RKC(i);
++        if (ttype(rb) != ttype(rc) || !(ttistable(rb) || ttisuserdata(rb))) {
++          int eq = ttype(rb) == ttype(rc) && (ttisnumber(rb) ? luai_numeq(nvalue(rb), nvalue(rc)) : luaO_rawequalObj(rb, rc));
++          if (eq == GETARG_A(i)) dojump(L, pc, GETARG_sBx(*pc));
++          pc++;
++          NEXT;
++        }
          Protect(
-@@ -550,40 +597,40 @@
+           if (equalobj(L, rb, rc) == GETARG_A(i))
              dojump(L, pc, GETARG_sBx(*pc));
          )
          pc++;
@@ -384,8 +501,16 @@ diff -ruN lua-5.1.5/src/lvm.c lua-5.1.5-psp/src/lvm.c
        }
 -      case OP_LT: {
 +      L_OP_LT: case OP_LT: {
++        const TValue *rb = RKB(i);
++        const TValue *rc = RKC(i);
++        if (ttisnumber(rb) && ttisnumber(rc)) {
++          if (luai_numlt(nvalue(rb), nvalue(rc)) == GETARG_A(i)) dojump(L, pc, GETARG_sBx(*pc));
++          pc++;
++          NEXT;
++        }
          Protect(
-           if (luaV_lessthan(L, RKB(i), RKC(i)) == GETARG_A(i))
+-          if (luaV_lessthan(L, RKB(i), RKC(i)) == GETARG_A(i))
++          if (luaV_lessthan(L, rb, rc) == GETARG_A(i))
              dojump(L, pc, GETARG_sBx(*pc));
          )
          pc++;
@@ -394,8 +519,16 @@ diff -ruN lua-5.1.5/src/lvm.c lua-5.1.5-psp/src/lvm.c
        }
 -      case OP_LE: {
 +      L_OP_LE: case OP_LE: {
++        const TValue *rb = RKB(i);
++        const TValue *rc = RKC(i);
++        if (ttisnumber(rb) && ttisnumber(rc)) {
++          if (luai_numle(nvalue(rb), nvalue(rc)) == GETARG_A(i)) dojump(L, pc, GETARG_sBx(*pc));
++          pc++;
++          NEXT;
++        }
          Protect(
-           if (lessequal(L, RKB(i), RKC(i)) == GETARG_A(i))
+-          if (lessequal(L, RKB(i), RKC(i)) == GETARG_A(i))
++          if (lessequal(L, rb, rc) == GETARG_A(i))
              dojump(L, pc, GETARG_sBx(*pc));
          )
          pc++;
@@ -426,11 +559,70 @@ diff -ruN lua-5.1.5/src/lvm.c lua-5.1.5-psp/src/lvm.c
          int b = GETARG_B(i);
          int nresults = GETARG_C(i) - 1;
          if (b != 0) L->top = ra+b;  /* else previous instruction set top */
-@@ -597,14 +644,14 @@
+         L->savedpc = pc;
++        /* the plain cases of luaD_precall, without leaving the loop */
++        if (ttisfunction(ra) && !L->hookmask && L->ci != L->end_ci) {
++          Closure *f = clvalue(ra);
++          if (!f->c.isC) {
++            const Proto *p = f->l.p;
++            if (!p->is_vararg && L->stack_last - L->top > p->maxstacksize) {
++              StkId st;
++              CallInfo *ci = L->ci;
++              ci->savedpc = pc;
++              ci = ++L->ci;
++              ci->func = ra;
++              L->base = ci->base = base = ra + 1;
++              st = L->top;
++              if (st > base + p->numparams) st = base + p->numparams;
++              L->top = ci->top = base + p->maxstacksize;
++              while (st < L->top) { setnilvalue(st); st++; }
++              ci->tailcalls = 0;
++              ci->nresults = nresults;
++              L->savedpc = pc = p->code;
++              cl = &f->l;
++              k = p->k;
++              nexeccalls++;
++              NEXT;
++            }
++          }
++          else if (L->stack_last - L->top > LUA_MINSTACK) {
++            int n;
++            StkId res, from;
++            CallInfo *ci = L->ci;
++            ci->savedpc = pc;
++            ci = ++L->ci;
++            ci->func = ra;
++            L->base = ci->base = ra + 1;
++            ci->top = L->top + LUA_MINSTACK;
++            ci->nresults = nresults;
++            n = (*f->c.f)(L);
++            if (n < 0) return;  /* yield */
++            from = L->top - n;
++            if (L->hookmask) luaD_poscall(L, from);  /* it set a hook, which sees the return */
++            else {
++              ci = L->ci--;  /* the call may have moved the stack and the call frames */
++              res = ci->func;
++              for (n = nresults; n != 0 && from < L->top; n--) { setobjs2s(L, res, from); res++; from++; }
++              while (n-- > 0) { setnilvalue(res); res++; }
++              L->top = res;
++              L->base = L->ci->base;
++              L->savedpc = pc;
++            }
++            if (nresults >= 0) L->top = L->ci->top;
++            base = L->base;
++            NEXT_DISPATCH;
++            NEXT;
++          }
++        }
+         switch (luaD_precall(L, ra, nresults)) {
+           case PCRLUA: {
+             nexeccalls++;
+@@ -597,14 +801,15 @@
              /* it was a C function (`precall' called it); adjust results */
              if (nresults >= 0) L->top = L->ci->top;
              base = L->base;
 -            continue;
++            NEXT_DISPATCH;
 +            NEXT;
            }
            default: {
@@ -443,11 +635,12 @@ diff -ruN lua-5.1.5/src/lvm.c lua-5.1.5-psp/src/lvm.c
          int b = GETARG_B(i);
          if (b != 0) L->top = ra+b;  /* else previous instruction set top */
          L->savedpc = pc;
-@@ -629,14 +676,14 @@
+@@ -629,18 +834,35 @@
            }
            case PCRC: {  /* it was a C function (`precall' called it) */
              base = L->base;
 -            continue;
++            NEXT_DISPATCH;
 +            NEXT;
            }
            default: {
@@ -459,8 +652,29 @@ diff -ruN lua-5.1.5/src/lvm.c lua-5.1.5-psp/src/lvm.c
 +      L_OP_RETURN: case OP_RETURN: {
          int b = GETARG_B(i);
          if (b != 0) L->top = ra+b-1;
-         if (L->openupval) luaF_close(L, base);
-@@ -651,7 +698,7 @@
+-        if (L->openupval) luaF_close(L, base);
++        if (L->openupval && gco2uv(L->openupval)->v >= base) luaF_close(L, base);
+         L->savedpc = pc;
++        /* luaD_poscall, for a return to a Lua function of this same loop */
++        if (nexeccalls > 1 && !L->hookmask) {
++          CallInfo *ci = L->ci--;
++          StkId res = ci->func;
++          int wanted = ci->nresults, n = wanted;
++          for (; n != 0 && ra < L->top; n--) { setobjs2s(L, res, ra); res++; ra++; }
++          while (n-- > 0) { setnilvalue(res); res++; }
++          ci--;
++          L->top = wanted == LUA_MULTRET ? res : ci->top;
++          L->base = base = ci->base;
++          L->savedpc = pc = ci->savedpc;
++          cl = &clvalue(ci->func)->l;
++          k = cl->p->k;
++          nexeccalls--;
++          NEXT;
++        }
+         b = luaD_poscall(L, ra);
+         if (--nexeccalls == 0)  /* was previous function running `here'? */
+           return;  /* no: return */
+@@ -651,7 +873,7 @@
            goto reentry;
          }
        }
@@ -469,7 +683,7 @@ diff -ruN lua-5.1.5/src/lvm.c lua-5.1.5-psp/src/lvm.c
          lua_Number step = nvalue(ra+2);
          lua_Number idx = luai_numadd(nvalue(ra), step); /* increment index */
          lua_Number limit = nvalue(ra+1);
-@@ -661,9 +708,9 @@
+@@ -661,9 +883,9 @@
            setnvalue(ra, idx);  /* update internal index... */
            setnvalue(ra+3, idx);  /* ...and external index */
          }
@@ -481,7 +695,7 @@ diff -ruN lua-5.1.5/src/lvm.c lua-5.1.5-psp/src/lvm.c
          const TValue *init = ra;
          const TValue *plimit = ra+1;
          const TValue *pstep = ra+2;
-@@ -676,9 +723,9 @@
+@@ -676,9 +898,9 @@
            luaG_runerror(L, LUA_QL("for") " step must be a number");
          setnvalue(ra, luai_numsub(nvalue(ra), nvalue(pstep)));
          dojump(L, pc, GETARG_sBx(i));
@@ -493,7 +707,7 @@ diff -ruN lua-5.1.5/src/lvm.c lua-5.1.5-psp/src/lvm.c
          StkId cb = ra + 3;  /* call base */
          setobjs2s(L, cb+2, ra+2);
          setobjs2s(L, cb+1, ra+1);
-@@ -692,9 +739,9 @@
+@@ -692,9 +914,9 @@
            dojump(L, pc, GETARG_sBx(*pc));  /* jump back */
          }
          pc++;
@@ -505,7 +719,7 @@ diff -ruN lua-5.1.5/src/lvm.c lua-5.1.5-psp/src/lvm.c
          int n = GETARG_B(i);
          int c = GETARG_C(i);
          int last;
-@@ -714,13 +761,13 @@
+@@ -714,13 +936,13 @@
            setobj2t(L, luaH_setnum(L, h, last--), val);
            luaC_barriert(L, h, val);
          }
@@ -523,7 +737,7 @@ diff -ruN lua-5.1.5/src/lvm.c lua-5.1.5-psp/src/lvm.c
          Proto *p;
          Closure *ncl;
          int nup, j;
-@@ -738,9 +785,9 @@
+@@ -738,9 +960,9 @@
          }
          setclvalue(L, ra, ncl);
          Protect(luaC_checkGC(L));
@@ -535,7 +749,7 @@ diff -ruN lua-5.1.5/src/lvm.c lua-5.1.5-psp/src/lvm.c
          int b = GETARG_B(i) - 1;
          int j;
          CallInfo *ci = L->ci;
-@@ -759,9 +806,10 @@
+@@ -759,9 +981,10 @@
              setnilvalue(ra + j);
            }
          }

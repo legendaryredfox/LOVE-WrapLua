@@ -1001,6 +1001,70 @@ describe("ImageData getString and encode", function()
     end)
 end)
 
+-- the engine's interpreter does the common cases of these itself (third_party/lua-5.1.5-psp.patch)
+describe("interpreter", function()
+    it("a field is looked up through tables and functions in __index", function()
+        local A = { a = 1, no = false }; A.__index = A
+        local B = setmetatable({ b = 2 }, A); B.__index = B
+        local o = setmetatable({}, B)
+        eq(o.a, 1); eq(o.b, 2); eq(o.no, false); eq(o.c, nil); A.c = 3; eq(o.c, 3)
+        setmetatable(A, { __index = function(t, k) ok(t == A); return k .. "!" end }); eq(o.zz, "zz!"); eq(o[7], "7!")
+        function A:get() return self end; ok(o:get() == o); eq(("abc"):upper(), "ABC")
+        ok(not pcall(function() return (nil).x end)); ok(not pcall(function() return o:none() end))
+        eq(setmetatable({}, { __index = "abc" }).len, string.len)
+    end)
+    it("a write to a missing field goes to __newindex, one to a present field does not", function()
+        local log = {}
+        local o = setmetatable({ x = 1, 10 }, { __newindex = function(t, k, v) log[#log + 1] = k; rawset(t, k, v) end })
+        o.x = 2; o[1] = 11; eq(#log, 0); o.y = 3; o[2] = 12; eq(#log, 2); o.y = 4; eq(#log, 2); o.y = nil; o.y = 5; eq(#log, 3); eq(o[2], 12)
+        local mt = {}; local p = setmetatable({}, mt); eq(p.q, nil); mt.__index = { q = 1 }; eq(p.q, 1); mt.__index = nil; eq(p.q, nil)
+    end)
+    it("array places, fractions and odd keys", function()
+        local t = { 1, 2, 3 }
+        eq(t[0], nil); eq(t[4], nil); eq(t[1.5], nil); eq(t[-1], nil); eq(t[2 ^ 40], nil); eq(t[3], 3)
+        t[1.5] = "f"; t[-1] = "n"; t[2 ^ 40] = "b"; t[true] = "t"; eq(t[1.5] .. t[-1] .. t[2 ^ 40] .. t[true], "fnbt"); eq(#t, 3)
+        ok(not pcall(function() t[nil] = 1 end)); ok(not pcall(function() t[0 / 0] = 1 end)); eq(t[0 / 0], nil)
+    end)
+    it("comparisons", function()
+        local nan = 0 / 0
+        ok(nan ~= nan and not (nan < 1) and not (nan >= 1)); ok("a" < "b" and "a" <= "a" and not ("b" < "a")); ok(1 ~= "1" and nil ~= false)
+        local mt = { __eq = function(a, b) return a.v == b.v end, __lt = function(a, b) return a.v < b.v end }
+        local a, b = setmetatable({ v = 1 }, mt), setmetatable({ v = 1 }, mt)
+        ok(a == b); b.v = 2; ok(a ~= b and a < b and a <= b); ok(not pcall(function() return 1 < "2" end))
+    end)
+    it("calls: missing and extra arguments and results, varargs, tail calls, deep recursion", function()
+        local function two() return 1, 2 end
+        local function show(a, b, c) return tostring(a) .. tostring(b) .. tostring(c) end
+        eq(show(1), "1nilnil"); eq(show("a", "b", "c", "d"), "abc"); eq(show(two()), "12nil"); eq(show(two(), "x"), "1xnil")
+        eq(select("#", (function(...) return ... end)(nil, nil, nil)), 3); local x, y, z = two(); eq(z, nil); eq(y, 2)
+        local function sum(n, acc) if n == 0 then return acc end return sum(n - 1, acc + 1) end; eq(sum(5000, 0), 5000)
+        local function depth(n) return n == 0 and 0 or 1 + depth(n - 1) end; eq(depth(3000), 3000)
+        local fs = {}; for i = 1, 3 do fs[i] = function() i = i + 1; return i end end; fs[1](); eq(fs[1](), 3); eq(fs[2](), 3)
+        local function forever() return 1 + forever() end; ok(not pcall(forever)); eq(show(two()), "12nil")
+    end)
+    it("coroutines yield out of nested Lua calls", function()
+        local function deep(n) if n == 0 then return coroutine.yield("y") end return (deep(n - 1)) end
+        local co = coroutine.create(function(a) return deep(10) + a end)
+        local _, v = coroutine.resume(co, 5); eq(v, "y"); _, v = coroutine.resume(co, 37); eq(v, 42); eq(coroutine.status(co), "dead")
+    end)
+    it("a hook set while a function runs starts and stops at once", function()
+        local n = 0
+        debug.sethook(function() n = n + 1 end, "", 10)
+        for i = 1, 200 do local _ = i * 2 end
+        debug.sethook(); local seen = n
+        for i = 1, 200 do local _ = i * 2 end
+        ok(seen > 20, seen); eq(n, seen)
+    end)
+    it("blocks of every size survive collection", function()
+        local keep = {}
+        for i = 1, 600 do keep[i] = ("x"):rep(i % 300) .. i; local t = {}; for j = 1, i % 20 do t[j] = { j }; t["k" .. j] = j end; keep[-i] = t end
+        for i = 1, 600, 2 do keep[i] = nil; keep[-i] = nil end
+        collectgarbage(); collectgarbage()
+        for i = 601, 900 do keep[i] = ("y"):rep(i % 300) .. i end
+        for i = 2, 600, 2 do eq(keep[i], ("x"):rep(i % 300) .. i); for j = 1, i % 20 do eq(keep[-i][j][1], j); eq(keep[-i]["k" .. j], j) end end
+    end)
+end)
+
 describe("numbers as text", function()
     local values = { 0.5, -12.25, 1234.5, 0.1, 1 / 3, 99.995, 0.0001, 0.00012345678, 9.5e-5, 999999.94, 8388607.5, 3e-12, 1e30, 2.5, 3.5, 0.125, -0.001 }
     for i = 1, 400 do values[#values + 1] = (i * 7919 % 4001 - 2000) * 1.37 ^ (i % 40 - 20) end

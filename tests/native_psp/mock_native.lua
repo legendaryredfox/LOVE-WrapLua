@@ -166,6 +166,14 @@ function M.tex_pixel(t, x, y)
 end
 function M.font_load(p, size) rec("font_load", p, size); return { font = p }, size * 0.8, -size * 0.2, size end
 function M.font_width(f, s) return #s * 6 end
+local print_font
+function M.print_font(f) assert(f == nil or f.font, "print_font(font or nil)"); print_font = f end
+function M.print_object(other)
+    return function(text, ...)
+        if print_font and (type(text) == "string" or type(text) == "number") then rec("font_draw", print_font, tostring(text), ...)
+        else other(text, ...) end
+    end
+end
 function M.font_has(f, s) return true end
 function M.font_wrap(f, s, limit)
     assert(type(s) == "string" and type(limit) == "number", "font_wrap(font, string, number)")

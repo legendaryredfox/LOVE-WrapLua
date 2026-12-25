@@ -141,7 +141,21 @@ describe("graphics drawing", function()
     it("canvas has pixel size", function() local c = g.newCanvas(10, 20); eq(c:getPixelWidth(), 10); eq(c:getPixelHeight(), 20) end)
     it("font width and print", function()
         local f = g.newFont(12); ok(f:getWidth("abcd") > f:getWidth("ab") and f:getWidth("ab") > 0); g.setFont(f)
-        N.reset(); g.print("hi", 1, 1); eq(N.count("font_draw"), 1)
+    end)
+    -- the engine does not log what love.graphics.print draws, so the text is looked for in the finished frame
+    it("print puts strings, numbers and coloured text on the screen, in the current font", function()
+        local function prints(text, font, x)
+            g.setFont(font); g.clear(0, 0, 0, 1); g.setColor(1, 1, 1, 1); N.reset(); g.print(text, x or 20, 20)
+            if N.count("font_draw") > 0 then return true end
+            local shot; g.captureScreenshot(function(d) shot = d end); g.present()
+            for py = 20, 50 do for px = 20, 60 do if shot:getPixel(px, py) > 0.5 then return true end end end
+            return false
+        end
+        local f = g.newFont(24)
+        ok(prints("HI", f), "a string"); ok(prints(15, f), "a number"); ok(prints({ { 1, 1, 1 }, "HI" }, f), "coloured text")
+        ok(prints(nil, f), "nil prints as text"); ok(prints("HI", nil), "the default font"); ok(prints("HI", g.setNewFont(20)), "setNewFont")
+        g.setFont(f); g.print("", 0, 0); g.print("far away", 1e9, -1e9); g.print("HI")
+        g.setFont(g.newFont(12))
     end)
     it("default font falls back to configured TTF", function() N.reset(); g.setFont(g.newFont(12)); eq(N.last("font_load")[2], "game/default.ttf") end)
     it("present ends frame", function() N.reset(); g.present(); eq(N.count("end_frame"), 1) end)
@@ -984,6 +998,23 @@ describe("ImageData getString and encode", function()
     it("encode of a file ImageData reads the texture pixels", function()
         N.pixels["two.png"] = { 2, 1, function(x) if x == 0 then return 10, 20, 30, 255 end return 0, 0, 0, 0 end }
         eq(hex(love.image.newImageData("two.png"):getString()), "0a141eff" .. "00000000")
+    end)
+end)
+
+describe("numbers as text", function()
+    local values = { 0.5, -12.25, 1234.5, 0.1, 1 / 3, 99.995, 0.0001, 0.00012345678, 9.5e-5, 999999.94, 8388607.5, 3e-12, 1e30, 2.5, 3.5, 0.125, -0.001 }
+    for i = 1, 400 do values[#values + 1] = (i * 7919 % 4001 - 2000) * 1.37 ^ (i % 40 - 20) end
+    it("%.Nf gives what the C library gives", function()
+        -- a flag makes the engine leave the item to the C library
+        for _, v in ipairs(values) do for d = 0, 9 do eq(("%." .. d .. "f"):format(v), ("%0." .. d .. "f"):format(v)) end end
+    end)
+    it("tostring and .. give what the C library gives", function()
+        local digits = 16777216 + 1 == 16777216 and "%.7g" or "%.14g"
+        for _, v in ipairs(values) do
+            if v % 1 ~= 0 then eq(tonumber(tostring(v)), tonumber(digits:format(v))) end   -- LuaJIT and Lua 5.4 spell some of them differently
+            if digits == "%.7g" then eq(tostring(v), digits:format(v)); eq("n" .. v, "n" .. digits:format(v)) end
+        end
+        for _, v in ipairs({ 0, 7, 10, -45, 1000, 9999999 }) do eq(("n" .. v):sub(1, #("%d"):format(v) + 1), "n" .. ("%d"):format(v)) end
     end)
 end)
 

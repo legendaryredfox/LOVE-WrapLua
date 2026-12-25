@@ -1,6 +1,6 @@
 diff -ruN lua-5.1.5/src/lmathlib.c lua-5.1.5-psp/src/lmathlib.c
 --- lua-5.1.5/src/lmathlib.c	2007-12-27 11:02:25.000000000 -0200
-+++ lua-5.1.5-psp/src/lmathlib.c	2026-11-17 09:50:00.359721978 -0300
++++ lua-5.1.5-psp/src/lmathlib.c	2026-12-24 21:00:53.872703874 -0300
 @@ -17,6 +17,31 @@
  #include "lualib.h"
  
@@ -33,9 +33,33 @@ diff -ruN lua-5.1.5/src/lmathlib.c lua-5.1.5-psp/src/lmathlib.c
  #undef PI
  #define PI (3.14159265358979323846)
  #define RADIANS_PER_DEGREE (PI/180.0)
+diff -ruN lua-5.1.5/src/lstrlib.c lua-5.1.5-psp/src/lstrlib.c
+--- lua-5.1.5/src/lstrlib.c	2010-05-14 12:34:19.000000000 -0300
++++ lua-5.1.5-psp/src/lstrlib.c	2026-12-24 21:01:43.302123847 -0300
+@@ -19,6 +19,10 @@
+ #include "lauxlib.h"
+ #include "lualib.h"
+ 
++#ifdef PSP_LUA_FLOAT
++extern int psp_fixed2str (char *s, const char *form, float n);  /* src/numstr.c */
++#endif
++
+ 
+ /* macro to `unsign' a character */
+ #define uchar(c)        ((unsigned char)(c))
+@@ -789,6 +793,9 @@
+         }
+         case 'e':  case 'E': case 'f':
+         case 'g': case 'G': {
++#ifdef PSP_LUA_FLOAT
++          if (psp_fixed2str(buff, form, luaL_checknumber(L, arg))) break;
++#endif
+           sprintf(buff, form, (double)luaL_checknumber(L, arg));
+           break;
+         }
 diff -ruN lua-5.1.5/src/luaconf.h lua-5.1.5-psp/src/luaconf.h
 --- lua-5.1.5/src/luaconf.h	2008-02-11 14:25:08.000000000 -0200
-+++ lua-5.1.5-psp/src/luaconf.h	2026-11-17 09:50:00.356721970 -0300
++++ lua-5.1.5-psp/src/luaconf.h	2026-12-24 21:01:43.302123847 -0300
 @@ -348,7 +348,7 @@
  ** CHANGE it to 2 if you want the old behaviour, or undefine it to turn
  ** off the advisory error when nesting [[...]].
@@ -57,18 +81,22 @@ diff -ruN lua-5.1.5/src/luaconf.h lua-5.1.5-psp/src/luaconf.h
  
  /*
  @@ LUAI_UACNUMBER is the result of an 'usual argument conversion'
-@@ -518,11 +522,20 @@
+@@ -518,11 +522,24 @@
  @@ LUAI_MAXNUMBER2STR is maximum size of previous conversion.
  @@ lua_str2number converts a string to a number.
  */
 +#ifdef PSP_LUA_FLOAT
 +#define LUA_NUMBER_SCAN		"%f"
 +#define LUA_NUMBER_FMT		"%.7g"
++extern void psp_num2str (char *s, float n);  /* src/numstr.c: same text as LUA_NUMBER_FMT */
++#define lua_number2str(s,n)	psp_num2str((s), (n))
 +#else
  #define LUA_NUMBER_SCAN		"%lf"
  #define LUA_NUMBER_FMT		"%.14g"
 +#endif
++#ifndef lua_number2str
  #define lua_number2str(s,n)	sprintf((s), LUA_NUMBER_FMT, (n))
++#endif
  #define LUAI_MAXNUMBER2STR	32 /* 16 digits, sign, point, and \0 */
 +#ifdef PSP_LUA_FLOAT
 +#define lua_str2number(s,p)	((float)strtod((s), (p)))
@@ -78,7 +106,7 @@ diff -ruN lua-5.1.5/src/luaconf.h lua-5.1.5-psp/src/luaconf.h
  
  
  /*
-@@ -534,8 +547,13 @@
+@@ -534,8 +551,13 @@
  #define luai_numsub(a,b)	((a)-(b))
  #define luai_nummul(a,b)	((a)*(b))
  #define luai_numdiv(a,b)	((a)/(b))
@@ -94,7 +122,7 @@ diff -ruN lua-5.1.5/src/luaconf.h lua-5.1.5-psp/src/luaconf.h
  #define luai_numlt(a,b)		((a)<(b))
 diff -ruN lua-5.1.5/src/lvm.c lua-5.1.5-psp/src/lvm.c
 --- lua-5.1.5/src/lvm.c	2011-08-17 17:43:11.000000000 -0300
-+++ lua-5.1.5-psp/src/lvm.c	2026-11-17 09:50:00.359721978 -0300
++++ lua-5.1.5-psp/src/lvm.c	2026-12-24 21:00:53.872703874 -0300
 @@ -374,11 +374,58 @@
  
  

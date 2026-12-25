@@ -511,7 +511,7 @@ function g.getCanvas() return current_canvas end
 
 local present_n, draws_n = 0, 0   -- frame log (PSP_FRAMELOG)
 -- draw: (drawable, [quad,] x, y, r, sx, sy, ox, oy)
-local nativedraw, fontdraw = N.draw, N.font_draw
+local nativedraw, fontdraw, font_width = N.draw, N.font_draw, N.font_width
 
 function g.draw(obj, a, b, c, d, e, f, h, i)
     draws_n = draws_n + 1
@@ -544,13 +544,14 @@ function g.newFont(path, size)
     if not nf then error("font load failed: " .. tostring(asc), 2) end
     return setmetatable({ _f = nf, size = size, asc = asc, desc = desc, lh = lh, lineheight = 1 }, Font)
 end
-function g.setNewFont(path, size) cur_font = g.newFont(path, size); return cur_font end
-function g.setFont(f) cur_font = f end
+function g.setFont(f) cur_font = f; N.print_font(f and f._f) end
+function g.setNewFont(path, size) g.setFont(g.newFont(path, size)); return cur_font end
 function g.getFont()
-    if not cur_font then cur_font = g.newFont(DEFAULT_FONT, 12) end
+    if not cur_font then g.setFont(g.newFont(DEFAULT_FONT, 12)) end
     return cur_font
 end
 local function plain(text)
+    if type(text) == "string" then return text end
     if type(text) == "table" then
         local parts = {}
         for i = 1, #text do if type(text[i]) == "string" then parts[#parts + 1] = text[i] end end
@@ -632,7 +633,7 @@ function g.newImageFont(src, glyphs, extra)
 end
 function Font:getWidth(text)
     if self._g then return imgwidth(self, plain(text)) end
-    return N.font_width(self._f, plain(text))
+    return font_width(self._f, plain(text))
 end
 function Font:getHeight() return floor(self.asc - self.desc + 0.5) end
 function Font:getAscent() return self.asc end
@@ -723,12 +724,12 @@ function Text:_draw(x, y, r, sx, sy, ox, oy)
         end
     end
 end
-function g.print(text, x, y, r, sx, sy, ox, oy)
+g.print = N.print_object(function(text, x, y, r, sx, sy, ox, oy)
     local font = g.getFont()
     if type(text) == "table" then g.newText(font, text):_draw(x, y, r, sx, sy, ox, oy)
     elseif font._g then imgdraw(font, tostring(text), x, y, r, sx, sy, ox, oy, 0, 0)
     else fontdraw(font._f, tostring(text), x, y, r, sx, sy, ox, oy, 0, 0) end
-end
+end)
 function g.printf(text, x, y, limit, align, r, sx, sy, ox, oy)
     local font = g.getFont()
     local lh = font:getHeight() * font.lineheight

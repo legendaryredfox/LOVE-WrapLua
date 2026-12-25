@@ -98,10 +98,13 @@ end
 
 -- ── build ────────────────────────────────────────────────────────
 local function build(opts)
-    local lua = "native/third_party/lua-5.1.5"
+    local lua, patch = "native/third_party/lua-5.1.5", read("native/third_party/lua-5.1.5-psp.patch")
     if not exists(lua .. "/src/lua.h") then
         must("tar xzf native/third_party/lua-5.1.5.tar.gz -C native/third_party", "unpacking Lua 5.1.5")
         must("cd native/third_party && patch -s -p0 -d lua-5.1.5 --strip=1 < lua-5.1.5-psp.patch", "patching Lua")
+        write(lua .. "/applied.patch", patch)
+    elseif not exists(lua .. "/applied.patch") or read(lua .. "/applied.patch") ~= patch then
+        error("the Lua patch changed: delete " .. lua .. " (unpacked by an earlier build) and build again", 0)
     end
     local float = opts.double and "" or "-DPSP_LUA_FLOAT"
     local opt = opts.opt or "-O2"

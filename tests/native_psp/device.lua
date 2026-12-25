@@ -63,9 +63,12 @@ must("cp tests/native_psp/device_boot.lua " .. q(pkg .. "/boot.lua"))
 must("cp tests/native_psp/cases.lua tests/native_psp/recorded.lua " .. q(pkg .. "/"))
 must("cp " .. q(eboot) .. " " .. q(pkg .. "/EBOOT.PBP"))
 
-local cfg = scratch .. ".cfg"
+-- Cases read back what they drew: PPSSPP only leaves drawn pixels in memory with its software renderer.
+local cfg, core_cfg = scratch .. ".cfg", pkg .. "/core.cfg"
+write(core_cfg, 'ppsspp_software_rendering = "enabled"\n')
 write(cfg, 'audio_driver = "null"\naudio_sync = "false"\nvideo_vsync = "false"\nfastforward_ratio = "0.0"\n'
-    .. 'menu_enable_widgets = "false"\nvideo_font_enable = "false"\n')
+    .. 'menu_enable_widgets = "false"\nvideo_font_enable = "false"\n'
+    .. 'core_options_path = "' .. core_cfg .. '"\nglobal_core_options = "true"\ngame_specific_options = "false"\n')
 -- RetroArch keeps running after the EBOOT exits, so the run is stopped once the core logs the exit. The frame cap and the
 -- timeout only end a run that hangs. A signal to `timeout` reaches the whole group: xvfb-run, Xvfb and RetroArch.
 local frames = os.getenv("DEVICE_FRAMES") or "6000"

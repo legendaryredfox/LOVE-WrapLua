@@ -266,6 +266,11 @@ static void bind_tile(const Tile *k, int linear) {
 #define BATCH_CHUNK 1536
 static VertT *bt = NULL; static int nbt = 0, bt_cap = 0;    /* textured: draw start, count, free verts from start */
 static VertC *bc = NULL; static int nbc = 0, bc_cap = 0;    /* untextured */
+/* Upright glyphs go out as GU_SPRITES, two corners each: they sit on whole pixels, one texel to a pixel. */
+typedef struct { uint16_t u, v; uint32_t color; int16_t x, y, z, pad; } VertG;
+#define GLYPH_CHUNK 1024
+static VertG *bg = NULL; static int nbg = 0, bg_cap = 0;
+static Tile bg_tile;
 static Tile bt_tile; static int bt_linear = -1;
 static void poly_begin(void) { if (tex_mode_on) { sceGuDisable(GU_TEXTURE_2D); tex_mode_on = 0; } }
 /* A flip is latched for the next vsync, so until then the buffer this frame draws into is still on the screen. */
@@ -276,7 +281,7 @@ static void wait_flip(void) {
     flip_pending = 0;
 }
 static void flush_batch(void) {
-    if ((nbt || nbc) && !cur_target) wait_flip();
+    if ((nbt || nbc || nbg) && !cur_target) wait_flip();
     if (nbt) {
         bind_tile(&bt_tile, bt_linear);
         sceGuDrawArray(GU_TRIANGLES, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D, nbt, 0, bt);
@@ -287,11 +292,24 @@ static void flush_batch(void) {
         sceGuDrawArray(GU_TRIANGLES, GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D, nbc, 0, bc);
         bc += nbc; bc_cap -= nbc; nbc = 0;
     }
+    if (nbg) {
+        bind_tile(&bg_tile, 0);
+        sceGuDrawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_COLOR_8888 | GU_VERTEX_16BIT | GU_TRANSFORM_2D, nbg, 0, bg);
+        bg += nbg; bg_cap -= nbg; nbg = 0;
+    }
 }
-static void batch_reset(void) { bt = NULL; nbt = bt_cap = 0; bc = NULL; nbc = bc_cap = 0; }
+static void batch_reset(void) { bt = NULL; nbt = bt_cap = 0; bc = NULL; nbc = bc_cap = 0; bg = NULL; nbg = bg_cap = 0; }
+/* the two corners of one more glyph of tile k; the caller fills them and then does nbg += 2 */
+static inline VertG *glyph_reserve(const Tile *k) {
+    if (nbg && bg_tile.px == k->px && nbg + 2 <= bg_cap) return bg + nbg;
+    flush_batch();
+    if (bg_cap < 2) { bg = sceGuGetMemory(GLYPH_CHUNK * sizeof(VertG)); bg_cap = GLYPH_CHUNK; }
+    bg_tile = *k;
+    return bg;
+}
 /* returns space for n textured vertices of tile k; the caller fills them and then does nbt += n */
 static VertT *tex_reserve(const Tile *k, int linear, int n) {
-    if (nbc) flush_batch();
+    if (nbc || nbg) flush_batch();
     if (nbt && (bt_tile.px != k->px || bt_linear != linear)) flush_batch();
     if (nbt + n > bt_cap) {
         flush_batch();
@@ -302,7 +320,7 @@ static VertT *tex_reserve(const Tile *k, int linear, int n) {
     return bt + nbt;
 }
 static VertC *col_reserve(int n) {
-    if (nbt) flush_batch();
+    if (nbt || nbg) flush_batch();
     if (nbc + n > bc_cap) {
         flush_batch();
         int cap = n > BATCH_CHUNK ? n : BATCH_CHUNK;
@@ -815,7 +833,7 @@ static int l_blend(lua_State *L) { trace("blend");
    has no bitmap. */
 typedef struct { unsigned key; float adv; short xoff, yoff, w, h, u, v, page; } Glyph;
 typedef struct { Tile tile; int cx, cy, rowh; } Page;
-#define KERN_HASH 1024
+#define KERN_HASH 1024   /* kern_adv takes 10 bits of its hash */
 typedef struct { int a, b; float k; } Kern;   /* b 0: free */
 typedef struct {
     unsigned char *data; stbtt_fontinfo info;
@@ -878,9 +896,10 @@ static int glyph_size(float px) {
     if (q > 28) q = (q + 2) & ~3; else if (q > 20) q = (q + 1) & ~1;
     return q < 4 ? 4 : q > GLYPH_MAX ? GLYPH_MAX : q;
 }
-static Glyph *font_glyph(Font *f, int cp, int q) {
-    unsigned key = ((unsigned)cp << 6 | (unsigned)q) + 1;
-    unsigned h = (key * 2654435761u) >> 19;
+#define GLYPH_KEY(cp, q) (((unsigned)(cp) << 6 | (unsigned)(q)) + 1)
+#define GLYPH_SLOT(key) (((key) * 2654435761u) >> 19)
+static Glyph *font_glyph_find(Font *f, int cp, int q) {
+    unsigned key = GLYPH_KEY(cp, q), h = GLYPH_SLOT(key);
     for (int probe = 0; probe < GLYPH_HASH; probe++, h = (h + 1) % GLYPH_HASH) {
         Glyph *g = &f->glyphs[h];
         if (g->key == key) return g;
@@ -917,19 +936,30 @@ static Glyph *font_glyph(Font *f, int cp, int q) {
     }
     return NULL;
 }
-static int utf8_next(const unsigned char **s) {
+static inline Glyph *font_glyph(Font *f, int cp, int q) {
+    unsigned key = GLYPH_KEY(cp, q);
+    Glyph *g = &f->glyphs[GLYPH_SLOT(key)];
+    return g->key == key ? g : font_glyph_find(f, cp, q);
+}
+static inline int utf8_next(const unsigned char **s) {
     const unsigned char *p = *s; int c = *p++;
     if (c < 0x80) { *s = p; return c; }
     int n = (c >= 0xF0) ? 3 : (c >= 0xE0) ? 2 : 1; int cp = c & (0x3F >> n);
     while (n-- && (*p & 0xC0) == 0x80) cp = (cp << 6) | (*p++ & 0x3F);
     *s = p; return cp;
 }
-/* Looking a pair up in the font walks its tables, so each pair is kept. */
-static float kern_adv(Font *f, int a, int b) {
-    if (!f->kern || !a) return 0;
-    Kern *k = &f->kern[((unsigned)a * 31 + (unsigned)b) % KERN_HASH];
-    if (k->a != a || k->b != b) { k->a = a; k->b = b; k->k = stbtt_GetCodepointKernAdvance(&f->info, a, b) * f->lscale; }
+/* Looking a pair up in the font walks its tables, so each pair is kept, in one of two places. */
+static float kern_find(Font *f, Kern *k, Kern *other, int a, int b) {
+    if (other->a == a && other->b == b) return other->k;
+    if (k->b && !other->b) k = other;
+    k->a = a; k->b = b; k->k = stbtt_GetCodepointKernAdvance(&f->info, a, b) * f->lscale;
     return k->k;
+}
+static inline float kern_adv(Font *f, int a, int b) {
+    if (!f->kern || !a) return 0;
+    unsigned h = (((unsigned)a << 11 ^ (unsigned)b) * 2654435761u) >> 22;
+    Kern *k = &f->kern[h];
+    return k->a == a && k->b == b ? k->k : kern_find(f, k, &f->kern[h ^ 1], a, b);
 }
 /* adds a character to a line w pixels wide that ends in *prev */
 static float pen_add(Font *f, float w, int *prev, int cp) {
@@ -966,6 +996,26 @@ static void draw_text(Font *f, const unsigned char *s, const float *m, unsigned 
     int q = glyph_size(px);
     int crisp = m[0] > 0 && m[3] > 0 && fabsf(m[1]) < 0.02f * sx && fabsf(m[2]) < 0.02f * sy
         && fabsf(sx - sy) < 0.06f * sy && fabsf(px - q) <= 0.06f * px + 0.5f;
+    if (crisp) {
+        int tw = cur_target ? cur_target->w : SCR_W, th = cur_target ? cur_target->h : SCR_H;
+        while (*s) {
+            int cp = utf8_next(&s);
+            if (cp == '\n') { pen = 0; base += f->lineh; prev = 0; continue; }
+            Glyph *g = font_glyph(f, cp, q); if (!g) continue;
+            pen += kern_adv(f, prev, cp); prev = cp;
+            float fx = m[0] * pen + m[2] * base + m[4] + 0.5f, fy = m[1] * pen + m[3] * base + m[5] + 0.5f;
+            pen += g->adv;
+            if (g->page < 0 || !(fx > -1024 && fx < 1024 && fy > -1024 && fy < 1024)) continue;
+            int x = (int)fx, y = (int)fy;   /* floor: whole pixels */
+            x += g->xoff - (fx < x); y += g->yoff - (fy < y);
+            if (x >= tw || y >= th || x + g->w <= 0 || y + g->h <= 0) continue;
+            VertG *v = glyph_reserve(&f->pages[g->page].tile);
+            v[0].u = g->u; v[0].v = g->v; v[0].color = col; v[0].x = x; v[0].y = y; v[0].z = 0;
+            v[1].u = g->u + g->w; v[1].v = g->v + g->h; v[1].color = col; v[1].x = x + g->w; v[1].y = y + g->h; v[1].z = 0;
+            nbg += 2;
+        }
+        return;
+    }
     float k = f->size / q;
     while (*s) {
         int cp = utf8_next(&s);
@@ -973,21 +1023,15 @@ static void draw_text(Font *f, const unsigned char *s, const float *m, unsigned 
         Glyph *g = font_glyph(f, cp, q); if (!g) continue;
         pen += kern_adv(f, prev, cp); prev = cp;
         if (g->page >= 0) {
-            VertT *v = tex_reserve(&f->pages[g->page].tile, !crisp, 6);
+            VertT *v = tex_reserve(&f->pages[g->page].tile, 1, 6);
             float u0 = g->u, v0 = g->v, u1 = u0 + g->w, v1 = v0 + g->h;
             float us[4] = {u0, u1, u0, u1}, vs[4] = {v0, v0, v1, v1};
             VertT c[4];
-            if (crisp) {
-                float x0 = floorf(m[0] * pen + m[2] * base + m[4] + 0.5f) + g->xoff, y0 = floorf(m[1] * pen + m[3] * base + m[5] + 0.5f) + g->yoff;
-                c[0].x = c[2].x = x0; c[1].x = c[3].x = x0 + g->w;
-                c[0].y = c[1].y = y0; c[2].y = c[3].y = y0 + g->h;
-            } else {
-                float x0 = pen + g->xoff * k, y0 = base + g->yoff * k, x1 = x0 + g->w * k, y1 = y0 + g->h * k;
-                float xs[4] = {x0, x1, x0, x1}, ys[4] = {y0, y0, y1, y1};
-                for (int i = 0; i < 4; i++) {
-                    c[i].x = m[0] * xs[i] + m[2] * ys[i] + m[4];
-                    c[i].y = m[1] * xs[i] + m[3] * ys[i] + m[5];
-                }
+            float x0 = pen + g->xoff * k, y0 = base + g->yoff * k, x1 = x0 + g->w * k, y1 = y0 + g->h * k;
+            float xs[4] = {x0, x1, x0, x1}, ys[4] = {y0, y0, y1, y1};
+            for (int i = 0; i < 4; i++) {
+                c[i].x = m[0] * xs[i] + m[2] * ys[i] + m[4];
+                c[i].y = m[1] * xs[i] + m[3] * ys[i] + m[5];
             }
             for (int i = 0; i < 4; i++) { c[i].u = us[i]; c[i].v = vs[i]; c[i].color = col; c[i].z = 0; }
             v[0] = c[0]; v[1] = c[1]; v[2] = c[2]; v[3] = c[1]; v[4] = c[3]; v[5] = c[2];
@@ -1008,6 +1052,35 @@ static int l_font_draw(lua_State *L) {
     m[4] += m[0] * lx + m[2] * ly; m[5] += m[1] * lx + m[3] * ly;
     draw_text(f, s, m, pack4(cur_r * luaL_optnumber(L, 12, 1), cur_g * luaL_optnumber(L, 13, 1), cur_b * luaL_optnumber(L, 14, 1), cur_a * luaL_optnumber(L, 15, 1)));
     return 0;
+}
+
+/* native.print_object(other) returns love.graphics.print: a string or a number in the font given to native.print_font goes
+   straight to the glyphs; other(...) prints anything else, and everything while there is no such font. */
+static Font *print_font = NULL; static int print_ref = LUA_NOREF;
+static int l_print_font(lua_State *L) {
+    Font *f = lua_isnoneornil(L, 1) ? NULL : luaL_checkudata(L, 1, "balatro.font");
+    luaL_unref(L, LUA_REGISTRYINDEX, print_ref); print_ref = LUA_NOREF;
+    if (f) { lua_pushvalue(L, 1); print_ref = luaL_ref(L, LUA_REGISTRYINDEX); }
+    print_font = f;
+    return 0;
+}
+static int print_any(lua_State *L) {
+    if (!print_font || !lua_isstring(L, 1)) {
+        int n = lua_gettop(L);
+        lua_pushvalue(L, lua_upvalueindex(1)); lua_insert(L, 1);
+        lua_call(L, n, 0);
+        return 0;
+    }
+    if (suppress_draw) return 0;
+    float m[6]; compose_args(L, 2, m);
+    draw_text(print_font, (const unsigned char *)lua_tostring(L, 1), m, pack4(cur_r, cur_g, cur_b, cur_a));
+    return 0;
+}
+static int l_print_object(lua_State *L) {
+    luaL_checktype(L, 1, LUA_TFUNCTION);
+    lua_settop(L, 1);
+    lua_pushcclosure(L, print_any, 1);
+    return 1;
 }
 
 /* ---- word wrap. Words are joined by one space; a word wider than the limit keeps a line of its own. */
@@ -1257,7 +1330,7 @@ static const luaL_Reg funcs[] = {
     {"prep_draw", l_prep_draw}, {"origin", l_origin}, {"reset_stack", l_reset_stack}, {"translate", l_translate}, {"scale", l_scale}, {"rotate", l_rotate},
     {"stack_depth", l_stack_depth}, {"shear", l_shear}, {"get_matrix", l_get_matrix}, {"set_matrix", l_set_matrix}, {"mul_matrix", l_mul_matrix},
     {"begin_frame", l_begin}, {"clear", l_clear}, {"end_frame", l_end}, {"scissor", l_scissor}, {"blend", l_blend},
-    {"font_load", l_font_load}, {"font_width", l_font_width}, {"font_has", l_font_has}, {"font_draw", l_font_draw}, {"font_wrap", l_font_wrap}, {"font_printf", l_font_printf},
+    {"font_load", l_font_load}, {"font_width", l_font_width}, {"font_has", l_font_has}, {"font_draw", l_font_draw}, {"print_object", l_print_object}, {"print_font", l_print_font}, {"font_wrap", l_font_wrap}, {"font_printf", l_font_printf},
     {"pad", l_pad}, {"time", l_time}, {"sleep", l_sleep}, {"mem", l_mem}, {"heap", l_heap}, {"tex_mem", l_texmem}, {"canvas_new", l_canvas_new}, {"canvas_set", l_canvas_set}, {"suppress", l_suppress}, {"canvas_pixel", l_canvas_pixel}, {"palette", l_palette}, {"cpu", l_cpu}, {"fpu_traps", l_fpu_traps}, {"exit", l_exit},
     {"listdir", l_listdir}, {"stat", l_stat}, {"mkdir", l_mkdir}, {"remove", l_remove},
     {"png_encode", l_png_encode}, {"screen_rgba", l_screen_rgba}, {"exit_wanted", l_exit_wanted}, {"deflate", l_deflate}, {"inflate", l_inflate}, {NULL, NULL}

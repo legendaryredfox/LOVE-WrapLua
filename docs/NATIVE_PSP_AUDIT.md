@@ -314,6 +314,33 @@ arcs. Balatro, choosing cards: 40.2 to 40.7 fps.
 Dearest cases left: `print` (40 to 54 us a line) and circle outlines (22 us). Plain Lua is now the larger part of a frame: moving 300
 objects takes 1.6 ms, as much as drawing them.
 
+### Numbers to text and `print`, 2026-12-24
+
+Measured the same way, not confirmed on the console.
+
+| Case | Before | Now |
+|---|---|---|
+| `tostring` of a whole number | 31.3 us | 4.9 us |
+| `"Score " .. n`, n whole | 32.4 us | 6.0 us |
+| `"Score " .. n`, n with a fraction | 34.6 us | 7.8 us |
+| `("%.2f"):format(n)` | 33.4 us | 6.4 us |
+| `print` of 19 characters | 40.0 us | 12.7 us |
+| `print` of an empty string | 14.6 us | 3.8 us |
+| `print` of 19 characters, turned | 40.3 us | 24.9 us |
+| `print`, 20 changing numbers | 1.08 ms | 0.22 ms |
+| `printf`, one wrapped paragraph of 270 characters | 0.44 ms | 0.20 ms |
+
+newlib's `printf` works in double and big integer arithmetic, which the Allegrex does in software. `native/src/numstr.c` does the usual
+cases in 64-bit integers, exactly, and leaves the rest to `printf`. Compared with glibc over 330 million floats, a thirteenth of
+all bit patterns: no difference.
+
+Upright glyphs sit on whole pixels, one texel to a pixel, so they go out as `GU_SPRITES` with 16-bit vertices: 32 bytes a glyph
+instead of 144. Glyphs outside the target are left out. Kerning pairs were kept in a table where common pairs shared a place ("Th"
+and "ui") and evicted each other; the hash is better and a pair has two places. The scenes in `tests/games/text`, `shapes` and
+`sprites` are byte for byte those of the older engine. Balatro, choosing cards: 40.7 to 40.8 fps; it draws few strings of its own.
+
+Dearest text case left: a `Text` object (27 us a line), which still goes through Lua.
+
 ## 5. Risks and open items
 
 - Lua 5.1's `math.randomseed` casts its seed to int; LuaJIT seeds from the whole double. Balatro seeds every draw with

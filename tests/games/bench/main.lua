@@ -43,6 +43,20 @@ case("moving 300 objects (Lua only)", 300, sprites(300), function() end, functio
     end
 end)
 
+-- ── plain Lua ────────────────────────────────────────────────────
+local Actor = {}; Actor.__index = Actor
+function Actor:step(dt) self.x = self.x + self.vx * dt end
+local Enemy = setmetatable({}, { __index = Actor }); Enemy.__index = Enemy
+local function add(a, b) return a + b end
+local function actors(class) return function() spr = {}; for i = 1, 300 do spr[i] = setmetatable({ x = i, vx = rnd(100) }, class) end end end
+case("Lua: 1000 function calls", 1000, nil, function() local n = 0; for i = 1, 1000 do n = add(n, i) end end)
+case("Lua: 300 method calls", 300, actors(Actor), function() for i = 1, #spr do spr[i]:step(0.1) end end)
+case("Lua: 300 inherited method calls", 300, actors(Enemy), function() for i = 1, #spr do spr[i]:step(0.1) end end)
+case("Lua: 300 objects in ipairs", 300, actors(Actor), function() local n = 0; for _, s in ipairs(spr) do n = n + s.x end end)
+case("Lua: 1000 array reads and writes", 1000, function() spr = {}; for i = 1, 1000 do spr[i] = i end end, function() for i = 1, 1000 do spr[i] = spr[i] + 1 end end)
+case("Lua: 1000 math.floor", 1000, nil, function() local n = 0; for i = 1, 1000 do n = n + math.floor(i / 3) end end)
+case("Lua: 200 small tables", 200, nil, function() for i = 1, 200 do spr = { x = i, y = i } end end)
+
 -- ── a screen of 16x16 tiles ──────────────────────────────────────
 local COLS, ROWS = 31, 18
 local map, batch

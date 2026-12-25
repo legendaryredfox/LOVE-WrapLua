@@ -58,6 +58,7 @@ native/               C engine for the native PSP backend (src/, Makefile, Lua 5
                       src/balatro/: game-specific fast paths (native.balatro), built only with --game=balatro.
                       src/filejob.c: background file write for love.thread code, and the channel table copy.
                       src/sprite.c: love.graphics.draw for images, canvases and quads, and SpriteBatch storage.
+                      src/luaalloc.c: Lua's allocator, free lists for blocks up to 256 bytes.
                       src/numstr.c: numbers to text, called by the patched Lua (tostring, .., "%.Nf").
                       src/particles.c: the particles of a ParticleSystem (settings stay in core/particles.lua).
 tools/lovepsp.lua     Dev steps in Lua: build the EBOOT, package a game, print a directory manifest, diff two screenshots.

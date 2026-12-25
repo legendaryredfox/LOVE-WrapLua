@@ -389,6 +389,28 @@ finds its colour.
 Balatro, choosing cards: draw 12.9 to 11.5 ms, 49.0 to 52.7 fps. The scenes in `tests/games/text`, `shapes` and `sprites` are byte for
 byte the same. The layout ran 60000 random texts on the desktop under the address and undefined behaviour sanitizers.
 
+### Garbage collection, 2026-12-24
+
+Measured the same way, not confirmed on the console. Each row is 900 frames at 60 fps; the times are those of the code that makes the
+garbage, collector steps included. Each object is three tables and a string.
+
+| Case | Mean | Slowest frame | Peak heap |
+|---|---|---|---|
+| small heap, 500 tables a frame | 1.83 to 1.22 ms | 4.1 to 1.3 ms | 669 to 492 KB |
+| 10000 objects, 500 tables a frame | 1.86 to 1.22 ms | 7.7 to 1.3 ms | 6896 to 4902 KB |
+| 10000 objects, 200 strings a frame | 0.90 to 0.65 ms | 6.8 to 2.3 ms | 7402 to 4949 KB |
+| 20000 objects, 500 tables a frame | 1.84 to 1.22 ms | 7.7 to 1.3 ms | 13147 to 9400 KB |
+
+Lua 5.1 collects in steps paid by allocation: little on average, but all of it in the frames a collection lasts. A frame that ends early
+waits for the vertical sync in `love.graphics.clear`, so `native/src/idlegc.c` takes the steps there until the vblank comes, and starts a
+collection at half of the pause. The steps count as paid, so allocation triggers none until the heap has grown by as much. Frame times and
+`dt` stay as they were. It does nothing in a frame that does not wait, after `collectgarbage("stop")` when the configuration allows that
+(Balatro does), or in a game that never clears the screen.
+
+Tried and dropped: a dearer sweep (`GCSWEEPCOST`), which made the slowest frames slower and the heap peak up to twice as high, and other values of
+`setpause` and `setstepmul`, which only trade the one for the other. A single large table is marked in one step: 10000 entries take
+about 5 ms.
+
 ## 5. Risks and open items
 
 - Lua 5.1's `math.randomseed` casts its seed to int; LuaJIT seeds from the whole double. Balatro seeds every draw with

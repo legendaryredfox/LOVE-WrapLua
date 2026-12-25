@@ -758,6 +758,7 @@ static int l_canvas_pixel(lua_State *L) {
 }
 static int l_suppress(lua_State *L) { flush_batch(); suppress_draw = lua_toboolean(L, 1); return 0; }
 
+void idle_collect(lua_State *L, unsigned vcount);   /* idlegc.c */
 static int l_clear(lua_State *L) { trace("clear");
     flush_batch();
     if (cur_target) {   /* sceGuClear always clears 480x272: overwrite the canvas with a no-blend rect instead */
@@ -773,6 +774,7 @@ static int l_clear(lua_State *L) { trace("clear");
         sceGuEnable(GU_BLEND);
         return 0;
     }
+    if (flip_pending) idle_collect(L, flip_vcount);
     wait_flip();
     sceGuClearColor(pack_color(L, 1));
     sceGuClear(GU_COLOR_BUFFER_BIT);

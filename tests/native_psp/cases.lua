@@ -459,6 +459,16 @@ describe("gc policy", function()
         collectgarbage("collect"); ok(collectgarbage("count") <= before + 200)
         ok(type(collectgarbage("step", 1)) == "boolean")
     end)
+    it("frames that wait for the screen collect garbage meanwhile", function()
+        collectgarbage("collect")
+        local base, t = collectgarbage("count"), nil
+        while collectgarbage("count") < base * 1.22 do t = { {}, {} } end
+        t = nil
+        if N.text_draw then return end   -- the mock has no frames
+        local low = collectgarbage("count"); ok(low > base * 1.15, "the garbage was collected before the frames")
+        for _ = 1, 120 do love.graphics.clear(0, 0, 0, 1); love.graphics.present(); low = math.min(low, collectgarbage("count")) end
+        ok(low < base * 1.08, ("%d KB at first, %d at best"):format(base, low))
+    end)
 end)
 
 describe("ffi shim: big buffers", function()

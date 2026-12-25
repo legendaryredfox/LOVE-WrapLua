@@ -141,7 +141,21 @@ describe("graphics drawing", function()
     it("canvas has pixel size", function() local c = g.newCanvas(10, 20); eq(c:getPixelWidth(), 10); eq(c:getPixelHeight(), 20) end)
     it("font width and print", function()
         local f = g.newFont(12); ok(f:getWidth("abcd") > f:getWidth("ab") and f:getWidth("ab") > 0); g.setFont(f)
-        N.reset(); g.print("hi", 1, 1); eq(N.count("font_draw"), 1)
+    end)
+    -- the engine does not log what love.graphics.print draws, so the text is looked for in the finished frame
+    it("print puts strings, numbers and coloured text on the screen, in the current font", function()
+        local function prints(text, font, x)
+            g.setFont(font); g.clear(0, 0, 0, 1); g.setColor(1, 1, 1, 1); N.reset(); g.print(text, x or 20, 20)
+            if N.count("font_draw") > 0 then return true end
+            local shot; g.captureScreenshot(function(d) shot = d end); g.present()
+            for py = 20, 50 do for px = 20, 60 do if shot:getPixel(px, py) > 0.5 then return true end end end
+            return false
+        end
+        local f = g.newFont(24)
+        ok(prints("HI", f), "a string"); ok(prints(15, f), "a number"); ok(prints({ { 1, 1, 1 }, "HI" }, f), "coloured text")
+        ok(prints(nil, f), "nil prints as text"); ok(prints("HI", nil), "the default font"); ok(prints("HI", g.setNewFont(20)), "setNewFont")
+        g.setFont(f); g.print("", 0, 0); g.print("far away", 1e9, -1e9); g.print("HI")
+        g.setFont(g.newFont(12))
     end)
     it("default font falls back to configured TTF", function() N.reset(); g.setFont(g.newFont(12)); eq(N.last("font_load")[2], "game/default.ttf") end)
     it("present ends frame", function() N.reset(); g.present(); eq(N.count("end_frame"), 1) end)

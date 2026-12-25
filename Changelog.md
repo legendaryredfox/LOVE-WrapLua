@@ -37,12 +37,15 @@ Balatro on the native backend boots and plays a hand on a PSP-3000. Results and 
 - Native PSP backend: numbers become text in C with integer arithmetic (`native/src/numstr.c`), for `tostring`, `..` and
   `string.format("%.Nf")`. In PPSSPP one takes 4 to 7 us instead of 31 to 33, with the same digits. A tree with the older Lua patch
   has to delete `native/third_party/lua-5.1.5` once; the build says so.
+- Native PSP backend: `love.graphics.print` is a C function, and upright glyphs are drawn as GPU sprites. In PPSSPP a line of 19
+  characters costs 13 us instead of 40, and 20 lines with changing numbers 0.22 ms instead of 1.08. The pictures are identical.
 - `ParticleSystem:emit` stops at the buffer size, on every backend; it grew without limit.
 - Native PSP backend: `SpriteBatch` has `getTexture`, `setTexture`, `getBufferSize`, `type`, `typeOf` and `release`, which frees its
   sprites.
-- `tests/native_psp/bench.lua` and `tests/games/bench`: the cost of common LÖVE drawing on the engine. `tests/games/sprites` and
-  `tests/games/shapes`: scenes to compare the pictures of two engines.
+- `tests/native_psp/bench.lua` and `tests/games/bench`: the cost of common LÖVE drawing on the engine. `tests/games/sprites`,
+  `tests/games/shapes` and `tests/games/text`: scenes to compare the pictures of two engines.
 - `tests/native_psp/device.lua` stops when the EBOOT exits (2 seconds instead of 30 or more) and fails when it does not exit.
+  It uses PPSSPP's software renderer, so a case can read back what it drew.
 - Tests: the filesystem suites use temporary folders of their own, so several interpreters can run the suite at the same time.
 
 ### 2026-12-10, branch `fix/psp-fpu-traps`

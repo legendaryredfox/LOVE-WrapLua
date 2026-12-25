@@ -107,7 +107,7 @@ describe("graphics drawing", function()
     end)
     it("printf hands the whole text, limit and alignment to the engine", function()
         local f = g.newFont(12); g.setFont(f); f:setLineHeight(2)
-        N.reset(); g.printf({ { 1, 0, 0 }, "a b", { 0, 1, 0 }, " c" }, 5, 6, 70, "right", 0.5); local c = N.last("font_printf")
+        N.reset(); g.printf("a b c", 5, 6, 70, "right", 0.5); local c = N.last("font_printf")
         eq(c[3], "a b c"); eq(c[4], 70); eq(c[5], "right"); eq(c[6], 2 * f:getHeight()); eq(c[7], 5); eq(c[8], 6); eq(c[9], 0.5)
         g.printf(12, 0, 0, 70); g.printf("", 0, 0, 70, "center"); g.printf("a", 0, 0, 0, "justify")
     end)
@@ -156,6 +156,105 @@ describe("graphics drawing", function()
         ok(prints(nil, f), "nil prints as text"); ok(prints("HI", nil), "the default font"); ok(prints("HI", g.setNewFont(20)), "setNewFont")
         g.setFont(f); g.print("", 0, 0); g.print("far away", 1e9, -1e9); g.print("HI")
         g.setFont(g.newFont(12))
+    end)
+    -- the finished frame after draw(), or nil on the mock, which draws no text
+    local function frame(draw)
+        g.clear(0, 0, 0, 1); g.setColor(1, 1, 1, 1); N.reset(); draw()
+        if N.text_draw then g.present(); return nil end
+        local shot; g.captureScreenshot(function(d) shot = d end); g.present()
+        return shot
+    end
+    local function same(a, b, what)   -- the frames have the same pixels, and not all of them black
+        local one, two = frame(a), frame(b)
+        if not one then return end
+        local ink = 0
+        for y = 0, 90 do for x = 0, 200 do
+            local r, gg, bb = one:getPixel(x, y); local r2, g2, b2 = two:getPixel(x, y)
+            if r ~= r2 or gg ~= g2 or bb ~= b2 then error((what or "") .. " differs at " .. x .. "," .. y, 2) end
+            if r + gg + bb > 0 then ink = ink + 1 end
+        end end
+        if ink < 20 then error((what or "") .. ": nothing drawn", 2) end
+    end
+    local WORDS = "AVATAR To We. The quick brown fox jumps over the lazy dog"
+    it("a Text draws what print and printf draw", function()
+        local f = g.newFont(12); g.setFont(f)
+        local t = g.newText(f, "AVATAR To\nWe. fox")
+        same(function() g.draw(t, 10, 5) end, function() g.print("AVATAR To\nWe. fox", 10, 5) end, "set")
+        same(function() g.draw(t, 60, 40, 0.5, 2, 1.5, 5, 6) end, function() g.print("AVATAR To\nWe. fox", 60, 40, 0.5, 2, 1.5, 5, 6) end, "a placed Text")
+        same(function() g.draw(t, 10, 5) end, function() g.print("AVATAR To\nWe. fox", 10, 5) end, "a Text drawn at its first size again")
+        for _, align in ipairs({ "left", "center", "right" }) do
+            t:setf(WORDS, 120, align)
+            same(function() g.draw(t, 10, 5) end, function() g.printf(WORDS, 10, 5, 120, align) end, align)
+        end
+        t:set(12.5); same(function() g.draw(t, 10, 5) end, function() g.print(12.5, 10, 5) end, "a number")
+    end)
+    it("Text:add and addf place each text and return its index", function()
+        local f = g.newFont(12); g.setFont(f)
+        local t = g.newText(f)
+        eq(t:getWidth(), 0); eq(t:getHeight(), 0)
+        eq(t:add("one", 5, 0), 1); eq(t:add("three\nfour", 10, 14, 0, 2, 2), 2); eq(t:addf(WORDS, 100, "right", 80, 20), 3)
+        eq(t:getWidth(1), f:getWidth("one")); eq(t:getHeight(1), f:getHeight()); eq(t:getWidth(2), f:getWidth("three")); eq(t:getHeight(2), 2 * f:getHeight())
+        local w, lines = f:getWrap(WORDS, 100); eq(t:getWidth(), w); eq(t:getHeight(), #lines * f:getHeight()); eq(t:getWidth(3), w); eq(t:getWidth(9), 0)
+        same(function() g.draw(t, 3, 4) end, function()
+            g.print("one", 8, 4); g.print("three\nfour", 13, 18, 0, 2, 2); g.printf(WORDS, 83, 24, 100, "right")
+        end, "added texts")
+        t:clear(); eq(t:getWidth(), 0); eq(t:getHeight(), 0); eq(t:add("x"), 1)
+        t:set("one"); eq(t:add("two", 50), 2); eq(t:getWidth(1), f:getWidth("one"))
+        t:set(); eq(t:getWidth(), 0); g.draw(t, 0, 0)
+        t:release(); g.draw(t, 0, 0)
+    end)
+    it("Text:setFont lays the texts out again", function()
+        local f, big = g.newFont(12), g.newFont(20)
+        local t = g.newText(f, "one"); eq(t:getFont(), f)
+        t:setFont(big); eq(t:getFont(), big); eq(t:getWidth(), big:getWidth("one")); eq(t:getHeight(), big:getHeight())
+        g.setFont(big); same(function() g.draw(t, 5, 5) end, function() g.print("one", 5, 5) end)
+        t:setf(WORDS, 90, "center", 1); t:add("two", 90, 0); t:setFont(f); g.setFont(f); eq(t:getWidth(2), f:getWidth("two"))
+        same(function() g.draw(t, 5, 5) end, function() g.printf(WORDS, 5, 5, 90, "center"); g.print("two", 95, 5) end)
+        eq(t:type(), "Text"); ok(t:typeOf("Drawable")); ok(g.newTextBatch(f, "a"):typeOf("Text"))
+    end)
+    it("coloured text has the shapes of plain text and a colour for each part", function()
+        local f = g.newFont(12); g.setFont(f)
+        local parts = { { 1, 0, 0 }, "AVATAR To We.", " The qu", { 0, 1, 0, 1 }, "ick brown fox ", 12, { 0, 0, 1 }, " lazy\ndog" }
+        local whole = "AVATAR To We. The quick brown fox 12 lazy\ndog"
+        local t = g.newText(f, parts); ok(math.abs(t:getWidth() - f:getWidth(whole)) < 0.01); eq(t:getHeight(), 2 * f:getHeight())
+        for _, limit in ipairs({ false, 70, 250 }) do
+            local a = frame(function() if limit then g.printf(parts, 4, 5, limit, "center") else g.print(parts, 4, 5) end end)
+            local b = frame(function() if limit then g.printf(whole, 4, 5, limit, "center") else g.print(whole, 4, 5) end end)
+            local seen = { 0, 0, 0 }
+            if a then
+                for y = 0, 90 do for x = 0, 300 do
+                    local c, v = { a:getPixel(x, y) }, b:getPixel(x, y)
+                    if math.abs(c[1] + c[2] + c[3] - v) > 0.01 then error("another shape at " .. x .. "," .. y .. ", limit " .. tostring(limit)) end
+                    for k = 1, 3 do if c[k] > 0.5 then seen[k] = seen[k] + 1 end end
+                end end
+                for k = 1, 3 do ok(seen[k] > 20, "colour " .. k .. " is missing, limit " .. tostring(limit)) end
+            end
+        end
+        t:setf(parts, 70, "center")
+        same(function() g.draw(t, 4, 5) end, function() g.printf(parts, 4, 5, 70, "center") end, "a wrapped Text")
+        g.print({}, 0, 0); g.printf({ { 1, 1, 1 } }, 0, 0, 50); g.print({ { 1, 1, 1 }, "" }, 0, 0)
+        ok(not pcall(g.print, { { "red" }, "a" }, 0, 0))
+    end)
+    it("the colours of a Text are multiplied by the current one", function()
+        local f = g.newFont(24); local t = g.newText(f, { { 1, 0.5, 1 }, "HI" })
+        local shot = frame(function() g.setColor(0.5, 1, 0); g.draw(t, 5, 5); g.setColor(1, 1, 1) end)
+        local r, gg, b = 0, 0, 0
+        if shot then
+            for y = 5, 35 do for x = 5, 40 do local pr, pg, pb = shot:getPixel(x, y); r = math.max(r, pr); gg = math.max(gg, pg); b = math.max(b, pb) end end
+            ok(math.abs(r - 0.5) < 0.02 and math.abs(gg - 0.5) < 0.02 and b == 0, r .. "," .. gg .. "," .. b)
+        end
+    end)
+    it("justify stretches the blanks of a line to the limit", function()
+        local f = g.newFont(12); g.setFont(f)
+        local shot = frame(function() g.printf("ab cd ef", 5, 5, 100, "justify"); g.printf("abcd", 5, 40, 100, "justify") end)
+        if shot then
+            local last, second = 0, 0
+            for x = 0, 200 do
+                for y = 5, 25 do if shot:getPixel(x, y) > 0.3 then last = x end end
+                for y = 40, 60 do if shot:getPixel(x, y) > 0.3 then second = x end end
+            end
+            ok(last > 98 and last <= 106, "ends at " .. last); ok(second < 60, "one word ends at " .. second)
+        end
     end)
     it("default font falls back to configured TTF", function() N.reset(); g.setFont(g.newFont(12)); eq(N.last("font_load")[2], "game/default.ttf") end)
     it("present ends frame", function() N.reset(); g.present(); eq(N.count("end_frame"), 1) end)
@@ -858,6 +957,19 @@ describe("ImageFont", function()
         local d = draws(); eq(#d, 2); eq(d[2][7], 3)
         local r, gg = N.get_color(); eq(r, 1); eq(gg, 1)
         eq(N.count("set_color"), 4)
+    end)
+    it("a Text holds several texts, wrapped and coloured ones too", function()
+        local f = g.newImageFont("imgfont.png", "ab")
+        local t = g.newText(f, "ab"); eq(t:add("b\na", 10, 1), 2); eq(t:addf("a b a", 4, "right", 0, 20), 3)
+        eq(t:getWidth(1), 5); eq(t:getHeight(2), 8); eq(t:getHeight(3), 12)
+        N.reset(); g.draw(t, 3, 4)
+        local d = draws(); eq(#d, 7); eq(N.last("translate")[1], "translate"); eq(d[3][7], 10); eq(d[4][8], 5); eq(d[5][7], 1); eq(d[6][7], 2); eq(d[7][8], 28)
+        N.reset(); g.setFont(f); g.printf({ { 1, 0, 0 }, "a", { 0, 1, 0 }, "b a" }, 0, 0, 5)
+        d = draws(); eq(#d, 3); eq(d[2][7], 3); eq(d[3][8], 4)
+        local got = {}; for _, c in ipairs(N.calls) do if c[1] == "set_color" then got[#got + 1] = c[2] .. "," .. c[3] end end
+        eq(table.concat(got, " "), "1,0 1,1 0,1 1,1 0,1 1,1")
+        t:setFont(g.newFont(12)); ok(t:getWidth(1) > 5); t:setFont(f); eq(t:getWidth(1), 5); eq(t:getHeight(3), 12)
+        g.setFont(g.newFont(12))
     end)
     it("an unknown character advances by nothing and draws nothing", function()
         local f = g.newImageFont("imgfont.png", "ab"); g.setFont(f)

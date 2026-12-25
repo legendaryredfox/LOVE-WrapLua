@@ -339,8 +339,6 @@ instead of 144. Glyphs outside the target are left out. Kerning pairs were kept 
 and "ui") and evicted each other; the hash is better and a pair has two places. The scenes in `tests/games/text`, `shapes` and
 `sprites` are byte for byte those of the older engine. Balatro, choosing cards: 40.7 to 40.8 fps; it draws few strings of its own.
 
-Dearest text case left: a `Text` object (27 us a line), which still goes through Lua.
-
 ### The interpreter, 2026-12-24
 
 Measured the same way, not confirmed on the console.
@@ -368,6 +366,28 @@ To check a change to the patch, build the patched Lua on the desktop and run the
 (https://www.lua.org/tests/) and `tests/run_all.lua` with it, once with `-fsanitize=address -Dlua_assert=assert -include assert.h`
 in `MYCFLAGS`. Use `make all MYCFLAGS=...`: `make linux` replaces the flags. Both passed, and so did the suite with
 `-fsanitize=undefined`, but for reports that stock Lua gives too.
+
+### Text objects, 2026-12-24
+
+Measured the same way, not confirmed on the console.
+
+| Case | Before | Now |
+|---|---|---|
+| drawing a `Text` of 1 character | 15.8 us | 4.1 us |
+| drawing a `Text` of 20 characters | 25.8 us | 11.3 us |
+| drawing a `Text` of 40 characters | 36.4 us | 18.9 us |
+| `newText`, 1 character | 39.8 us | 23.7 us |
+| `newText`, 20 characters | 49.2 us | 30.2 us |
+| `Text:set`, 20 characters | 43.6 us | 19.1 us |
+
+`native/src/text.c` lays the text out once: a list of glyphs with their pen positions, in runs of one colour and one placement.
+Drawing walks the list, with no characters to decode, no kerning to look up and no Lua. The glyph pictures are looked up again only
+when the raster size changes. Coloured text and `"justify"` go through the same layout, so `print`, `printf` and `Text` agree; the
+wrapped line has fewer blanks than the text it came from, but the other characters come in the same order, which is how a glyph
+finds its colour.
+
+Balatro, choosing cards: draw 12.9 to 11.5 ms, 49.0 to 52.7 fps. The scenes in `tests/games/text`, `shapes` and `sprites` are byte for
+byte the same. The layout ran 60000 random texts on the desktop under the address and undefined behaviour sanitizers.
 
 ## 5. Risks and open items
 

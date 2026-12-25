@@ -37,6 +37,10 @@ Balatro on the native backend boots and plays a hand on a PSP-3000. Results and 
 - Native PSP backend: numbers become text in C with integer arithmetic (`native/src/numstr.c`), for `tostring`, `..` and
   `string.format("%.Nf")`. In PPSSPP one takes 4 to 7 us instead of 31 to 33, with the same digits. A tree with the older Lua patch
   has to delete `native/third_party/lua-5.1.5` once; the build says so.
+- Native PSP backend: a `Text` object keeps its glyphs, already placed, in the engine (`native/src/text.c`). In PPSSPP drawing one of 19
+  characters costs 10 us instead of 25, `newText` 30 instead of 49, `Text:set` 19 instead of 44. Balatro, choosing cards: 49.0 to
+  52.7 fps. New: `Text:add`, `addf`, `setFont`, an index for `getWidth`, `getHeight` and `getDimensions`, and `newTextBatch`; `setf` wraps
+  and aligns. Coloured text keeps its colours in `printf` and breaks lines in `print`; `printf` knows `"justify"`.
 - Native PSP backend: the Lua interpreter reads and writes fields, array places and globals, compares, calls and returns without
   leaving its main loop, and small blocks come from free lists (`native/src/luaalloc.c`). In PPSSPP moving 300 objects costs
   0.98 ms instead of 1.59, a method call 2.1 us instead of 3.1, a small table 3.6 us instead of 4.8. Balatro, choosing cards: 40.8 to

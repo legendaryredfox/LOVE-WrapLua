@@ -511,7 +511,7 @@ function g.getCanvas() return current_canvas end
 
 local present_n, draws_n = 0, 0   -- frame log (PSP_FRAMELOG)
 -- draw: (drawable, [quad,] x, y, r, sx, sy, ox, oy)
-local nativedraw, fontdraw, font_width = N.draw, N.font_draw, N.font_width
+local nativedraw, font_width = N.draw, N.font_width
 
 function g.draw(obj, a, b, c, d, e, f, h, i)
     draws_n = draws_n + 1
@@ -530,8 +530,9 @@ function g.draw(obj, a, b, c, d, e, f, h, i)
     end
     -- Canvas / Video / Shader stubs draw nothing
 end
--- The engine draws images, canvases and quads itself (native/src/sprite.c) and calls the function above for the rest.
-if N.draw_object then g.draw = N.draw_object(Image, Canvas, Quad, g.draw) end
+-- The engine draws images, canvases, quads (native/src/sprite.c) and Text objects (native/src/text.c) itself and calls the function
+-- above for the rest.
+g.draw = N.draw_object(Image, Canvas, Quad, g.draw, Text)
 
 -- fonts
 local font_cache = {}
@@ -554,7 +555,7 @@ local function plain(text)
     if type(text) == "string" then return text end
     if type(text) == "table" then
         local parts = {}
-        for i = 1, #text do if type(text[i]) == "string" then parts[#parts + 1] = text[i] end end
+        for i = 1, #text do if type(text[i]) ~= "table" then parts[#parts + 1] = tostring(text[i]) end end
         return table.concat(parts)
     end
     return tostring(text)
@@ -569,10 +570,6 @@ local function imgwidth(font, text)
         if w > best then best = w end
     end
     return best
-end
-local function fwidth(font, text)
-    if font._g then return imgwidth(font, text) end
-    return N.font_width(font._f, text)
 end
 local function imgdraw(font, text, x, y, r, sx, sy, ox, oy, penx, peny, cr, cg, cb, ca)
     r = r or 0; sx = sx or 1; sy = sy or sx; ox = ox or 0; oy = oy or 0
@@ -671,75 +668,142 @@ function Font:getWrap(text, limit)
     return maxw, lines
 end
 
--- Text objects: font + string or coloured-text table
-local function segments(text)
-    if type(text) == "table" then
-        local segs, col = {}, nil
-        for i = 1, #text do
-            local v = text[i]
-            if type(v) == "table" then col = v elseif type(v) == "string" then segs[#segs + 1] = { col, v } end
-        end
-        return segs
-    end
-    return { { nil, tostring(text) } }
+-- Text in an image font: a string or a coloured text, on lines wrapped to limit or, without one, broken at "\n" only.
+local function imglines(font, text, limit)
+    local whole = plain(text)
+    if limit then return font:getWrap(whole, limit) end
+    local lines = {}
+    for line in (whole .. "\n"):gmatch("([^\n]*)\n") do lines[#lines + 1] = line end
+    return imgwidth(font, whole), lines
 end
+local function imgtext(font, text, limit, align, x, y, r, sx, sy, ox, oy)
+    local _, lines = imglines(font, text, limit)
+    local lh = font:getHeight() * font.lineheight
+    local whole, ends = plain(text), {}   -- ends: { last byte, colour } of each part of a coloured text
+    if type(text) == "table" then
+        local col, n = nil, 0
+        for i = 1, #text do
+            if type(text[i]) == "table" then col = text[i] else n = n + #tostring(text[i]); ends[#ends + 1] = { n, col } end
+        end
+    end
+    local at, part = 1, 1
+    for i, line in ipairs(lines) do
+        local dx, dy = 0, (i - 1) * lh
+        if limit and align == "center" then dx = (limit - imgwidth(font, line)) / 2 elseif limit and align == "right" then dx = limit - imgwidth(font, line) end
+        if #ends == 0 then imgdraw(font, line, x, y, r, sx, sy, ox, oy, dx, dy)
+        else
+            local run = ""
+            local function flush()
+                local col = ends[part][2] or {}
+                if run ~= "" then imgdraw(font, run, x, y, r, sx, sy, ox, oy, dx, dy, col[1], col[2], col[3], col[4]) end
+                dx = dx + imgwidth(font, run); run = ""
+            end
+            for ch in line:gmatch(CHAR) do
+                if ch ~= " " or not limit then   -- wrapping changes the blanks, the rest is in the same order
+                    if limit then at = whole:find("%S", at) or at end
+                    while part < #ends and at > ends[part][1] do flush(); part = part + 1 end
+                    at = at + #ch
+                end
+                run = run .. ch
+            end
+            flush()
+            if not limit then at = at + 1 end   -- the line break
+        end
+    end
+end
+
+-- Text objects. In a TTF font the engine keeps the glyphs, already placed, in _text (native/src/text.c). `only` is the text of the
+-- last set, or `items` lists what was added: setFont lays it out again, and an image font draws from it.
 function g.newText(font, text)
-    local t = setmetatable({ font = font }, Text)
-    t:set(text or "")
-    return t
+    if not font._f then
+        local t = setmetatable({ font = font, w = 0, h = 0 }, Text)
+        if text ~= nil then t:set(text) end
+        return t
+    end
+    local glyphs, w, lines = N.text_new(font._f, text)
+    return setmetatable({ font = font, _text = glyphs, only = text, w = w or 0, h = lines and floor(font.asc - font.desc + 0.5) * lines or 0 }, Text)
+end
+g.newTextBatch = g.newText
+local function place(self, text, limit, align, ...)
+    local font, w, lines = self.font, nil, nil
+    local lh = font:getHeight()
+    if limit then lh = lh * font.lineheight end
+    if self._text then w, lines = N.text_add(self._text, text, limit, align, limit and lh, ...)
+    else w, lines = imglines(font, text, limit); lines = #lines end
+    self.w = w; self.h = lh * lines
+end
+local function add(self, text, limit, align, ...)
+    local items = self.items
+    if not items then
+        items = {}; self.items = items
+        if self.only ~= nil then items[1] = { self.only, w = self.w, h = self.h } end
+        self.only = nil
+    end
+    place(self, text, limit, align, ...)
+    items[#items + 1] = { text, limit, align, w = self.w, h = self.h, ... }
+    return #items
+end
+function Text:clear()
+    if self._text then N.text_clear(self._text) end
+    self.items = nil; self.only = nil; self.w = 0; self.h = 0
 end
 function Text:set(text)
-    self.segs = segments(text)
-    local w = 0
-    for _, s in ipairs(self.segs) do local sw = fwidth(self.font, s[2]); s[3] = sw; w = w + sw end
-    self.w = w
-    local _, n = plain(text):gsub("\n", "")
-    self.h = self.font:getHeight() * (n + 1)
+    if text == nil then return self:clear() end
+    local glyphs, font = self._text, self.font
+    if glyphs then
+        local w, lines = N.text_set(glyphs, text)
+        self.w = w; self.h = floor(font.asc - font.desc + 0.5) * lines
+    else place(self, text) end
+    self.items = nil; self.only = text
 end
-function Text:setf(text) self:set(text) end
-function Text:clear() self:set("") end
-function Text:getWidth() return self.w end
-function Text:getHeight() return self.h end
-function Text:getDimensions() return self.w, self.h end
+function Text:setf(text, limit, align) self:clear(); add(self, text, limit, align) end
+function Text:add(text, ...) return add(self, text, nil, nil, ...) end
+function Text:addf(text, limit, align, ...) return add(self, text, limit, align, ...) end
+function Text:setFont(font)
+    local items, only = self.items, self.only
+    self:clear()
+    self.font = font
+    if not font._f then self._text = nil
+    elseif self._text then N.text_font(self._text, font._f)
+    else self._text = N.text_new(font._f) end
+    if only ~= nil then self:set(only) end
+    for _, it in ipairs(items or {}) do add(self, unpack(it, 1, 10)) end
+end
 function Text:getFont() return self.font end
+-- of the text with that index, the last one without it
+function Text:getDimensions(index)
+    if not index or index == 1 and self.only ~= nil then return self.w, self.h end
+    local it = self.items and self.items[index]
+    if it then return it.w, it.h end
+    return 0, 0
+end
+function Text:getWidth(index) if index then return (self:getDimensions(index)) end return self.w end
+function Text:getHeight(index) if index then return (select(2, self:getDimensions(index))) end return self.h end
 function Text:type() return "Text" end
+function Text:typeOf(t) return t == "Text" or t == "Drawable" or t == "Object" end
+function Text:release() self:clear(); return true end
+-- the engine draws a Text that has a _text without coming here
 function Text:_draw(x, y, r, sx, sy, ox, oy)
-    local penx = 0
-    local font = self.font
-    local fn = font._f
-    local draw = fn and fontdraw or imgdraw
-    if not fn then fn = font end
-    local segs = self.segs
-    local n = #segs
-    for i = 1, n do
-        local s = segs[i]
-        local col = s[1]
-        if col then draw(fn, s[2], x, y, r, sx, sy, ox, oy, penx, 0, col[1], col[2], col[3], col[4] or 1)
-        else draw(fn, s[2], x, y, r, sx, sy, ox, oy, penx, 0) end
-        -- the pen only moves for a following segment; widths are cached per segment
-        if i < n then
-            local w = s[3]
-            if not w then w = fwidth(font, s[2]); s[3] = w end
-            penx = penx + w
-        end
-    end
+    if self.only ~= nil then return imgtext(self.font, self.only, nil, nil, x or 0, y or 0, r, sx, sy, ox, oy) end
+    if not self.items then return end
+    g.push()
+    g.translate(x or 0, y or 0); g.rotate(r or 0); g.scale(sx or 1, sy or sx or 1); g.translate(-(ox or 0), -(oy or 0))
+    for _, it in ipairs(self.items) do imgtext(self.font, it[1], it[2], it[3], it[4] or 0, it[5] or 0, unpack(it, 6, 10)) end
+    g.pop()
 end
 g.print = N.print_object(function(text, x, y, r, sx, sy, ox, oy)
     local font = g.getFont()
-    if type(text) == "table" then g.newText(font, text):_draw(x, y, r, sx, sy, ox, oy)
-    elseif font._g then imgdraw(font, tostring(text), x, y, r, sx, sy, ox, oy, 0, 0)
-    else fontdraw(font._f, tostring(text), x, y, r, sx, sy, ox, oy, 0, 0) end
+    if type(text) ~= "table" then text = tostring(text) end
+    if font._g then imgtext(font, text, nil, nil, x or 0, y or 0, r, sx, sy, ox, oy)
+    else N.text_print(font._f, text, nil, nil, nil, x, y, r, sx, sy, ox, oy) end
 end)
 function g.printf(text, x, y, limit, align, r, sx, sy, ox, oy)
     local font = g.getFont()
     local lh = font:getHeight() * font.lineheight
-    if font._f then return N.font_printf(font._f, plain(text), limit, align, lh, x, y, r, sx, sy, ox, oy) end
-    local _, lines = font:getWrap(text, limit)
-    for i, line in ipairs(lines) do
-        local dx = 0
-        if align == "center" then dx = (limit - font:getWidth(line)) / 2 elseif align == "right" then dx = limit - font:getWidth(line) end
-        imgdraw(font, line, x, y, r, sx, sy, ox, oy, dx, (i - 1) * lh)
-    end
+    if type(text) ~= "table" then text = tostring(text) end
+    if font._g then imgtext(font, text, limit, align, x or 0, y or 0, r, sx, sy, ox, oy)
+    elseif type(text) == "table" or align == "justify" then N.text_print(font._f, text, limit, align, lh, x, y, r, sx, sy, ox, oy)
+    else N.font_printf(font._f, text, limit, align, lh, x, y, r, sx, sy, ox, oy) end
 end
 
 -- primitives (transform + colour applied in C)

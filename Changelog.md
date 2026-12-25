@@ -34,6 +34,9 @@ Balatro on the native backend boots and plays a hand on a PSP-3000. Results and 
   the particles of a `ParticleSystem` are C. In PPSSPP a filled circle costs 8 us instead of 168, a wrapped paragraph 0.44 ms
   instead of 6.0, 300 particles with curves 0.69 ms instead of 9.5. Kerning pairs are kept, so `print` of a fixed line costs 40 us
   instead of 69. A circle, ellipse or arc has 256 segments at most.
+- Native PSP backend: numbers become text in C with integer arithmetic (`native/src/numstr.c`), for `tostring`, `..` and
+  `string.format("%.Nf")`. In PPSSPP one takes 4 to 7 us instead of 31 to 33, with the same digits. A tree with the older Lua patch
+  has to delete `native/third_party/lua-5.1.5` once; the build says so.
 - `ParticleSystem:emit` stops at the buffer size, on every backend; it grew without limit.
 - Native PSP backend: `SpriteBatch` has `getTexture`, `setTexture`, `getBufferSize`, `type`, `typeOf` and `release`, which frees its
   sprites.

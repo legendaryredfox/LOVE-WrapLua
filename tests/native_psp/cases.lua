@@ -987,6 +987,23 @@ describe("ImageData getString and encode", function()
     end)
 end)
 
+describe("numbers as text", function()
+    local values = { 0.5, -12.25, 1234.5, 0.1, 1 / 3, 99.995, 0.0001, 0.00012345678, 9.5e-5, 999999.94, 8388607.5, 3e-12, 1e30, 2.5, 3.5, 0.125, -0.001 }
+    for i = 1, 400 do values[#values + 1] = (i * 7919 % 4001 - 2000) * 1.37 ^ (i % 40 - 20) end
+    it("%.Nf gives what the C library gives", function()
+        -- a flag makes the engine leave the item to the C library
+        for _, v in ipairs(values) do for d = 0, 9 do eq(("%." .. d .. "f"):format(v), ("%0." .. d .. "f"):format(v)) end end
+    end)
+    it("tostring and .. give what the C library gives", function()
+        local digits = 16777216 + 1 == 16777216 and "%.7g" or "%.14g"
+        for _, v in ipairs(values) do
+            if v % 1 ~= 0 then eq(tonumber(tostring(v)), tonumber(digits:format(v))) end   -- LuaJIT and Lua 5.4 spell some of them differently
+            if digits == "%.7g" then eq(tostring(v), digits:format(v)); eq("n" .. v, "n" .. digits:format(v)) end
+        end
+        for _, v in ipairs({ 0, 7, 10, -45, 1000, 9999999 }) do eq(("n" .. v):sub(1, #("%d"):format(v) + 1), "n" .. ("%d"):format(v)) end
+    end)
+end)
+
 describe("captureScreenshot", function()
     local g = love.graphics
     local function count(name) local n = 0; for _, c in ipairs(N.calls) do if c[1] == name then n = n + 1 end end return n end

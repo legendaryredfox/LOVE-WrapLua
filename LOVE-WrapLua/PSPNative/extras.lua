@@ -93,13 +93,17 @@ local st = {
     lineStyle = "smooth", lineJoin = "miter", pointSize = 1, wireframe = false, depthMode = "always",
     depthWrite = false, cullMode = "none", winding = "ccw", mask = { true, true, true, true },
 }
+local function one_of(what, value, ...)
+    for i = 1, select("#", ...) do if value == select(i, ...) then return end end
+    error(("Invalid %s '%s', expected one of: '%s'"):format(what, tostring(value), table.concat({ ... }, "', '")), 3)
+end
 function g.setLineStyle(s)
-    if s ~= "smooth" and s ~= "rough" then error("Invalid line style: " .. tostring(s), 2) end
+    one_of("line style", s, "rough", "smooth")
     st.lineStyle = s
 end
 function g.getLineStyle() return st.lineStyle end
 function g.setLineJoin(j)
-    if j ~= "none" and j ~= "miter" and j ~= "bevel" then error("Invalid line join: " .. tostring(j), 2) end
+    one_of("line join", j, "none", "miter", "bevel")
     st.lineJoin = j; N.line_join(j)
 end
 function g.getLineJoin() return st.lineJoin end
@@ -120,11 +124,16 @@ function g.setColorMask(r, gr, b, a)
     N.color_mask(r, gr, b, a)
 end
 function g.getColorMask() return st.mask[1], st.mask[2], st.mask[3], st.mask[4] end
-function g.setDepthMode(mode, write) st.depthMode = mode or "always"; st.depthWrite = write and true or false end
+function g.setDepthMode(mode, write)
+    if mode == nil then mode = "always" end
+    one_of("compare mode", mode, "less", "lequal", "equal", "gequal", "greater", "notequal", "always", "never")
+    st.depthMode = mode; st.depthWrite = write and true or false
+end
 function g.getDepthMode() return st.depthMode, st.depthWrite end
-function g.setMeshCullMode(m) st.cullMode = m or "none" end
+local function cullMesh() N.mesh_cull(st.cullMode == "none" and 0 or (st.cullMode == "back") == (st.winding == "ccw") and 1 or -1) end
+function g.setMeshCullMode(m) one_of("cull mode", m, "none", "back", "front"); st.cullMode = m; cullMesh() end
 function g.getMeshCullMode() return st.cullMode end
-function g.setFrontFaceWinding(w) st.winding = w or "ccw" end
+function g.setFrontFaceWinding(w) one_of("vertex winding", w, "cw", "ccw"); st.winding = w; cullMesh() end
 function g.getFrontFaceWinding() return st.winding end
 function g.discard() end
 function g.validateShader() return true, "" end
@@ -133,9 +142,10 @@ function g.getImageFormats() return { normal = true } end
 function g.getTextureTypes() return { ["2d"] = true, volume = false, array = false, cube = false } end
 
 function g.getStackDepth() return N.stack_depth and N.stack_depth() or 0 end
-function g.getStats()
-    return { drawcalls = 0, drawcallsbatched = 0, canvasswitches = 0, texturememory = N.tex_mem and N.tex_mem() or 0,
-             images = 0, canvases = 0, fonts = 0, shaderswitches = 0 }
+function g.getStats(stats)
+    stats = stats or {}
+    stats.drawcallsbatched, stats.shaderswitches = 0, 0
+    return N.stats(stats)
 end
 
 -- ── event.wait ───────────────────────────────────────────────────

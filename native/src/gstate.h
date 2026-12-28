@@ -5,5 +5,9 @@
    alpha 0 draws nothing. */
 typedef struct { int op, src, dst; unsigned src_fix, dst_fix; int keeps_alpha, cuts; } EngBlend;
 void eng_blend(const EngBlend *b);
-void eng_scissor(const int *box);   /* x, y, w, h, or NULL for the whole target. Both end the current batch. */
+/* The stencil of the screen. func and op as sceGuStencilFunc and sceGuStencilOp take them; writes: only the stencil changes. */
+typedef struct { int func, value, op, writes; } EngStencil;
+void eng_stencil(const EngStencil *s, int clear);   /* clear: the value the whole stencil gets first, or -1 */
+int eng_on_canvas(void);
+void eng_scissor(const int *box);   /* x, y, w, h, or NULL for the whole target. All of these end the current batch. */
 #endif

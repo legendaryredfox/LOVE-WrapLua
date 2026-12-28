@@ -244,6 +244,13 @@ function M.canvas_new(w, h)
     if w > 512 or h > 512 or ncanvas >= 2 then return nil, "out of VRAM" end   -- like the 2 x 512x240 VRAM pool
     ncanvas = ncanvas + 1; return { canvas = true }
 end
+local compare, compare_value = "always", 0
+function M.stencil(fn, action, value, keep) assert(type(fn) == "function"); rec("stencil", action or "replace", value or 1, keep); fn() end
+function M.set_stencil_test(mode, value) compare, compare_value = mode or "always", mode and assert(tonumber(value)) or 0; rec("set_stencil_test", mode, value) end
+function M.get_stencil_test() return compare, compare_value end
+function M.mesh_cull(side) assert(side == 0 or side == 1 or side == -1, "mesh_cull(-1, 0 or 1)") end
+function M.stats(t) for _, name in ipairs({ "drawcalls", "canvasswitches", "images", "canvases", "fonts", "texturememory" }) do t[name] = 0 end return t end
+function M.canvas_free(tex) assert(tex.canvas, "canvas_free(canvas)"); ncanvas = ncanvas - 1 end
 -- Per-file CPU pixels: M.pixels[basename] = { w, h, fn(x, y) -> r, g, b, a (0-255) }; any other file is 32x16 and transparent.
 M.pixels = {}
 local function base(p) return p:match("[^/]+$") end
@@ -349,7 +356,6 @@ function M.font_image(tex, glyphs, extra)
     end
     local f, n = { font = tex, adv = {} }, 0
     for ch in glyphs:gmatch(CHAR) do n = n + 1; f.adv[ch] = (ranges[n] or 0) + extra end
-    if n ~= #ranges then return nil, #ranges, n end
     return f
 end
 function M.font_line_height(f, factor) assert(f.font and type(factor) == "number", "font_line_height(font, number)") end

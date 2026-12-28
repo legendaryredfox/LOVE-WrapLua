@@ -403,8 +403,9 @@ function Stub:tell() return 0 end
 function Stub:setLooping() end
 function Stub:newImageData() return {} end
 function Stub:getWarnings() return "" end
-g.newShader = function() return setmetatable({ _stub = true }, Stub) end
-g.newVideo = function() return setmetatable({ _stub = true }, Stub) end
+local function stub(name) return function() return setmetatable({ _stub = true, _type = name }, Stub) end end
+g.newShader = stub("Shader")
+g.newVideo = stub("Video")
 g.setShader = noop
 g.getShader = function() return nil end
 -- Canvas: render-to-texture in spare VRAM (native.canvas_*). Two 512x<=256 RGBA targets fit next to the screen buffers;
@@ -413,13 +414,25 @@ g.getShader = function() return nil end
 local Canvas = setmetatable({}, { __index = Image }); Canvas.__index = Canvas
 g._Canvas = Canvas
 local current_canvas = nil
+local next_collection = 0
 function g.newCanvas(w, h)
     if type(w) ~= "number" then w, h = 480, 272 end
     h = type(h) == "number" and h or w
     local tex = N.canvas_new(w, h)
+    if not tex and w <= 512 and h <= 512 and N.time() >= next_collection then
+        next_collection = N.time() + 1   -- a game may ask in every frame
+        collectgarbage()                 -- canvases nobody holds any more keep their video memory until then
+        tex = N.canvas_new(w, h)
+    end
     return filtered(setmetatable({ _tex = tex, w = w, h = h, _null = tex == nil }, Canvas))
 end
 function Canvas:type() return "Canvas" end
+function Canvas:release()
+    if self._tex == nil or self == current_canvas then return self._tex ~= nil end   -- LÖVE keeps a canvas that is drawn to
+    N.canvas_free(self._tex)
+    self._tex, self._null = nil, true
+    return true
+end
 function Canvas:typeOf(t) return t == "Canvas" or t == "Texture" or t == "Drawable" or t == "Object" end
 function Canvas:getMSAA() return 0 end
 function Canvas:getFormat() return "normal" end
@@ -480,10 +493,7 @@ function g.newImageFont(src, glyphs, extra)
     if type(src) == "string" or getmetatable(src) == ImageData then img = g.newImage(src)
     elseif getmetatable(src) == Image then img = src
     else error("newImageFont: expected a filename, an Image or an ImageData", 2) end
-    local font, found, wanted = N.font_image(img._tex, glyphs, extra or 0)
-    if not font then
-        error(("Number of glyphs in the ImageFont image (%d) does not match the glyph string (%d)"):format(found, wanted), 2)
-    end
+    local font = N.font_image(img._tex, glyphs, extra or 0)
     local h = img.h
     return filtered(setmetatable({ _f = font, _img = img, size = h, asc = h, desc = 0, lh = h, lineheight = 1 }, Font))
 end
@@ -988,7 +998,7 @@ end
 -- ----------------------------------------------------------------------- extra API (third-party games)
 do
     local g, noop = love.graphics, function() end
-    g.stencil, g.setStencilTest, g.getStencilTest = noop, noop, function() return "always", 0 end   -- no stencil buffer: everything draws
+    g.stencil, g.setStencilTest, g.getStencilTest = N.stencil, N.set_stencil_test, N.get_stencil_test
     g.flushBatch = noop
     -- an inert fallback for a host that does not load extras.lua; extras.lua replaces it with the shared ParticleSystem
     g.newParticleSystem = function() return setmetatable({ _stub = true }, { __index = function() return noop end }) end

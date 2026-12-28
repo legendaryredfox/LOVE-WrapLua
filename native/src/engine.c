@@ -54,6 +54,7 @@ static size_t tile_row_bytes(const Tile *k) { return k->fmt == 0 ? (size_t)k->pw
 /* sampler: SMOOTH_MIN and SMOOTH_MAG, and REPEAT_S and REPEAT_T where the GE can repeat the texture by itself. wrap: WRAP_* across and down. */
 enum { SMOOTH_MIN = 1, SMOOTH_MAG = 2, SMOOTH = 3, REPEAT_S = 4, REPEAT_T = 8 };
 enum { WRAP_CLAMP, WRAP_REPEAT, WRAP_MIRROR, WRAP_ZERO };
+static struct { int calls, switches, images, canvases, fonts; } stats;   /* the first two count from the start of the frame */
 typedef struct Tex { int w, h, ntx, nty, sampler, wrap[2]; Tile *tiles; uint32_t *clut; size_t bytes; unsigned vram_off; } Tex;   /* vram_off != 0: canvas (pixels live in VRAM) */
 static size_t tex_bytes_total = 0;
 static int use_palette = 1;          /* native.palette(false) stores everything as RGBA8888 (A/B and fallback) */   /* live texture RAM (pixels + palettes), for telemetry */
@@ -97,6 +98,7 @@ static int no_area = 0;            /* the scissor is empty */
 
 static void tex_free(Tex *t) {
     if (!t || !t->tiles) return;
+    if (t->vram_off) stats.canvases--; else stats.images--;
     flush_batch();                       /* pending draws may still point at these pixels */
     bound_px = NULL; bound_clut = NULL;
     if (t->vram_off) { if (cur_target == t) cur_target = NULL; vram_free(t->vram_off); t->vram_off = 0; }
@@ -151,6 +153,7 @@ static int tex_from_rgba(lua_State *L, unsigned char *img, int w, int h) {
     t->ntx = (w + TILE_MAX - 1) / TILE_MAX; t->nty = (h + TILE_MAX - 1) / TILE_MAX;
     t->tiles = calloc(t->ntx * t->nty, sizeof(Tile));
     if (!t->tiles) { lua_pop(L, 1); return 0; }
+    stats.images++;
     if (fmt) {
         t->clut = memalign(16, 256 * 4);
         if (!t->clut) { tex_free(t); lua_pop(L, 1); return 0; }
@@ -330,16 +333,19 @@ static void flush_batch(void) {
     if (nbt) {
         bind_tile(&bt_tile, bt_sampler);
         sceGuDrawArray(GU_TRIANGLES, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D, nbt, 0, bt);
+        stats.calls++;
         bt += nbt; bt_cap -= nbt; nbt = 0;
     }
     if (nbc) {
         poly_begin();
         sceGuDrawArray(GU_TRIANGLES, GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D, nbc, 0, bc);
+        stats.calls++;
         bc += nbc; bc_cap -= nbc; nbc = 0;
     }
     if (nbg) {
         bind_tile(&bg_tile, 0);
         sceGuDrawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_COLOR_8888 | GU_VERTEX_16BIT | GU_TRANSFORM_2D, nbg, 0, bg);
+        stats.calls++;
         bg += nbg; bg_cap -= nbg; nbg = 0;
     }
 }
@@ -620,6 +626,13 @@ const float *eng_matrix(void) { return M; }
    (x, y, u, v, r, g, b, a; u and v in 0..1, colour in 0..1), `mode` is 1 fan, 2 strip, 3 triangles. `map` is an
    optional 1-based vertex map; first..last (1-based) picks the entries drawn. The vertex colour is multiplied by the
    current colour. A texture drawn here must be a single tile (up to 512x512); a larger one is not drawn. */
+static int cull = 0;
+/* native.mesh_cull(side): 1 leaves out the triangles whose corners go clockwise on the screen, -1 the other ones, 0 none */
+static int l_mesh_cull(lua_State *L) { cull = (int)luaL_checkinteger(L, 1); return 0; }
+static int culled(const VertT *a, const VertT *b, const VertT *c) {
+    float turn = (b->x - a->x) * (c->y - a->y) - (b->y - a->y) * (c->x - a->x);
+    return turn * cull > 0;
+}
 static int l_draw_mesh(lua_State *L) {
     if (suppress_draw) return 0;
     Tex *t = lua_isnil(L, 1) ? NULL : luaL_checkudata(L, 1, "balatro.tex");
@@ -651,25 +664,19 @@ static int l_draw_mesh(lua_State *L) {
     int ntri = 0;
     if (used >= 3) ntri = (mode == 3) ? used / 3 : used - 2;
     if (ntri > 0) {
-        if (t) {
-            VertT *v = tex_reserve(&t->tiles[0], t->sampler, ntri * 3);
-            for (int i = 0; i < ntri; i++) {
-                if (mode == 3) { v[3 * i] = pv[3 * i]; v[3 * i + 1] = pv[3 * i + 1]; v[3 * i + 2] = pv[3 * i + 2]; }
-                else if (mode == 2) { v[3 * i] = pv[i]; v[3 * i + 1] = pv[i + 1]; v[3 * i + 2] = pv[i + 2]; }
-                else { v[3 * i] = pv[0]; v[3 * i + 1] = pv[i + 1]; v[3 * i + 2] = pv[i + 2]; }
+        VertT *v = t ? tex_reserve(&t->tiles[0], t->sampler, ntri * 3) : NULL;
+        VertC *plain = t ? NULL : col_reserve(ntri * 3);
+        int kept = 0;
+        for (int i = 0; i < ntri; i++) {
+            const VertT *a = &pv[mode == 3 ? 3 * i : mode == 2 ? i : 0], *b = &pv[mode == 3 ? 3 * i + 1 : i + 1], *c = &pv[mode == 3 ? 3 * i + 2 : i + 2];
+            if (cull && (mode == 2 && (i & 1) ? culled(b, a, c) : culled(a, b, c))) continue;   /* every other triangle of a strip is the other way round */
+            const VertT *corner[3] = { a, b, c };
+            for (int k = 0; k < 3; k++, kept++) {
+                if (t) v[kept] = *corner[k];
+                else { VertC *p = &plain[kept]; p->x = corner[k]->x; p->y = corner[k]->y; p->z = 0; p->color = corner[k]->color; }
             }
-            nbt += ntri * 3;
-        } else {
-            VertC *v = col_reserve(ntri * 3);
-            for (int i = 0; i < ntri; i++) {
-                int a, b, c;
-                if (mode == 3) { a = 3 * i; b = 3 * i + 1; c = 3 * i + 2; } else if (mode == 2) { a = i; b = i + 1; c = i + 2; } else { a = 0; b = i + 1; c = i + 2; }
-                v[3 * i].x = pv[a].x; v[3 * i].y = pv[a].y; v[3 * i].z = 0; v[3 * i].color = pv[a].color;
-                v[3 * i + 1].x = pv[b].x; v[3 * i + 1].y = pv[b].y; v[3 * i + 1].z = 0; v[3 * i + 1].color = pv[b].color;
-                v[3 * i + 2].x = pv[c].x; v[3 * i + 2].y = pv[c].y; v[3 * i + 2].z = 0; v[3 * i + 2].color = pv[c].color;
-            }
-            nbc += ntri * 3;
         }
+        if (t) nbt += kept; else nbc += kept;
     }
     free(pv);
     return 0;
@@ -685,6 +692,8 @@ static void trace(const char *what) {
 }
 /* ---- for gstate.c: the scissor and the blend mode stay from frame to frame and from canvas to canvas, as in LÖVE */
 static int scissor_on = 0, scissor_box[4];
+static unsigned pixel_mask = 0;     /* the channels drawing leaves as they are */
+static EngStencil stencil = { GU_ALWAYS, 0, GU_KEEP, 0 };
 static EngBlend blend = { GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0, 0, 1 };
 static void scissor_apply(void) {
     int right = cur_target ? cur_target->w : SCR_W, bottom = cur_target ? cur_target->h : SCR_H, left = 0, top = 0;
@@ -702,8 +711,16 @@ static void scissor_apply(void) {
 /* The alpha of a canvas is the GE's stencil, which cannot take the alpha of a pixel: it becomes 255 where something is drawn, stays as it
    is where the blend mode does not change it, and a pixel that would change nothing is not drawn. */
 static void alpha_apply(void) {
-    if (cur_target && blend.cuts) sceGuEnable(GU_ALPHA_TEST); else sceGuDisable(GU_ALPHA_TEST);
-    sceGuStencilOp(GU_KEEP, GU_KEEP, cur_target && blend.keeps_alpha ? GU_KEEP : GU_REPLACE);
+    if (cur_target) {
+        if (blend.cuts) sceGuEnable(GU_ALPHA_TEST); else sceGuDisable(GU_ALPHA_TEST);
+        sceGuStencilFunc(GU_ALWAYS, 0xFF, 0xFF);
+        sceGuStencilOp(GU_KEEP, GU_KEEP, blend.keeps_alpha ? GU_KEEP : GU_REPLACE);
+    } else {   /* the alpha of the screen is not shown: it is love.graphics' stencil buffer */
+        sceGuDisable(GU_ALPHA_TEST);
+        sceGuStencilFunc(stencil.func, stencil.value, 0xFF);
+        sceGuStencilOp(GU_KEEP, GU_KEEP, stencil.op);
+    }
+    sceGuPixelMask(!cur_target && stencil.writes ? 0xFFFFFF : pixel_mask);
 }
 static void blend_apply(void) { sceGuBlendFunc(blend.op, blend.src, blend.dst, blend.src_fix, blend.dst_fix); alpha_apply(); }
 static void state_apply(void) { scissor_apply(); blend_apply(); }
@@ -713,6 +730,18 @@ void eng_scissor(const int *box) {
     if (box) memcpy(scissor_box, box, sizeof scissor_box);
     scissor_apply();
 }
+void eng_stencil(const EngStencil *s, int clear) {
+    flush_batch();
+    stencil = *s;
+    if (clear >= 0 && !cur_target && !no_area) {
+        wait_flip();
+        sceGuPixelMask(0xFFFFFF);
+        sceGuClearStencil(clear);
+        sceGuClear(GU_STENCIL_BUFFER_BIT);
+    }
+    alpha_apply();
+}
+int eng_on_canvas(void) { return cur_target != NULL; }
 void eng_blend(const EngBlend *b) { flush_batch(); blend = *b; blend_apply(); }
 
 /* native.color_mask(r, g, b, a): the channels drawing changes */
@@ -720,7 +749,8 @@ static int l_color_mask(lua_State *L) {
     unsigned keep = 0;
     for (int i = 0; i < 4; i++) if (!lua_toboolean(L, i + 1)) keep |= 0xFFu << i * 8;
     flush_batch();
-    sceGuPixelMask(keep);
+    pixel_mask = keep;
+    alpha_apply();
     return 0;
 }
 static int l_begin(lua_State *L) {
@@ -728,12 +758,30 @@ static int l_begin(lua_State *L) {
     trace("begin");
     sceGuStart(GU_DIRECT, gu_list);
     batch_reset();
+    stats.calls = stats.switches = 0;
     cur_target = NULL; no_target = 0;
     bound_px = NULL; bound_clut = NULL; bound_sampler = -1; tex_mode_on = 0;
     sceGuDisable(GU_TEXTURE_2D);   /* the GPU keeps the enable bit across frames: make it match tex_mode_on */
     state_apply();
     return 0;
 }
+static void target_apply(void) {
+    if (cur_target) sceGuDrawBufferList(GU_PSM_8888, (void *)(uintptr_t)cur_target->vram_off, cur_target->tiles[0].pw);
+    else sceGuDrawBufferList(GU_PSM_8888, (void *)(uintptr_t)screen_draw_off, 512);
+}
+/* sceGuClear always clears 480x272: a canvas gets a rectangle that does not blend instead. alpha_apply() comes after it. */
+static void canvas_fill(float w, float h, unsigned color) {
+    VertC *v = sceGuGetMemory(4 * sizeof(VertC));
+    float xs[4] = {0, w, w, 0}, ys[4] = {0, 0, h, h};
+    for (int i = 0; i < 4; i++) { v[i].x = xs[i]; v[i].y = ys[i]; v[i].z = 0; v[i].color = color; }
+    poly_begin(); sceGuDisable(GU_BLEND); sceGuDisable(GU_ALPHA_TEST);
+    sceGuStencilOp(GU_KEEP, GU_KEEP, GU_REPLACE);
+    sceGuStencilFunc(GU_ALWAYS, color >> 24, 0xFF);        /* stencil/alpha := requested alpha */
+    sceGuDrawArray(GU_TRIANGLE_FAN, GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D, 4, 0, v);
+    sceGuEnable(GU_BLEND);
+}
+/* native.canvas_free(tex): its video memory can hold another canvas. Not for the canvas that is drawn to. */
+static int l_canvas_free(lua_State *L) { tex_free(luaL_checkudata(L, 1, "balatro.tex")); return 0; }
 /* native.canvas_new(w,h) -> tex | nil (no VRAM). RGBA8888, usable as a texture with native.draw. A row takes a power of 2, 64 pixels at least. */
 static int l_canvas_new(lua_State *L) {
     int w = (int)luaL_checknumber(L, 1), h = (int)luaL_checknumber(L, 2);
@@ -746,19 +794,24 @@ static int l_canvas_new(lua_State *L) {
     t->w = w; t->h = h; t->ntx = t->nty = 1; t->vram_off = off;
     t->tiles = calloc(1, sizeof(Tile));
     if (!t->tiles) { t->vram_off = 0; vram_free(off); lua_pushnil(L); lua_pushstring(L, "out of memory"); return 2; }
+    stats.canvases++;
     Tile *k = &t->tiles[0];
     k->w = w; k->h = h; k->pw = stride; k->ph = ph; k->px = (uint32_t *)(VRAM_BASE + off);
+    flush_batch();                         /* the memory still holds the canvas that was there before */
+    Tex *target = cur_target;
+    cur_target = t; target_apply();
+    sceGuScissor(0, 0, stride, ph); sceGuPixelMask(0);
+    canvas_fill(stride, ph, 0);
+    cur_target = target; target_apply();
+    scissor_apply(); alpha_apply();
     return 1;
-}
-static void target_apply(void) {
-    if (cur_target) sceGuDrawBufferList(GU_PSM_8888, (void *)(uintptr_t)cur_target->vram_off, cur_target->tiles[0].pw);
-    else sceGuDrawBufferList(GU_PSM_8888, (void *)(uintptr_t)screen_draw_off, 512);
 }
 /* native.canvas_set(tex|nil): redirect drawing to a canvas, or back to the screen */
 static int l_canvas_set(lua_State *L) {
     flush_batch();
     Tex *t = lua_isnoneornil(L, 1) ? NULL : (Tex *)luaL_checkudata(L, 1, "balatro.tex");
     if (t && !t->vram_off) t = NULL;
+    if (cur_target != t) stats.switches++;
     cur_target = t;
     target_apply();
     scissor_apply();
@@ -797,25 +850,16 @@ void idle_collect(lua_State *L, unsigned vcount);   /* idlegc.c */
 static int l_clear(lua_State *L) { trace("clear");
     flush_batch();
     if (no_area) return 0;
-    if (cur_target) {   /* sceGuClear always clears 480x272: overwrite the canvas with a no-blend rect instead */
-        unsigned col = pack_color(L, 1);
-        VertC *v = sceGuGetMemory(4 * sizeof(VertC));
-        float w = (float)cur_target->w, h = (float)cur_target->h;
-        float xs[4] = {0, w, w, 0}, ys[4] = {0, 0, h, h};
-        for (int i = 0; i < 4; i++) { v[i].x = xs[i]; v[i].y = ys[i]; v[i].z = 0; v[i].color = col; }
-        poly_begin(); sceGuDisable(GU_BLEND); sceGuDisable(GU_ALPHA_TEST);
-        sceGuStencilOp(GU_KEEP, GU_KEEP, GU_REPLACE);
-        sceGuStencilFunc(GU_ALWAYS, col >> 24, 0xFF);          /* stencil/alpha := requested alpha */
-        sceGuDrawArray(GU_TRIANGLE_FAN, GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D, 4, 0, v);
-        sceGuStencilFunc(GU_ALWAYS, 0xFF, 0xFF);
-        sceGuEnable(GU_BLEND);
+    if (cur_target) {
+        canvas_fill(cur_target->w, cur_target->h, pack_color(L, 1));
         alpha_apply();
         return 0;
     }
     if (flip_pending) idle_collect(L, flip_vcount);
     wait_flip();
     sceGuClearColor(pack_color(L, 1));
-    sceGuClear(GU_COLOR_BUFFER_BIT);
+    sceGuClearStencil(0);
+    sceGuClear(GU_COLOR_BUFFER_BIT | GU_STENCIL_BUFFER_BIT);
     return 0;
 }
 static int l_end(lua_State *L) {
@@ -872,6 +916,7 @@ typedef struct Font {
 static int font_gc(lua_State *L) {
     Font *f = luaL_checkudata(L, 1, "balatro.font");
     text_forget(f);
+    if (f->glyphs) stats.fonts--;
     for (int i = 0; i < f->npages; i++) free(f->pages[i].tile.px);
     free(f->pages); free(f->glyphs); free(f->kern); free(f->data); f->pages = NULL; f->glyphs = NULL; f->kern = NULL; f->data = NULL;
     return 0;
@@ -896,6 +941,7 @@ static int l_font_load(lua_State *L) { trace("fontload");
     f->glyphs = calloc(GLYPH_HASH, sizeof(Glyph));
     if (!f->glyphs) { lua_pushnil(L); lua_pushstring(L, "out of memory"); return 2; }
     if (f->info.kern || f->info.gpos) f->kern = calloc(KERN_HASH, sizeof(Kern));
+    stats.fonts++;
     lua_pushnumber(L, f->ascent); lua_pushnumber(L, f->descent); lua_pushnumber(L, f->lineh);
     return 4;
 }
@@ -1033,14 +1079,14 @@ static int l_font_has(lua_State *L) {
     }
     lua_pushboolean(L, 1); return 1;
 }
-/* native.font_image(tex, glyphs, extra) -> a font, or nil, the glyphs in the image and those in the string when they differ. The top
+/* native.font_image(tex, glyphs, extra) -> a font. The top
    row of the image separates the glyphs: its first pixel is the colour of the gaps. `extra` pixels follow each glyph. */
 static int l_font_image(lua_State *L) {
     Tex *t = luaL_checkudata(L, 1, "balatro.tex");
     const char *glyphs = luaL_checkstring(L, 2);
     float extra = luaL_checknumber(L, 3);
     if (!tex_readable(t, 0, 0)) return luaL_argerror(L, 1, "an image with pixels expected");
-    int wanted = 0, found = 0, bits = 4;
+    int wanted = 0, bits = 4;
     for (const unsigned char *s = (const unsigned char *)glyphs; *s; wanted++) utf8_next(&s);
     while ((1 << bits) < wanted * 2) bits++;
     Font *f = lua_newuserdata(L, sizeof(Font)); memset(f, 0, sizeof *f);
@@ -1057,17 +1103,15 @@ static int l_font_image(lua_State *L) {
         int start = x, seen = 0;
         for (; x < t->w && eng_tex_at(t, x, 0) != gap; x++)
             for (int y = 0; y < t->h && !seen; y++) seen = eng_tex_at(t, x, y) >> 24 != 0;
-        found++;
-        if (!*s) continue;
+        if (!*s) break;
         unsigned key = GLYPH_KEY(utf8_next(&s), 0), h = GLYPH_SLOT(f, key);
         while (f->glyphs[h].key && f->glyphs[h].key != key) h = (h + 1) & (f->hash - 1);
         Glyph *g = &f->glyphs[h];
         g->key = key; g->adv = x - start + extra; g->u = start; g->v = 0; g->w = x - start; g->h = t->h;
         g->page = !seen ? -1 : t->nty == 1 && start / TILE_MAX == (x - 1) / TILE_MAX ? start / TILE_MAX : GLYPH_SPLIT;
     }
-    if (found == wanted) return 1;
-    lua_pushnil(L); lua_pushinteger(L, found); lua_pushinteger(L, wanted);
-    return 3;
+    stats.fonts++;
+    return 1;
 }
 /* native.font_line_height(font, factor): the step from line to line, for text that breaks at "\n" */
 static int l_font_line_height(lua_State *L) {
@@ -1408,6 +1452,17 @@ static int l_pad(lua_State *L) { trace("pad");
 static int l_time(lua_State *L) { lua_pushnumber(L, sceKernelGetSystemTimeWide() / 1000000.0); return 1; }
 static int l_sleep(lua_State *L) { trace("sleep"); double s = luaL_checknumber(L, 1); if (s > 0) sceKernelDelayThread((SceUInt)(s * 1e6)); return 0; }
 static int l_palette(lua_State *L) { use_palette = lua_toboolean(L, 1); return 0; }
+/* native.stats(table): the counts of love.graphics.getStats */
+static int l_stats(lua_State *L) {
+    lua_settop(L, 1);
+    lua_pushinteger(L, stats.calls + (nbt > 0) + (nbc > 0) + (nbg > 0)); lua_setfield(L, 1, "drawcalls");
+    lua_pushinteger(L, stats.switches); lua_setfield(L, 1, "canvasswitches");
+    lua_pushinteger(L, stats.images); lua_setfield(L, 1, "images");
+    lua_pushinteger(L, stats.canvases); lua_setfield(L, 1, "canvases");
+    lua_pushinteger(L, stats.fonts); lua_setfield(L, 1, "fonts");
+    lua_pushinteger(L, (lua_Integer)tex_bytes_total); lua_setfield(L, 1, "texturememory");
+    return 1;
+}
 static int l_texmem(lua_State *L) { lua_pushinteger(L, (lua_Integer)tex_bytes_total); return 1; }
 static int l_mem(lua_State *L) { lua_pushinteger(L, sceKernelTotalFreeMemSize()); lua_pushinteger(L, sceKernelMaxFreeMemSize()); return 2; }
 // The C heap (PSP_HEAP_SIZE_KB) holds Lua, textures and stdio buffers; sceKernel*FreeMemSize only sees what is left
@@ -1526,7 +1581,7 @@ static const luaL_Reg funcs[] = {
     {"stack_depth", l_stack_depth}, {"shear", l_shear}, {"get_matrix", l_get_matrix}, {"set_matrix", l_set_matrix}, {"mul_matrix", l_mul_matrix}, {"transform_point", l_transform_point}, {"inverse_transform_point", l_inverse_transform_point},
     {"begin_frame", l_begin}, {"clear", l_clear}, {"end_frame", l_end},
     {"font_load", l_font_load}, {"font_image", l_font_image}, {"font_line_height", l_font_line_height}, {"font_filter", l_font_filter}, {"font_width", l_font_width}, {"font_has", l_font_has}, {"font_draw", l_font_draw}, {"font_wrap", l_font_wrap},
-    {"pad", l_pad}, {"time", l_time}, {"sleep", l_sleep}, {"mem", l_mem}, {"heap", l_heap}, {"tex_mem", l_texmem}, {"canvas_new", l_canvas_new}, {"canvas_set", l_canvas_set}, {"suppress", l_suppress}, {"canvas_pixel", l_canvas_pixel}, {"palette", l_palette}, {"cpu", l_cpu}, {"fpu_traps", l_fpu_traps}, {"exit", l_exit},
+    {"pad", l_pad}, {"time", l_time}, {"sleep", l_sleep}, {"mem", l_mem}, {"heap", l_heap}, {"tex_mem", l_texmem}, {"stats", l_stats}, {"mesh_cull", l_mesh_cull}, {"canvas_new", l_canvas_new}, {"canvas_free", l_canvas_free}, {"canvas_set", l_canvas_set}, {"suppress", l_suppress}, {"canvas_pixel", l_canvas_pixel}, {"palette", l_palette}, {"cpu", l_cpu}, {"fpu_traps", l_fpu_traps}, {"exit", l_exit},
     {"listdir", l_listdir}, {"stat", l_stat}, {"mkdir", l_mkdir}, {"remove", l_remove},
     {"physics", physics_open}, {"png_encode", l_png_encode}, {"screen_rgba", l_screen_rgba}, {"exit_wanted", l_exit_wanted}, {NULL, NULL}
 };

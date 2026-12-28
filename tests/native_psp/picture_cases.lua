@@ -55,6 +55,14 @@ return function(it)
         eq(letters(canvas:newImageData()), "G...B|.RR..|.RR..")
         g.pop()
     end)
+    it("a new canvas is transparent, whatever was drawn before", function()
+        for _ = 1, 3 do
+            local canvas = g.newCanvas(3, 2)
+            eq(letters(canvas:newImageData()), "   |   ")
+            g.push("all"); g.setScissor(1, 0, 1, 1); g.setColorMask(false, true, false, true); g.newCanvas(3, 2):release()
+            g.setCanvas(canvas); g.setScissor(); g.setColorMask(); g.clear(1, 0, 0, 1); g.pop(); canvas:release()
+        end
+    end)
     it("drawing goes on after a canvas was read", function()
         local other = g.newCanvas(2, 2)
         eq(drawn(4, 2, function(canvas)
@@ -76,6 +84,29 @@ return function(it)
             local w = canvas:getWidth()
             eq(letters(canvas:newImageData()), (("."):rep(w) .. "|"):rep(canvas:getHeight() - 1) .. ("."):rep(w - 1) .. "R")
         end
+    end)
+    it("culling leaves out the triangles that face away", function()
+        local clockwise, other = { { 0, 0 }, { 4, 0 }, { 4, 4 }, { 0, 4 } }, { { 0, 0 }, { 0, 4 }, { 4, 4 }, { 4, 0 } }
+        local function shown(points, mode, winding, cull, sx)
+            return drawn(4, 4, function()
+                g.setFrontFaceWinding(winding); g.setMeshCullMode(cull); g.draw(g.newMesh(points, mode), sx < 0 and 4 or 0, 0, 0, sx, 1)
+            end):sub(2, 2) == "W"
+        end
+        for _, case in ipairs({ { "ccw", "back", false }, { "ccw", "front", true }, { "cw", "back", true }, { "cw", "front", false }, { "ccw", "none", true, true } }) do
+            local winding, cull, front, back = unpack(case)
+            if back == nil then back = not front end
+            eq(shown(clockwise, "fan", winding, cull, 1), front); eq(shown(other, "fan", winding, cull, 1), back); eq(shown(clockwise, "fan", winding, cull, -1), back)
+        end
+        eq(drawn(4, 4, function()
+            g.setMeshCullMode("front"); g.draw(g.newMesh({ { 0, 0 }, { 4, 0 }, { 0, 4 }, { 4, 4 } }, "strip"))
+        end), "WWWW|WWWW|WWWW|WWWW")
+    end)
+    it("getStats counts the draws of a frame", function()
+        local before = g.getStats()
+        eq(drawn(2, 2, function() g.rectangle("fill", 0, 0, 1, 1) end), "W |  ")
+        local after = { mine = true }
+        eq(g.getStats(after), after); eq(after.drawcalls > before.drawcalls, true); eq(after.canvasswitches > before.canvasswitches, true)
+        local canvas = g.newCanvas(2, 2); eq(g.getStats().canvases, after.canvases + 1); canvas:release(); eq(g.getStats().canvases, after.canvases)
     end)
     it("lines wrap where LÖVE wraps them", function()
         local data = love.image.newImageData(17, 5)

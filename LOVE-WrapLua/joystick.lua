@@ -44,10 +44,10 @@ function Joystick:getAxes()
     return a[1] or 0, a[2] or 0, a[3] or 0, a[4] or 0, a[5] or 0, a[6] or 0
 end
 
-function Joystick:isDown(...)
-    for i = 1, select('#', ...) do
-        if lv1lua.joystickState.buttons[select(i, ...)] then return true end
-    end
+function Joystick:isDown(button, ...)
+    if button == nil then return false end
+    if lv1lua.joystickState.buttons[button] then return true end
+    if ... then return self:isDown(...) end
     return false
 end
 
@@ -66,11 +66,11 @@ function Joystick:getGamepadAxis(axis)
     return 0
 end
 
-function Joystick:isGamepadDown(...)
-    for i = 1, select('#', ...) do
-        local idx = gamepadToBtn[select(i, ...)]
-        if idx and lv1lua.joystickState.buttons[idx] then return true end
-    end
+function Joystick:isGamepadDown(button, ...)
+    if button == nil then return false end
+    local idx = gamepadToBtn[button]
+    if idx and lv1lua.joystickState.buttons[idx] then return true end
+    if ... then return self:isGamepadDown(...) end
     return false
 end
 

@@ -46,7 +46,7 @@ documents itself as `tier 2`.
 | Area | Native backend | LOVE-WrapLua |
 |---|---|---|
 | Audio | **done 2026-11-17, MP3 only since 2026-11-21**: C mixer thread, 24 voices, `.mp3` on the Media Engine, static or streamed, pitch, volume, loop, seek, clone | OneLua 2 channels, lpp-vita, 3DS, PS3 stream |
-| Canvas | real render-to-texture, 2 targets in VRAM, 512 max | stub on every backend |
+| Canvas | real render-to-texture with alpha, in a 960 KB pool of VRAM, 512 max | stub on every backend |
 | Shader / Mesh | Shader stub; **Mesh done 2026-11-22** (`native.draw_mesh`), any vertex format since 2026-12-28 (`core/mesh.lua`), single-tile textures | Shader stub; Mesh keeps its data, draws nothing |
 | Rotation and scale | on the GPU | OneLua copies the image per scale or turn |
 | Text | TTF through stb_truetype, atlas pages; **ImageFont done 2026-11-22** (`native.tex_pixel` finds the glyph columns, Lua draws one quad per glyph) | SDK font calls |
@@ -54,9 +54,9 @@ documents itself as `tier 2`.
 | `love.data` | shared module; hash (`native/src/hash.c`), base64 and zlib strings in C (`PSPNative/shared.lua`) | hash, encode, pack, compress |
 | SpriteBatch, Transform | **done 2026-11-17** (shared Lua over the C draw; `love.math` Transform from the shared module) | present |
 | ParticleSystem, Text | **ParticleSystem done**, every method of LÖVE 11 since 2026-12-28 (`native/src/particles.c`); Text present | the same ParticleSystem in Lua; Text with replay |
-| Stencil | partial | stub |
+| Stencil | on the screen, not on canvases | stub |
 | Blend modes | all of LÖVE 11, both alpha modes (2026-12-28) | add and subtract on PSP |
-| Threads | cooperative coroutines | cooperative coroutines |
+| Threads | cooperative coroutines, 8 ms a frame for one that computes for long | cooperative coroutines |
 | Joystick, keyboard, window, system | joystick: shared `joystick.lua` (2026-11-29); the rest basic | full surface, capability table |
 | Scissor | GPU | GPU |
 | Transform stack | in C (`native.push/pop/translate/scale/rotate`) | software stack in `core/transform.lua` with shear |

@@ -56,7 +56,7 @@ function m.setRelativeMode(on) relative = on and true or false; return true end
 
 local Cursor = class("Cursor")
 function Cursor:getType() return self._kind end
-local CURSORS = { image = false }
+local CURSORS = {}
 for _, name in ipairs({ "arrow", "ibeam", "wait", "crosshair", "waitarrow", "sizenwse", "sizenesw", "sizewe", "sizens", "sizeall", "no", "hand" }) do
     CURSORS[name] = setmetatable({ _kind = name }, Cursor)
 end

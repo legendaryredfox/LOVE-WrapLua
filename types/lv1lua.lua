@@ -60,6 +60,7 @@ lv1luaconf = {}
 ---@class lv1lua.ThreadHooks
 ---@field accept? fun(code: string|nil): boolean Return false to skip the thread (code is nil for a file only love.filesystem.load can read).
 ---@field started? fun(co: thread, thread: table) Sees each thread's coroutine.
+---@field resuming? fun(thread: table) Comes before each resume of a thread.
 ---@field failed? fun(thread: table, err: string) Sees each thread error before love.threaderror does.
 
 ---@class lv1lua
@@ -80,6 +81,7 @@ lv1luaconf = {}
 ---@field util table core/util.lua; util.class(name, ...) makes a class with type, typeOf and release.
 ---@field fileio? lv1lua.FileIO File seam (3DS rebinds io; the native PSP backend answers through its C calls).
 ---@field threadHooks? lv1lua.ThreadHooks Backend hooks love.thread reads when a thread starts.
+---@field displaySleep? fun(allowed: boolean) Set by a backend that can keep the screen lit (love.window.setDisplaySleepEnabled).
 ---@field noisePermutation? integer[] The table of love.math.noise, entries 0 to 511, for a backend that computes the noise itself.
 ---@field draw fun() Defined by a backend's whileloop: one frame of love.draw.
 ---@field update fun() Defined by a backend's whileloop: the fixed update slices.

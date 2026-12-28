@@ -53,7 +53,8 @@ describe("graphics state", function()
     it("size is 480x272", function() local w, h = g.getDimensions(); eq(w, 480); eq(h, 272) end)
     it("setColor/getColor roundtrip", function()
         g.setColor(0.1, 0.2, 0.3, 0.4)
-        local r, gg, b, a = g.getColor(); eq(r, 0.1); eq(gg, 0.2); eq(b, 0.3); eq(a, 0.4)
+        local r, gg, b, a = g.getColor()   -- single precision, as in LÖVE
+        for i, v in ipairs({ r, gg, b, a }) do ok(math.abs(v - i / 10) < 1e-6, v) end
     end)
     it("setColor accepts table", function() g.setColor({ 1, 0, 0 }); local r = g.getColor(); eq(r, 1) end)
     it("blend mode forwarded", function()

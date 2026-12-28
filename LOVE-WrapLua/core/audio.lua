@@ -33,9 +33,10 @@ local function now()
     return os.time()
 end
 
-local function call(name, ...)
+-- A source that could not be loaded has no handle, and the SDKs raise without one.
+local function call(name, src, ...)
     local fn = hooks[name]
-    if fn then return fn(...) end
+    if fn and (type(src) ~= "table" or src._handle ~= nil) then return fn(src, ...) end
     return nil
 end
 
@@ -151,11 +152,10 @@ end
 
 function Source:isLooping() return self._looping end
 
--- LOVE clamps pitch to a positive multiplier. No SDK here resamples, so unless
+-- No SDK here resamples, so unless
 -- the backend has a native call this only scales the timed position.
 function Source:setPitch(p)
-    p = tonumber(p) or 1
-    if p <= 0 then p = 1 end
+    lv1lua.core.checkPitch(p)
     -- Keep the position continuous across the rate change.
     self._offset    = self:tell()
     self._startedAt = now()
@@ -165,7 +165,8 @@ end
 
 function Source:getPitch() return self._pitch end
 
-function Source:getDuration()
+function Source:getDuration(unit)
+    if lv1lua.core.timeUnit(unit) then return self:getDuration() * (self._sampleRate or 44100) end
     if self._duration then return self._duration end
     local native = call("duration", self)
     if native and native > 0 then
@@ -191,7 +192,7 @@ function Source:tell(unit)
     if duration > 0 and pos > duration then
         pos = self._looping and (pos % duration) or duration
     end
-    if unit == "samples" then return pos * (self._sampleRate or 44100) end
+    if lv1lua.core.timeUnit(unit) then return pos * (self._sampleRate or 44100) end
     return pos
 end
 
@@ -200,21 +201,24 @@ end
 -- capability table says which backends really seek.
 function Source:seek(position, unit)
     position = tonumber(position) or 0
-    if unit == "samples" then position = position / (self._sampleRate or 44100) end
+    if position < 0 then error("bad argument #1 to 'seek' (can't seek to a negative position)", 2) end
+    if lv1lua.core.timeUnit(unit) then position = position / (self._sampleRate or 44100) end
     self._offset    = position
     self._startedAt = now()
     call("seek", self, position)
 end
 
 function Source:clone()
-    local copy = love.audio.newSource(self._name, self._type)
+    local copy = lv1lua.audio.newSource(self._name, self._path, self._type, self)
+    lv1lua.core.copyPlace(self, copy)
     copy:setVolume(self._volume)
     copy:setPitch(self._pitch)
     copy:setLooping(self._looping)
     return copy
 end
 
-function Source:getChannelCount()  return 1 end
+-- only a source made of samples knows; the SDKs do not tell what a file has
+function Source:getChannelCount()  return self._channels or 1 end
 lv1lua.loadOnce("LOVE-WrapLua/core/sourceplace.lua")
 lv1lua.core.placeSources(Source)
 
@@ -230,10 +234,8 @@ local function each(fn, first, ...)
     for _, s in ipairs(list) do if fn(s) == false then all = false end end
     return all
 end
-function love.audio.newSource(name, sourcetype)
-    sourcetype = sourcetype or "static"
-    local path = call("resolve", name) or name
-
+-- of: a source of the same samples, or their SoundData
+function lv1lua.audio.newSource(name, path, sourcetype, of)
     local src = setmetatable({
         _name      = name,
         _path      = path,
@@ -246,11 +248,53 @@ function love.audio.newSource(name, sourcetype)
         _paused    = false,
         _offset    = 0,
         _startedAt = 0,
+        _sampleRate = of and (of._sampleRate or of._rate),
+        _channels  = of and of._channels,
+        _duration  = of and (of._duration or of._samples and of._samples / of._rate),
     }, Source)
 
-    src._handle = call("load", path, sourcetype)
+    src._handle = path and call("load", path, sourcetype) or nil
 
     sources[#sources + 1] = src
+    return src
+end
+
+-- The SDKs play files only, so data goes to one in the save folder. The names start over with every run.
+local written = 0
+local function dataFile(bytes, extension)
+    written = written + 1
+    local name = "lv1lua_sound_" .. written .. "." .. extension
+    if not love.filesystem.write(name, bytes) then lv1lua.util.warn("love.audio: " .. name .. " could not be written") end
+    return name, lv1lua.core.resolvePath(name) or name
+end
+
+local function is(v, name) return type(v) == "table" and type(v.typeOf) == "function" and v:typeOf(name) end
+
+-- newSource(file name, File, FileData, Decoder or SoundData [, "static" or "stream"])
+function love.audio.newSource(from, sourcetype)
+    if sourcetype ~= nil and sourcetype ~= "static" and sourcetype ~= "stream" then
+        if sourcetype == "queue" then error("Cannot create queueable sources using newSource. Use newQueueableSource instead.", 2) end
+        error(("Invalid source type '%s', expected one of: 'static', 'stream', 'queue'"):format(tostring(sourcetype)), 2)
+    end
+    if is(from, "Decoder") then sourcetype, from = "stream", love.sound.newSoundData(from:clone()) end
+    if is(from, "SoundData") then
+        lv1lua.core.checkFormat(from:getBitDepth(), from:getChannelCount())
+        local name, path = dataFile(lv1lua.wavFile(from), "wav")
+        return lv1lua.audio.newSource(name, path, sourcetype or "static", from)
+    elseif is(from, "FileData") then
+        local name, path = dataFile(from:getString(), from:getExtension())
+        return lv1lua.audio.newSource(name, path, sourcetype or "static")
+    end
+    if is(from, "File") then from = from:getFilename() end
+    return lv1lua.audio.newSource(from, call("resolve", from) or from, sourcetype or "static")
+end
+
+-- No SDK here plays samples as they come: the Source answers, takes nothing and stays silent.
+function love.audio.newQueueableSource(rate, bits, channels)
+    lv1lua.core.checkFormat(bits, channels)
+    local src = lv1lua.audio.newSource(nil, nil, "queue", { _rate = rate, _channels = channels })
+    function src:setLooping() error("Queueable Sources can not be looped.", 2) end
+    function src:queue() return false end
     return src
 end
 

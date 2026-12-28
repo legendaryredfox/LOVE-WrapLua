@@ -65,6 +65,7 @@ native/               C engine for the native PSP backend (src/, Makefile, Lua 5
                       src/numstr.c: numbers to text, called by the patched Lua (tostring, .., "%.Nf").
                       src/idlegc.c: garbage collection while a frame waits for the vertical sync.
                       src/text.c: print, printf, Text objects and coloured text, glyphs placed once and drawn many times.
+                      src/audio.c: the mixer thread, over mp3.c (decoder), mix.c (loops, filter), place.c (how loud in each ear); src/sound.c: love.sound.
                       src/pixels.c: the pixels of an ImageData. src/noise.c: love.math.noise. src/mathobj.c: hot methods of Transform. src/luafield.h: table fields without the API.
                       src/particles.c: the particles of a ParticleSystem (settings stay in core/particles.lua).
                       src/zip.c: love.data.compress and decompress, all four formats.
@@ -87,7 +88,7 @@ LOVE-WrapLua/
                       lv1luaconf, buttons), modules (loads backend + shared), require (into game/),
                       callbacks (key-to-gamepad bridge).
   math.lua -> math/{random,noise,transform,geometry,bezier,color}.lua   shared, pure Lua
-  filesystem.lua, data.lua (+vendor/), window.lua (always fullscreen), joystick.lua,
+  filesystem.lua, sound.lua (SoundData, WAV), data.lua (+vendor/), window.lua (always fullscreen), joystick.lua,
   system.lua (guarded SDK probes), love-functions/thread.lua (coroutine threads + channels)
   vendor/             sha2.lua, LibDeflate.lua (see vendor/README.md)
   OneLua/             native.lua (probes the SDK: lv1lua.native), graphics.lua + graphics/ (Vita), graphics_psp.lua + psp/ (PSP),
@@ -248,7 +249,8 @@ both (no mock-only values such as its font metric or exact doubles: the default 
 `tests/native_psp/particle_cases.lua` and `object_cases.lua` hold cases that also pass on desktop LÖVE 11.5; `particles_test.lua` and
 `object_methods_test.lua` run them on every Lua backend, `cases.lua` on the native one. `physics_cases.lua` does it for `love.physics` and runs in
 `device.lua` only, since the mock has no Box2D. `state_cases.lua`, `file_cases.lua`, `math_cases.lua` and `picture_cases.lua` (pixels, engine only) also hold
-on the desktop, as do `kept_cases.lua`, which `kept_test.lua` runs on every Lua backend, and `coroutine_cases.lua`. Check a new case with desktop LÖVE first.
+on the desktop, as do `kept_cases.lua` and `sound_cases.lua`, which `kept_test.lua` and `sound_test.lua` run on every Lua backend, and `coroutine_cases.lua`.
+`native.audio_tap` keeps what the mixer plays; on the desktop, `ALSOFT_CONF` naming a file with `drivers = wave` records LÖVE. Check a new case with desktop LÖVE first.
 
 `lua tests/native_psp/bench.lua [EBOOT.PBP] [game_dir]` runs `tests/games/bench` in PPSSPP and prints what each kind of drawing
 costs in plain LÖVE code (sprites, tile maps, particles, text, shapes), in 13 seconds: the cases are split over `BENCH_JOBS` emulators. Judge engine work with it. `tests/games/sprites` draws one
@@ -316,7 +318,7 @@ assertions run on PUC Lua only: LuaJIT counts trace memory in `collectgarbage("c
 | Scissor | GPU on the PSP and 3DS; software reject of whole images on the Vita backends and PS3 (a draw that straddles the edge is not cut, primitives are not rejected) |
 | PS3 | Draws through tiny3D; unverifiable in RPCS3; no timer (frame clock), one stream voice |
 | 3DS text | Printed after the GPU pass, always on top; lines starting off screen are skipped |
-| love.audio | Positions and pitch timed in software; `seek` moves the reported position only |
+| love.audio | Positions and pitch timed in software; `seek` moves the reported position only. Places, filters and queueable Sources only on the native PSP backend; effects nowhere |
 | Blend modes | All of LÖVE 11 on the native PSP backend; real on OneLua's PSP (`add` / `subtract`, whole images) and PS3 (all eight); tracked on both Vita backends and the 3DS |
 | love.thread | Coroutines resumed once per frame; `demand`, `supply` and `wait` on the main thread run the threads meanwhile. Only the native PSP backend stops a thread that computes for long |
 

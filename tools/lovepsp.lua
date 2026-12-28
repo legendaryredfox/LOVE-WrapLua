@@ -83,13 +83,23 @@ end
 -- ── audio ────────────────────────────────────────────────────────
 -- The Media Engine decodes MP3 only (docs/adr/002-psp-native-audio-format.md). The names a game passes to
 -- love.audio.newSource stay as they are: the backend plays the .mp3 sibling of a .ogg or .wav name. The decoder
--- always returns stereo, so mono files are widened here.
+-- always returns stereo, so mono files are widened here and marked with a tag the engine reads: LÖVE plays a mono source
+-- quieter than a stereo one, and gives a place only to a mono one. FFmpeg returns some short Ogg files longer or shorter than they
+-- say they are, so each is padded and cut to its own length.
 local function convertAudio(dir)
     local out = capture("find " .. q(dir) .. " -type f \\( -iname '*.ogg' -o -iname '*.wav' \\)")
     local n = 0
     for path in out:gmatch("[^\n]+") do
         local mp3 = path:gsub("%.%w+$", ".mp3")
-        must("ffmpeg -y -v error -i " .. q(path) .. " -vn -ac 2 -codec:a libmp3lame -b:a 128k " .. q(mp3), "converting " .. path)
+        local about = capture("ffprobe -v error -select_streams a:0 -show_entries stream=sample_rate,channels,time_base,duration_ts -of default=nw=1 " .. q(path))
+        local filters, mark = {}, " -ac 2"
+        local samples = about:match("duration_ts=(%d+)")
+        if samples and about:match("time_base=1/(%d+)") == about:match("sample_rate=(%d+)") then filters[1] = "apad,atrim=end_sample=" .. samples end
+        if about:match("channels=(%d+)") == "1" then
+            filters[#filters + 1], mark = "pan=stereo|c0=c0|c1=c0", " -metadata channels=1"
+        end
+        if filters[1] then mark = mark .. " -af " .. q(table.concat(filters, ",")) end
+        must("ffmpeg -y -v error -i " .. q(path) .. " -vn" .. mark .. " -codec:a libmp3lame -b:a 128k " .. q(mp3), "converting " .. path)
         os.remove(path)
         n = n + 1
     end
@@ -138,7 +148,7 @@ end
 -- Shared wrapper modules the backend loads at boot (love_psp.lua, PSPNative/shared.lua). LibDeflate in vendor/ is read only when
 -- a game asks for gzip, raw deflate or a Data container; hashes are the engine's C.
 local SHARED = {
-    "core/loader.lua", "core/util.lua", "core/capabilities.lua", "core/drawobject.lua", "core/savestate.lua", "core/spritebatch.lua", "core/particles.lua", "core/mesh.lua", "core/sourceplace.lua", "core/kept.lua", "math.lua", "math", "data.lua", "data", "joystick.lua", "filesystem.lua", "love-functions/thread.lua", "vendor",
+    "core/loader.lua", "core/util.lua", "core/capabilities.lua", "core/drawobject.lua", "core/savestate.lua", "core/spritebatch.lua", "core/particles.lua", "core/mesh.lua", "core/sourceplace.lua", "core/kept.lua", "sound.lua", "math.lua", "math", "data.lua", "data", "joystick.lua", "filesystem.lua", "love-functions/thread.lua", "vendor",
 }
 
 -- Everything except the EBOOT: the game, the backend, the shared modules, the config and the manifest.

@@ -118,5 +118,7 @@ did not convert is a silent source with a line in `psp_log.txt`; `lovepsp.lua pa
 is gone. Balatro with real conversion after the removal: 15.8 fps in one run (16.2 in two runs before it); one run is
 inside the noise I saw between runs but I did not repeat it, so treat 15.8 as unconfirmed. Not run on hardware.
 
-Left open: a hardware test (each codec context holds 0x3b68 bytes of Media Engine memory, which bounds the stream count),
-gapless loop points from the LAME tag, and the 0.9 ms between the last two Balatro runs if it turns out not to be noise.
+Since 2026-12-28 the LAME tag is read, so the samples the codec adds are left out and loops have no gap, and WAV data is
+played again: from a `FileData` or a file the package did not see (one a game writes), read whole in Lua, with no decoder in the engine.
+
+Left open: a hardware test (each codec context holds 0x3b68 bytes of Media Engine memory, which bounds the stream count) and the 0.9 ms between the last two Balatro runs if it turns out not to be noise.

@@ -80,28 +80,32 @@ end
 m.setPosition, m.setX, m.setY = m.setPosition or function() end, m.setX or function() end, m.setY or function() end
 
 -- ── love.audio ───────────────────────────────────────────────────
--- Effects answer as LÖVE does where the sound system has none.
+-- Effects answer as LÖVE does where the sound system has none. lv1lua.audioListener(what, ...), of a backend that plays sources in
+-- their place, gets the listener's settings.
 local a = love.audio
+local function listener(what, ...) if lv1lua.audioListener then lv1lua.audioListener(what, ...) end end
 local position, velocity, orientation = { 0, 0, 0 }, { 0, 0, 0 }, { 0, 0, -1, 0, 1, 0 }
 local distanceModel, dopplerScale = "inverseclamped", 1
 
-function a.setPosition(x, y, z) position = { number("setPosition", 1, x), number("setPosition", 2, y), number("setPosition", 3, z, 0) } end
+function a.setPosition(x, y, z) position = { number("setPosition", 1, x), number("setPosition", 2, y), number("setPosition", 3, z, 0) }; listener("Position", unpack(position)) end
 function a.getPosition() return position[1], position[2], position[3] end
-function a.setVelocity(x, y, z) velocity = { number("setVelocity", 1, x), number("setVelocity", 2, y), number("setVelocity", 3, z, 0) } end
+function a.setVelocity(x, y, z) velocity = { number("setVelocity", 1, x), number("setVelocity", 2, y), number("setVelocity", 3, z, 0) }; listener("Velocity", unpack(velocity)) end
 function a.getVelocity() return velocity[1], velocity[2], velocity[3] end
 function a.setOrientation(...)
     local given, new = { ... }, {}
     for i = 1, 6 do new[i] = number("setOrientation", i, given[i]) end
     orientation = new
+    listener("Orientation", unpack(new, 1, 6))
 end
 function a.getOrientation() return unpack(orientation, 1, 6) end
 function a.setDistanceModel(model)
     distanceModel = oneOf("distance model", model, { "none", "inverse", "inverseclamped", "linear", "linearclamped", "exponent", "exponentclamped" })
+    listener("DistanceModel", model)
 end
 function a.getDistanceModel() return distanceModel end
 function a.setDopplerScale(scale)
     scale = number("setDopplerScale", 1, scale)
-    if scale >= 0 then dopplerScale = scale end
+    if scale >= 0 then dopplerScale = scale; listener("DopplerScale", scale) end
 end
 function a.getDopplerScale() return dopplerScale end
 function a.setMixWithSystem() return false end

@@ -19,7 +19,10 @@ sh("mkdir -p '" .. scratch .. "/bin' '" .. scratch .. "/game/sfx'")
 local shim = io.open(scratch .. "/bin/ffmpeg", "w")
 shim:write("#!/bin/sh\necho \"$@\" >> '" .. scratch .. "/args.txt'\nfor last; do :; done\necho mp3 > \"$last\"\n")
 shim:close()
-sh("chmod +x '" .. scratch .. "/bin/ffmpeg'")
+local probe = io.open(scratch .. "/bin/ffprobe", "w")
+probe:write("#!/bin/sh\ncase \"$*\" in *hit.WAV*) echo channels=1;; *) printf 'sample_rate=44100\\nchannels=2\\ntime_base=1/44100\\nduration_ts=2927\\n';; esac\n")
+probe:close()
+sh("chmod +x '" .. scratch .. "/bin/ffmpeg' '" .. scratch .. "/bin/ffprobe'")
 for _, name in ipairs({ "music.ogg", "sfx/hit.WAV", "pic.png" }) do
     local f = io.open(scratch .. "/game/" .. name, "wb"); f:write("x"); f:close()
 end
@@ -42,6 +45,15 @@ T.describe("audio conversion for the native PSP backend", function()
         T.ok(args:find("-ac 2", 1, true), args)
         T.ok(args:find("libmp3lame", 1, true), args)
         T.ok(args:find("-b:a 128k", 1, true), args)
+    end)
+    T.it("a file keeps the length it says it has", function()
+        T.ok(args:match("music.ogg[^\n]*apad,atrim=end_sample=2927"), args)
+        T.ok(not args:match("hit.WAV[^\n]*atrim"), args)
+    end)
+    T.it("a mono file is widened and marked as mono, a stereo one is not", function()
+        for line in args:gmatch("[^\n]+") do
+            T.eq(line:find("-metadata channels=1", 1, true) ~= nil, line:find("hit.WAV", 1, true) ~= nil, line)
+        end
     end)
 end)
 

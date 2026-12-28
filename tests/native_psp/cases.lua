@@ -866,7 +866,7 @@ describe("audio sources", function()
         local s = fresh()
         s:seek(1.5); eq(s:tell(), 1.5); eq(s:tell("samples"), 1.5 * 44100)
         s:seek(44100, "samples"); eq(s:tell(), 1)
-        eq(s:getDuration(), 2); eq(s:getDuration("samples"), 2 * 44100); eq(s:getChannelCount(), 2)
+        eq(s:getDuration(), 2); eq(s:getDuration("samples"), 2 * 44100); eq(s:getChannelCount(), 1)
     end)
     it("clone makes an independent voice with the same settings", function()
         local s = fresh(); s:setVolume(0.25); s:setLooping(true)
@@ -1162,6 +1162,21 @@ if coroutine.status(probe) == "suspended" then
 end
 
 describe("kept settings", function() kept_cases(it) end)
+describe("love.sound and its Sources", function()
+    -- the engine's mixer runs on its own clock: wait for the frames it plays from now on
+    local function tap(frames)
+        love.audio.setDopplerScale(1)
+        N.audio_tap(frames)
+        local bytes
+        repeat love.timer.sleep(0.01); bytes = N.audio_tap() until bytes
+        return function(frame, ear)
+            local at = frame * 4 + ear * 2 - 1
+            local v = bytes:byte(at) + bytes:byte(at + 1) * 256
+            return (v < 32768 and v or v - 65536) / 32768
+        end
+    end
+    sound_cases(it, { tap = N.PICTURES and tap })
+end)
 
 describe("love.math as in LÖVE", function() math_cases(it, N.PICTURES) end)
 

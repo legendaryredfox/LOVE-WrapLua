@@ -1608,6 +1608,7 @@ static const luaL_Reg funcs[] = {
     {"power", l_power}, {"display_sleep", l_display_sleep}, {"physics", physics_open}, {"png_encode", l_png_encode}, {"screen_rgba", l_screen_rgba}, {"exit_wanted", l_exit_wanted}, {NULL, NULL}
 };
 void audio_register(lua_State *L);
+void sound_register(lua_State *L);
 void hash_register(lua_State *L);
 void filejob_register(lua_State *L);
 void sprite_register(lua_State *L);
@@ -1629,6 +1630,7 @@ int luaopen_native(lua_State *L) {
     luaL_newmetatable(L, "balatro.font"); lua_pushcfunction(L, font_gc); lua_setfield(L, -2, "__gc"); lua_pop(L, 1);
     luaL_register(L, "native", funcs);
     audio_register(L);
+    sound_register(L);
     hash_register(L);
     filejob_register(L);
     sprite_register(L);

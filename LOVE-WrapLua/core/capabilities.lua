@@ -140,7 +140,7 @@ local CAPS = {
         rendersensitive = rendersensitive({ framebufferread = true, texturefilter = true, savepersistence = true }),
         system    = systemcaps({ cores = 1, battery = false }),
         -- The engine's mixer thread (native/src/audio.c) decodes MP3 on the Media Engine.
-        audio     = audiocaps({ voices = 24, seek = true, pitch = true }),
+        audio     = audiocaps({ voices = 24, seek = true, pitch = true, formats = "mp3, wav" }),
         blend     = blendcaps({ native = true, modes = { add = true, subtract = true, multiply = true, lighten = true,
                                                                darken = true, screen = true, replace = true, none = true } }),
     },

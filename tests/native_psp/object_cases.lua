@@ -161,7 +161,7 @@ return function(env)
 
     -- ── love.audio ───────────────────────────────────────────────
     if env.source then
-        it("Source: settings no console plays read back", function()
+        it("Source: the settings of its place read back", function()
             local s = env.source
             all({ 0, 0, 0 }, s:getPosition()); all({ 0, 0, 0 }, s:getVelocity()); all({ 0, 0, 0 }, s:getDirection())
             all({ 2 * math.pi, 2 * math.pi, 0, 1 }, s:getCone()); eq((s:getAttenuationDistances()), 1); eq(s:isRelative(), false)

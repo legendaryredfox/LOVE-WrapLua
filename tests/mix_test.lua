@@ -17,7 +17,7 @@ end
 local exe = os.tmpname()
 T.describe("mix_run", function()
     T.it("compiles", function()
-        T.ok(ok("cc -O2 -Wall -Werror -o '" .. exe .. "' tests/native_c/mix_test.c native/src/mix.c 2>&1"), "cc failed")
+        T.ok(ok("cc -O2 -Wall -Werror -o '" .. exe .. "' tests/native_c/mix_test.c native/src/mix.c -lm 2>&1"), "cc failed")
     end)
     T.it("matches the reference over every case", function()
         local p = io.popen("'" .. exe .. "' 2>&1")

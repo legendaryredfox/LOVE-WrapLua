@@ -27,6 +27,10 @@ lv1luaconf = {}
 ---@field saveGraphics fun(): table The love.graphics state push("all") saves (core/savestate.lua).
 ---@field restoreGraphics fun(saved: table)
 ---@field closeOpenFiles fun() Closes every newFile handle still open (love.event.quit).
+---@field checkFormat fun(bits: integer, channels: integer) Raises LÖVE's error for sample formats a Source cannot play.
+---@field checkPitch fun(p: number) Raises LÖVE's error for a pitch that cannot be played.
+---@field timeUnit fun(unit?: string): boolean True for "samples", false for "seconds" (the default); raises for another unit.
+---@field copyPlace fun(from: love.Source, to: love.Source) Gives a clone the place, limits and filter of its Source.
 ---@field ParticleSystem table The class of particle systems (core/particles.lua); a backend may replace its emit, update, getCount, _clear and _draw.
 ---@field Mesh table The class of meshes (core/mesh.lua); a backend that draws them sets its _draw.
 ---@field placeSources fun(Source: table) Adds the settings of a Source no backend plays to a class (core/sourceplace.lua).
@@ -63,6 +67,16 @@ lv1luaconf = {}
 ---@field resuming? fun(thread: table) Comes before each resume of a thread.
 ---@field failed? fun(thread: table, err: string) Sees each thread error before love.threaderror does.
 
+---What a backend with C storage gives love.sound (LOVE-WrapLua/sound.lua). A block is the samples, kept in SoundData._b.
+---@class lv1lua.SoundEngine
+---@field block fun(samples: integer, rate: integer, bits: integer, channels: integer, bytes?: string): any
+---@field get fun(data: love.SoundData, i: integer, channel?: integer): number
+---@field set fun(data: love.SoundData, i: integer, channel: number, sample?: number)
+---@field string fun(data: love.SoundData): string
+---@field open fun(name?: string, bytes?: string): any, integer|string, integer, integer Decoder, rate, channels, samples; or nil and the reason.
+---@field read fun(decoder: any, samples?: integer): any A block, or nil at the end.
+---@field seek fun(decoder: any, sample: integer)
+
 ---@class lv1lua
 ---@field mode "OneLua"|"lpp-vita"|"PS3"|"3DS"
 ---@field isPSP boolean True when OneLua runs on a PSP.
@@ -82,6 +96,9 @@ lv1luaconf = {}
 ---@field fileio? lv1lua.FileIO File seam (3DS rebinds io; the native PSP backend answers through its C calls).
 ---@field threadHooks? lv1lua.ThreadHooks Backend hooks love.thread reads when a thread starts.
 ---@field displaySleep? fun(allowed: boolean) Set by a backend that can keep the screen lit (love.window.setDisplaySleepEnabled).
+---@field soundEngine? lv1lua.SoundEngine
+---@field audioListener? fun(what: "Position"|"Velocity"|"Orientation"|"DistanceModel"|"DopplerScale", ...) Set by a backend that plays Sources in their place.
+---@field wavFile fun(data: love.SoundData): string The bytes of a WAV file with these samples.
 ---@field noisePermutation? integer[] The table of love.math.noise, entries 0 to 511, for a backend that computes the noise itself.
 ---@field draw fun() Defined by a backend's whileloop: one frame of love.draw.
 ---@field update fun() Defined by a backend's whileloop: the fixed update slices.

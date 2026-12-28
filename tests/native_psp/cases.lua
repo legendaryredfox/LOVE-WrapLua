@@ -1125,6 +1125,13 @@ end)
 
 describe("files as in LÖVE", function() file_cases(it) end)
 
+-- not on the Lua 5.1 the mock may run in
+local probe = coroutine.create(function() return pcall(coroutine.yield) end)
+coroutine.resume(probe)
+if coroutine.status(probe) == "suspended" then
+    describe("coroutines", function() coroutine_cases(it) end)
+end
+
 describe("kept settings", function() kept_cases(it) end)
 
 describe("love.math as in LÖVE", function() math_cases(it, N.PICTURES) end)

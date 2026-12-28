@@ -385,7 +385,15 @@ function Canvas:type() return "Canvas" end
 function Canvas:typeOf(t) return t == "Canvas" or t == "Texture" or t == "Drawable" or t == "Object" end
 function Canvas:getMSAA() return 0 end
 function Canvas:getFormat() return "normal" end
-function Canvas:newImageData() return setmetatable({ w = self.w, h = self.h }, ImageData) end   -- CPU readback: not supported
+-- (slice, mipmap, x, y, width, height), the first two for kinds of canvas that are not here
+function Canvas:newImageData(_, _, x, y, w, h)
+    if x == nil then x, y, w, h = 0, 0, self.w, self.h end
+    if x < 0 or y < 0 or w <= 0 or h <= 0 or x + w > self.w or y + h > self.h then error("Invalid rectangle dimensions.", 2) end
+    if current_canvas == self then error("Canvas:newImageData cannot be called while that Canvas is currently active.", 2) end
+    local d = setmetatable({ w = w, h = h }, ImageData)
+    if self._tex then N.pixels_canvas(d, self._tex, x, y) end
+    return d
+end
 function Canvas:renderTo(fn) local prev = current_canvas; g.setCanvas(self); fn(); g.setCanvas(prev) end
 function g.setCanvas(c, ...)
     if type(c) == "table" and getmetatable(c) ~= Canvas then c = c[1] end   -- {canvas, stencil = true}

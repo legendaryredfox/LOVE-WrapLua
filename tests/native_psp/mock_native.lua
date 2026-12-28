@@ -331,6 +331,7 @@ function M.pixels_load(d, str)
     for i = 0, d.w * d.h - 1 do px[i] = { str:byte(i * 4 + 1, i * 4 + 4) } end
     d._px, d._tex = px, nil
 end
+function M.pixels_canvas(d) writable(image_data(d)) end
 function M.pixels_texture(d) writable(image_data(d)); return M.image_from_rgba(d.w, d.h, M.pixels_string(d)) end
 function M.font_load(p, size) rec("font_load", p, size); return { font = p }, size * 0.8, -size * 0.2, size end
 -- An image font: the glyphs are the columns between those of the colour at the top left. Any other font is 6 pixels a character.

@@ -72,7 +72,8 @@ static int l_blend(lua_State *L) {
     if (m == mode && p == premultiplied) return 0;
     mode = m; premultiplied = p;
     /* the source is multiplied by its alpha, or taken as it is; the framebuffer's alpha is the stencil and does not blend */
-    EngBlend b = { GU_ADD, p || m == NONE ? GU_FIX : GU_SRC_ALPHA, GU_FIX, 0xFFFFFF, 0xFFFFFF };
+    EngBlend b = { GU_ADD, p || m == NONE ? GU_FIX : GU_SRC_ALPHA, GU_FIX, 0xFFFFFF, 0xFFFFFF, m == ADD || m == SUBTRACT || m == MULTIPLY || m == DARKEN,
+        m == ALPHA || (!p && (m == ADD || m == SUBTRACT || m == SCREEN)) };
     switch (m) {
         case ALPHA: b.dst = GU_ONE_MINUS_SRC_ALPHA; break;
         case SUBTRACT: b.op = GU_REVERSE_SUBTRACT; break;

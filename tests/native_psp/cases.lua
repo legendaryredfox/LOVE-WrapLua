@@ -1106,6 +1106,10 @@ describe("physics", function()
     it("require finds the module", function() eq(require("love.physics"), love.physics) end)
 end)
 
+describe("pictures", function()
+    if N.PICTURES then picture_cases(it) end   -- the mock draws nothing
+end)
+
 describe("objects", function()
     local g = love.graphics
     object_cases({

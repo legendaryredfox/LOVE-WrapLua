@@ -6,7 +6,7 @@
  *
  * All of these take the object: pixels_get(d, x, y) -> r, g, b, a; pixels_set(d, x, y, r, g, b, a), or a table of them;
  * pixels_map(d, fn [, x, y, w, h]); pixels_paste(d, source, dx, dy [, sx, sy, sw, sh]); pixels_string(d) -> the bytes;
- * pixels_load(d, bytes); pixels_texture(d) -> a texture with a copy of them, or nil. Colours are 0 to 1. */
+ * pixels_load(d, bytes); pixels_canvas(d, canvas texture, x, y), which copies the part of the canvas that starts there; pixels_texture(d) -> a texture with a copy of them, or nil. Colours are 0 to 1. */
 #define LUA_CORE
 #include <stdint.h>
 #include <string.h>
@@ -157,6 +157,13 @@ static int l_load(lua_State *L) {
     memcpy(p->px, bytes, len);
     return 0;
 }
+static int l_canvas(lua_State *L) {
+    const struct Tex *t = luaL_checkudata(L, 2, "balatro.tex");
+    int x = luaL_checkinteger(L, 3), y = luaL_checkinteger(L, 4);
+    Pixels *p = own(L, 1);
+    eng_canvas_read(t, x, y, p->w, p->h, p->px);
+    return 0;
+}
 static int l_texture(lua_State *L) {
     Pixels *p = own(L, 1);
     return p->w > 0 && p->h > 0 ? eng_tex_new(L, (unsigned char *)p->px, p->w, p->h) : 0;
@@ -164,7 +171,7 @@ static int l_texture(lua_State *L) {
 
 static const luaL_Reg funcs[] = {
     {"pixels_get", l_get}, {"pixels_set", l_set}, {"pixels_map", l_map}, {"pixels_paste", l_paste}, {"pixels_string", l_string}, {"pixels_load", l_load},
-    {"pixels_texture", l_texture}, {NULL, NULL}
+    {"pixels_texture", l_texture}, {"pixels_canvas", l_canvas}, {NULL, NULL}
 };
 /* with the module table on top of the stack, after "balatro.tex" exists */
 void pixels_register(lua_State *L) {

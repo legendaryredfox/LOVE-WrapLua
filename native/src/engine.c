@@ -63,7 +63,6 @@ static int pow2ge(int n) { int p = 8; while (p < n) p <<= 1; return p; }
 #define VRAM_BASE 0x04000000u
 #define VRAM_POOL_START 0x110000u
 #define VRAM_POOL_END 0x200000u
-#define CANVAS_STRIDE 512
 typedef struct { unsigned off, size; int used; } VBlock;
 static VBlock vblk[32]; static int nvblk = 0;
 static unsigned vram_alloc(unsigned size) {
@@ -592,7 +591,7 @@ static void trace(const char *what) {
 }
 /* ---- for gstate.c: the scissor and the blend mode stay from frame to frame and from canvas to canvas, as in LÖVE */
 static int scissor_on = 0, scissor_box[4];
-static EngBlend blend = { GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0 };
+static EngBlend blend = { GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0, 0, 1 };
 static void scissor_apply(void) {
     int right = cur_target ? cur_target->w : SCR_W, bottom = cur_target ? cur_target->h : SCR_H, left = 0, top = 0;
     if (scissor_on) {
@@ -606,14 +605,21 @@ static void scissor_apply(void) {
     suppress_draw = no_target || no_area;
     if (!no_area) sceGuScissor(left, top, right - left, bottom - top);
 }
-static void state_apply(void) { scissor_apply(); sceGuBlendFunc(blend.op, blend.src, blend.dst, blend.src_fix, blend.dst_fix); }
+/* The alpha of a canvas is the GE's stencil, which cannot take the alpha of a pixel: it becomes 255 where something is drawn, stays as it
+   is where the blend mode does not change it, and a pixel that would change nothing is not drawn. */
+static void alpha_apply(void) {
+    if (cur_target && blend.cuts) sceGuEnable(GU_ALPHA_TEST); else sceGuDisable(GU_ALPHA_TEST);
+    sceGuStencilOp(GU_KEEP, GU_KEEP, cur_target && blend.keeps_alpha ? GU_KEEP : GU_REPLACE);
+}
+static void blend_apply(void) { sceGuBlendFunc(blend.op, blend.src, blend.dst, blend.src_fix, blend.dst_fix); alpha_apply(); }
+static void state_apply(void) { scissor_apply(); blend_apply(); }
 void eng_scissor(const int *box) {
     flush_batch();
     scissor_on = box != NULL;
     if (box) memcpy(scissor_box, box, sizeof scissor_box);
     scissor_apply();
 }
-void eng_blend(const EngBlend *b) { flush_batch(); blend = *b; sceGuBlendFunc(b->op, b->src, b->dst, b->src_fix, b->dst_fix); }
+void eng_blend(const EngBlend *b) { flush_batch(); blend = *b; blend_apply(); }
 
 static int l_begin(lua_State *L) {
     (void)L;
@@ -626,12 +632,12 @@ static int l_begin(lua_State *L) {
     state_apply();
     return 0;
 }
-/* native.canvas_new(w,h) -> tex | nil (no VRAM). RGBA8888, stride 512, usable as a texture with native.draw. */
+/* native.canvas_new(w,h) -> tex | nil (no VRAM). RGBA8888, usable as a texture with native.draw. A row takes a power of 2, 64 pixels at least. */
 static int l_canvas_new(lua_State *L) {
     int w = (int)luaL_checknumber(L, 1), h = (int)luaL_checknumber(L, 2);
-    if (w < 1 || h < 1 || w > CANVAS_STRIDE || h > 512) { lua_pushnil(L); lua_pushstring(L, "canvas size must be 1..512"); return 2; }
-    int ph = pow2ge(h);
-    unsigned off = vram_alloc((unsigned)CANVAS_STRIDE * ph * 4);
+    if (w < 1 || h < 1 || w > 512 || h > 512) { lua_pushnil(L); lua_pushstring(L, "canvas size must be 1..512"); return 2; }
+    int ph = pow2ge(h), stride = pow2ge(w > 64 ? w : 64);
+    unsigned off = vram_alloc((unsigned)stride * ph * 4);
     if (!off) { lua_pushnil(L); lua_pushstring(L, "out of VRAM"); return 2; }
     Tex *t = lua_newuserdata(L, sizeof(Tex)); memset(t, 0, sizeof *t);
     luaL_getmetatable(L, "balatro.tex"); lua_setmetatable(L, -2);
@@ -639,8 +645,12 @@ static int l_canvas_new(lua_State *L) {
     t->tiles = calloc(1, sizeof(Tile));
     if (!t->tiles) { t->vram_off = 0; vram_free(off); lua_pushnil(L); lua_pushstring(L, "out of memory"); return 2; }
     Tile *k = &t->tiles[0];
-    k->w = w; k->h = h; k->pw = CANVAS_STRIDE; k->ph = ph; k->px = (uint32_t *)(VRAM_BASE + off);
+    k->w = w; k->h = h; k->pw = stride; k->ph = ph; k->px = (uint32_t *)(VRAM_BASE + off);
     return 1;
+}
+static void target_apply(void) {
+    if (cur_target) sceGuDrawBufferList(GU_PSM_8888, (void *)(uintptr_t)cur_target->vram_off, cur_target->tiles[0].pw);
+    else sceGuDrawBufferList(GU_PSM_8888, (void *)(uintptr_t)screen_draw_off, 512);
 }
 /* native.canvas_set(tex|nil): redirect drawing to a canvas, or back to the screen */
 static int l_canvas_set(lua_State *L) {
@@ -648,9 +658,9 @@ static int l_canvas_set(lua_State *L) {
     Tex *t = lua_isnoneornil(L, 1) ? NULL : (Tex *)luaL_checkudata(L, 1, "balatro.tex");
     if (t && !t->vram_off) t = NULL;
     cur_target = t;
-    if (t) sceGuDrawBufferList(GU_PSM_8888, (void *)(uintptr_t)t->vram_off, CANVAS_STRIDE);
-    else sceGuDrawBufferList(GU_PSM_8888, (void *)(uintptr_t)screen_draw_off, 512);
+    target_apply();
     scissor_apply();
+    alpha_apply();
     bound_px = NULL;                      /* the canvas just rendered must be re-flushed in the texture cache */
     return 0;
 }
@@ -660,9 +670,24 @@ static int l_canvas_pixel(lua_State *L) {
     Tex *t = (Tex *)luaL_checkudata(L, 1, "balatro.tex");
     int x = (int)luaL_checknumber(L, 2), y = (int)luaL_checknumber(L, 3);
     if (!t->vram_off || x < 0 || y < 0 || x >= t->w || y >= t->h) return 0;
-    uint32_t c = *(volatile uint32_t *)(0x44000000u + t->vram_off + ((unsigned)y * CANVAS_STRIDE + x) * 4);
+    uint32_t c = *(volatile uint32_t *)(0x44000000u + t->vram_off + ((unsigned)y * t->tiles[0].pw + x) * 4);
     lua_pushinteger(L, c & 255); lua_pushinteger(L, c >> 8 & 255); lua_pushinteger(L, c >> 16 & 255); lua_pushinteger(L, c >> 24);
     return 4;
+}
+/* The GE draws in the background: end its list and wait before the CPU reads what it drew, then go on with a new list. The GE keeps its state, but
+   sceGuStart points it at the screen. */
+int eng_canvas_read(const Tex *t, int x, int y, int w, int h, uint32_t *to) {
+    if (!t->vram_off) return 0;
+    flush_batch();
+    sceGuFinish();
+    sceGuSync(0, 0);
+    const volatile uint32_t *from = (const volatile uint32_t *)(0x44000000u + t->vram_off);
+    int stride = t->tiles[0].pw;
+    for (int j = 0; j < h; j++) for (int i = 0; i < w; i++) *to++ = from[(y + j) * stride + x + i];
+    sceGuStart(GU_DIRECT, gu_list);
+    target_apply();
+    batch_reset();
+    return 1;
 }
 static int l_suppress(lua_State *L) { flush_batch(); no_target = lua_toboolean(L, 1); suppress_draw = no_target || no_area; return 0; }
 
@@ -676,11 +701,13 @@ static int l_clear(lua_State *L) { trace("clear");
         float w = (float)cur_target->w, h = (float)cur_target->h;
         float xs[4] = {0, w, w, 0}, ys[4] = {0, 0, h, h};
         for (int i = 0; i < 4; i++) { v[i].x = xs[i]; v[i].y = ys[i]; v[i].z = 0; v[i].color = col; }
-        poly_begin(); sceGuDisable(GU_BLEND);
+        poly_begin(); sceGuDisable(GU_BLEND); sceGuDisable(GU_ALPHA_TEST);
+        sceGuStencilOp(GU_KEEP, GU_KEEP, GU_REPLACE);
         sceGuStencilFunc(GU_ALWAYS, col >> 24, 0xFF);          /* stencil/alpha := requested alpha */
         sceGuDrawArray(GU_TRIANGLE_FAN, GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D, 4, 0, v);
         sceGuStencilFunc(GU_ALWAYS, 0xFF, 0xFF);
         sceGuEnable(GU_BLEND);
+        alpha_apply();
         return 0;
     }
     if (flip_pending) idle_collect(L, flip_vcount);
@@ -1350,6 +1377,7 @@ void engine_gu_init(void) {
     sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
     /* framebuffer alpha is the stencil buffer: without this, anything drawn into a canvas ends up with alpha 0 */
     sceGuEnable(GU_STENCIL_TEST); sceGuStencilFunc(GU_ALWAYS, 0xFF, 0xFF); sceGuStencilOp(GU_KEEP, GU_KEEP, GU_REPLACE);
+    sceGuAlphaFunc(GU_GREATER, 0, 0xFF);
     sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
     sceGuTexWrap(GU_CLAMP, GU_CLAMP);
     sceGuTexScale(1.0f, 1.0f);

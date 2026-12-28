@@ -60,7 +60,7 @@ end
 
 must(interpreter .. " tools/lovepsp.lua stage " .. q(src) .. " " .. q(pkg) .. " t T", "staging")
 must("cp tests/native_psp/device_boot.lua " .. q(pkg .. "/boot.lua"))
-must("cp tests/native_psp/cases.lua tests/native_psp/particle_cases.lua tests/native_psp/object_cases.lua tests/native_psp/physics_cases.lua tests/native_psp/recorded.lua " .. q(pkg .. "/"))
+must("cp tests/native_psp/cases.lua tests/native_psp/particle_cases.lua tests/native_psp/object_cases.lua tests/native_psp/physics_cases.lua tests/native_psp/picture_cases.lua tests/native_psp/recorded.lua " .. q(pkg .. "/"))
 must("cp " .. q(eboot) .. " " .. q(pkg .. "/EBOOT.PBP"))
 
 -- Cases read back what they drew: PPSSPP only leaves drawn pixels in memory with its software renderer.

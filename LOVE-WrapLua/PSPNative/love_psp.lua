@@ -212,7 +212,16 @@ local g = {}
 love.graphics = g
 local bg = { 0, 0, 0, 1 }
 local linew = 1
-local default_linear = false
+local default_filter = { "linear", "linear", 1 }
+local FILTERS = { linear = true, nearest = true }
+-- the filter LÖVE's setFilter functions take: min, mag (as min without it) and anisotropy, which the GPU does not have
+local function filter_args(min, mag, anisotropy)
+    if mag == nil then mag = min end
+    for _, name in ipairs({ min, mag }) do
+        if not FILTERS[name] then error("Invalid filter mode '" .. tostring(name) .. "', expected one of: 'none', 'linear', 'nearest'", 3) end
+    end
+    return min, mag, anisotropy or 1
+end
 local cur_font
 
 local Image = {}; Image.__index = Image
@@ -232,8 +241,8 @@ function g.isGammaCorrect() return false end
 function g.getSystemLimits() return love._backend.limits end
 function g.getRendererInfo() return "PSP", "GE", "Sony", "1.0" end
 function g.getSupported() return love._backend.supported end
-function g.setDefaultFilter(min, mag) default_linear = (min == "linear" or mag == "linear") end
-function g.getDefaultFilter() return default_linear and "linear" or "nearest", default_linear and "linear" or "nearest" end
+function g.setDefaultFilter(...) default_filter = { filter_args(...) } end
+function g.getDefaultFilter() return unpack(default_filter) end
 function g.setLineStyle() end
 function g.setLineJoin() end
 function g.setLineWidth(w) linew = w; N.line_width(w) end
@@ -271,26 +280,25 @@ g.shear = N.shear
 g.transformPoint, g.inverseTransformPoint = N.transform_point, N.inverse_transform_point
 g.applyTransform, g.replaceTransform = N.apply_transform, N.replace_transform
 function g.reset()
-    g.origin(); g.setColor(1, 1, 1, 1); g.setBackgroundColor(0, 0, 0, 1)
-    g.setBlendMode("alpha"); g.setScissor(); g.setLineWidth(1)
+    g.setCanvas(); g.origin(); g.setColor(1, 1, 1, 1); g.setBackgroundColor(0, 0, 0, 1)
+    g.setBlendMode("alpha"); g.setScissor(); g.setLineWidth(1); g.setFont(nil); g.setShader(); g.setDefaultFilter("linear", "linear")
 end
 
 -- images
 local ImageData = {}; ImageData.__index = ImageData
+local function filtered(object) object:setFilter(unpack(default_filter)); return object end
 function g.newImage(path)
     if type(path) == "table" and getmetatable(path) == ImageData then  -- from love.image.newImageData (shares the texture)
         local d = path
         local tex = d._tex or N.pixels_texture(d)
         if not tex then error("Could not create the texture (out of memory)", 2) end
-        N.tex_filter(tex, default_linear)
-        return setmetatable({ _tex = tex, w = d.w, h = d.h, linear = default_linear }, Image)
+        return filtered(setmetatable({ _tex = tex, w = d.w, h = d.h }, Image))
     end
     local p = type(path) == "string" and (love.filesystem.getInfo(path) and (resolve(path))) or nil
     if not p then error("Could not open file " .. tostring(path), 2) end
     local tex, w, h = N.image_load(p)
     if not tex then error("Could not load image " .. p .. ": " .. tostring(w), 2) end
-    N.tex_filter(tex, default_linear)
-    return setmetatable({ _tex = tex, w = w, h = h, linear = default_linear }, Image)
+    return filtered(setmetatable({ _tex = tex, w = w, h = h }, Image))
 end
 function ImageData:getWidth() return self.w end
 function ImageData:getHeight() return self.h end
@@ -328,16 +336,47 @@ function Image:getHeight() return self.h end
 function Image:getDimensions() return self.w, self.h end
 Image.getPixelWidth = Image.getWidth; Image.getPixelHeight = Image.getHeight; Image.getPixelDimensions = Image.getDimensions
 function Image:getDPIScale() return 1 end
-function Image:setFilter(min, mag) self.linear = (min == "linear" or mag == "linear"); if self._tex then N.tex_filter(self._tex, self.linear) end end
-function Image:getFilter() return self.linear and "linear" or "nearest", self.linear and "linear" or "nearest" end
-function Image:setWrap() end
+function Image:setFilter(...)
+    self.min, self.mag, self.anisotropy = filter_args(...)
+    if self._tex then N.tex_filter(self._tex, self.min == "linear", self.mag == "linear") end
+end
+function Image:getFilter() return self.min, self.mag, self.anisotropy end
+-- What a quad shows beyond the edge of its image.
+local WRAPS = { clamp = 0, ["repeat"] = 1, mirroredrepeat = 2, clampzero = 3 }
+function Image:setWrap(across, down, depth)
+    down = down or across; depth = depth or across
+    for _, name in ipairs({ across, down, depth }) do
+        if not WRAPS[name] then error("Invalid wrap mode '" .. tostring(name) .. "', expected one of: 'clamp', 'clampzero', 'repeat', 'mirroredrepeat'", 2) end
+    end
+    self.wrap = { across, down, depth }
+    if self._tex then N.tex_wrap(self._tex, WRAPS[across], WRAPS[down]) end
+    return true
+end
+function Image:getWrap()
+    local wrap = rawget(self, "wrap")   -- the class answers any missing name
+    if wrap then return unpack(wrap) end
+    return "clamp", "clamp", "clamp"
+end
 function Image:type() return "Image" end
 function Image:typeOf(t) return t == "Image" or t == "Texture" or t == "Drawable" end
 function Image:release() end
 
-function g.newQuad(x, y, w, h, sw, sh) return setmetatable({ x = x, y = y, w = w, h = h }, Quad) end
+-- (x, y, w, h, [layer,] then the size of the texture or the texture)
+function g.newQuad(x, y, w, h, a, b, c)
+    local layer
+    if type(a) == "table" then a, b = a:getDimensions()
+    elseif type(b) == "table" then layer = a; a, b = b:getDimensions()
+    elseif c ~= nil then layer, a, b = a, b, c end
+    return setmetatable({ x = x, y = y, w = w, h = h, sw = a, sh = b, layer = layer }, Quad)
+end
 function Quad:getViewport() return self.x, self.y, self.w, self.h end
-function Quad:setViewport(x, y, w, h) self.x, self.y, self.w, self.h = x, y, w, h end
+function Quad:setViewport(x, y, w, h, sw, sh)
+    self.x, self.y, self.w, self.h = x, y, w, h
+    if sw ~= nil then self.sw, self.sh = sw, sh end
+end
+function Quad:getTextureDimensions() return self.sw, self.sh end
+function Quad:getLayer() return rawget(self, "layer") or 1 end   -- the class answers any missing name
+function Quad:setLayer(layer) self.layer = layer end
 function Quad:type() return "Quad" end
 function Quad:release() return true end
 function Quad:typeOf(t) return t == "Quad" or t == "Object" end
@@ -378,8 +417,7 @@ function g.newCanvas(w, h)
     if type(w) ~= "number" then w, h = 480, 272 end
     h = type(h) == "number" and h or w
     local tex = N.canvas_new(w, h)
-    if tex then N.tex_filter(tex, default_linear) end
-    return setmetatable({ _tex = tex, w = w, h = h, linear = default_linear, _null = tex == nil }, Canvas)
+    return filtered(setmetatable({ _tex = tex, w = w, h = h, _null = tex == nil }, Canvas))
 end
 function Canvas:type() return "Canvas" end
 function Canvas:typeOf(t) return t == "Canvas" or t == "Texture" or t == "Drawable" or t == "Object" end
@@ -420,7 +458,7 @@ function g.newFont(path, size)
     if not p then error("Could not open font " .. tostring(path), 2) end
     local nf, asc, desc, lh = N.font_load(p, size)
     if not nf then error("font load failed: " .. tostring(asc), 2) end
-    return setmetatable({ _f = nf, size = size, asc = asc, desc = desc, lh = lh, lineheight = 1 }, Font)
+    return filtered(setmetatable({ _f = nf, size = size, asc = asc, desc = desc, lh = lh, lineheight = 1 }, Font))
 end
 function g.setFont(f) cur_font = f; N.print_font(f and f._f) end
 function g.setNewFont(path, size) g.setFont(g.newFont(path, size)); return cur_font end
@@ -447,7 +485,7 @@ function g.newImageFont(src, glyphs, extra)
         error(("Number of glyphs in the ImageFont image (%d) does not match the glyph string (%d)"):format(found, wanted), 2)
     end
     local h = img.h
-    return setmetatable({ _f = font, _img = img, size = h, asc = h, desc = 0, lh = h, lineheight = 1 }, Font)
+    return filtered(setmetatable({ _f = font, _img = img, size = h, asc = h, desc = 0, lh = h, lineheight = 1 }, Font))
 end
 -- The engine measures strings and numbers itself (native/src/text.c).
 Font.getWidth = N.font_width_method(function(self, text) return N.font_width(self._f, plain(text)) end)
@@ -460,8 +498,14 @@ function Font:setLineHeight(h) self.lineheight = h; N.font_line_height(self._f, 
 function Font:hasGlyphs(text)
     return N.font_has(self._f, plain(text))
 end
-function Font:setFilter() end
-function Font:getFilter() return "linear", "linear" end
+-- Text is made of glyphs of the size it is drawn at, so the filter shows where it is turned or stretched, and "nearest" where it is
+-- drawn larger than the font.
+function Font:setFilter(...)
+    self.min, self.mag, self.anisotropy = filter_args(...)
+    if self._img then N.tex_filter(self._img._tex, self.min == "linear", self.mag == "linear")
+    else N.font_filter(self._f, self.mag == "linear") end
+end
+function Font:getFilter() return self.min, self.mag, self.anisotropy end
 function Font:getDPIScale() return 1 end
 function Font:setFallbacks() end
 -- the space a pair of characters gets beyond their widths; characters may be numbers, as in LÖVE

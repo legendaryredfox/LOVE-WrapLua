@@ -129,7 +129,7 @@ function M.clear(r, g, b, a)
     return rec("clear", r, g, b, a)
 end
 function M.end_frame(...) screen = drawing; return rec("end_frame", ...) end
-for _, n in ipairs({ "tex_filter", "draw", "line_width", "line_join", "point_size", "draw_mesh", "prep_draw", "begin_frame", "font_draw", "font_printf", "cpu", "exit", "tex_mem", "palette", "canvas_set", "suppress" }) do
+for _, n in ipairs({ "tex_filter", "tex_wrap", "font_filter", "color_mask", "draw", "line_width", "line_join", "point_size", "draw_mesh", "prep_draw", "begin_frame", "font_draw", "font_printf", "cpu", "exit", "tex_mem", "palette", "canvas_set", "suppress" }) do
     M[n] = function(...) return rec(n, ...) end
 end
 -- native/src/shapes.c. The mock checks the arguments and records them; it draws nothing.

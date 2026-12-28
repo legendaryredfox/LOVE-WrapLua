@@ -51,7 +51,10 @@ typedef struct { int x0, y0, w, h, pw, ph; uint32_t *px; int fmt; const uint32_t
 #define SWZ_ROW(rb, y) ((size_t)((y) >> 3) * (rb) * 8 + (size_t)((y) & 7) * 16)
 #define SWZ_X(xb) ((size_t)((xb) >> 4) * 128 + ((xb) & 15))
 static size_t tile_row_bytes(const Tile *k) { return k->fmt == 0 ? (size_t)k->pw * 4 : k->fmt == 1 ? (size_t)k->pw : (size_t)k->pw / 2; }
-typedef struct Tex { int w, h, ntx, nty, linear; Tile *tiles; uint32_t *clut; size_t bytes; unsigned vram_off; } Tex;   /* vram_off != 0: canvas (pixels live in VRAM) */
+/* sampler: SMOOTH_MIN and SMOOTH_MAG, and REPEAT_S and REPEAT_T where the GE can repeat the texture by itself. wrap: WRAP_* across and down. */
+enum { SMOOTH_MIN = 1, SMOOTH_MAG = 2, SMOOTH = 3, REPEAT_S = 4, REPEAT_T = 8 };
+enum { WRAP_CLAMP, WRAP_REPEAT, WRAP_MIRROR, WRAP_ZERO };
+typedef struct Tex { int w, h, ntx, nty, sampler, wrap[2]; Tile *tiles; uint32_t *clut; size_t bytes; unsigned vram_off; } Tex;   /* vram_off != 0: canvas (pixels live in VRAM) */
 static size_t tex_bytes_total = 0;
 static int use_palette = 1;          /* native.palette(false) stores everything as RGBA8888 (A/B and fallback) */   /* live texture RAM (pixels + palettes), for telemetry */
 
@@ -104,6 +107,24 @@ static void tex_free(Tex *t) {
 }
 static int tex_gc(lua_State *L) { tex_free((Tex *)luaL_checkudata(L, 1, "balatro.tex")); return 0; }
 
+static void texel_copy(const Tile *k, int x, int y, int from_x, int from_y) {
+    size_t rb = tile_row_bytes(k);
+    unsigned char *to = (unsigned char *)k->px + SWZ_ROW(rb, y);
+    const unsigned char *from = (const unsigned char *)k->px + SWZ_ROW(rb, from_y);
+    if (k->fmt == 0) memcpy(to + SWZ_X(x * 4), from + SWZ_X(from_x * 4), 4);
+    else if (k->fmt == 1) to[SWZ_X(x)] = from[SWZ_X(from_x)];
+    else {
+        int index = from[SWZ_X(from_x / 2)] >> (from_x & 1) * 4 & 15, shift = (x & 1) * 4;
+        unsigned char *b = &to[SWZ_X(x / 2)];
+        *b = (*b & ~(15 << shift)) | index << shift;
+    }
+}
+/* A tile is a power of 2 wide and high. A smoothed image reads half a texel beyond its last ones: those repeat its edge. */
+static void repeat_edge(const Tile *k) {
+    if (k->pw > k->w) for (int y = 0; y < k->h; y++) texel_copy(k, k->w, y, k->w - 1, y);
+    if (k->ph > k->h) for (int x = 0; x < k->w + (k->pw > k->w); x++) texel_copy(k, x, k->h, x, k->h - 1);
+}
+
 /* Pushes a Tex built from w*h RGBA8888 pixels (img stays the caller's); returns 0 and pushes nothing on out of memory. */
 static int tex_from_rgba(lua_State *L, unsigned char *img, int w, int h) {
     /* count distinct colours (alpha-0 pixels all count as one) to pick RGBA8888 / T8 / T4 */
@@ -130,7 +151,6 @@ static int tex_from_rgba(lua_State *L, unsigned char *img, int w, int h) {
     t->ntx = (w + TILE_MAX - 1) / TILE_MAX; t->nty = (h + TILE_MAX - 1) / TILE_MAX;
     t->tiles = calloc(t->ntx * t->nty, sizeof(Tile));
     if (!t->tiles) { lua_pop(L, 1); return 0; }
-    t->linear = 0;
     if (fmt) {
         t->clut = memalign(16, 256 * 4);
         if (!t->clut) { tex_free(t); lua_pop(L, 1); return 0; }
@@ -182,6 +202,7 @@ static int tex_from_rgba(lua_State *L, unsigned char *img, int w, int h) {
                 }
             }
         }
+        repeat_edge(k);
         sceKernelDcacheWritebackRange(k->px, bytes);
     }
     tex_bytes_total += t->bytes;
@@ -240,13 +261,26 @@ static int l_tex_pixel(lua_State *L) {
     return 4;
 }
 static int l_tex_filter(lua_State *L) {
-    Tex *t = luaL_checkudata(L, 1, "balatro.tex"); t->linear = lua_toboolean(L, 2); return 0;
+    Tex *t = luaL_checkudata(L, 1, "balatro.tex");
+    t->sampler = (t->sampler & ~SMOOTH) | (lua_toboolean(L, 2) ? SMOOTH_MIN : 0) | (lua_toboolean(L, 3) ? SMOOTH_MAG : 0);
+    return 0;
 }
+/* native.tex_wrap(tex, across, down): 0 clamp, 1 repeat, 2 mirroredrepeat, 3 clampzero */
+static int l_tex_wrap(lua_State *L) {
+    Tex *t = luaL_checkudata(L, 1, "balatro.tex");
+    t->wrap[0] = luaL_checkinteger(L, 2); t->wrap[1] = luaL_checkinteger(L, 3);
+    t->sampler &= SMOOTH;
+    if (t->tiles && t->ntx == 1 && t->wrap[0] == WRAP_REPEAT && t->w == t->tiles[0].pw) t->sampler |= REPEAT_S;
+    if (t->tiles && t->nty == 1 && t->wrap[1] == WRAP_REPEAT && t->h == t->tiles[0].ph) t->sampler |= REPEAT_T;
+    return 0;
+}
+
+static inline int whole(float v) { int i = (int)v; return i - (v < i); }   /* floor */
 
 /* ------------------------------------------------------------------ drawing */
 typedef struct { float u, v; unsigned int color; float x, y, z; } VertT;
 
-static int bound_linear = -1;
+static int bound_sampler = -1;
 static int tex_mode_on = 0;
 
 static unsigned pack_color(lua_State *L, int i) {
@@ -254,7 +288,7 @@ static unsigned pack_color(lua_State *L, int i) {
     #define C8(v) ((unsigned)((v) < 0 ? 0 : (v) > 1 ? 255 : (v) * 255.0f + 0.5f))
     return (C8(a) << 24) | (C8(b) << 16) | (C8(g) << 8) | C8(r);
 }
-static void bind_tile(const Tile *k, int linear) {
+static void bind_tile(const Tile *k, int sampler) {
     if (!tex_mode_on) { sceGuEnable(GU_TEXTURE_2D); tex_mode_on = 1; }
     if (bound_px != k->px) {
         if (k->fmt) {
@@ -265,9 +299,10 @@ static void bind_tile(const Tile *k, int linear) {
         sceGuTexFlush();
         bound_px = k->px;
     }
-    if (bound_linear != linear) {
-        sceGuTexFilter(linear ? GU_LINEAR : GU_NEAREST, linear ? GU_LINEAR : GU_NEAREST);
-        bound_linear = linear;
+    if (bound_sampler != sampler) {
+        sceGuTexFilter(sampler & SMOOTH_MIN ? GU_LINEAR : GU_NEAREST, sampler & SMOOTH_MAG ? GU_LINEAR : GU_NEAREST);
+        sceGuTexWrap(sampler & REPEAT_S ? GU_REPEAT : GU_CLAMP, sampler & REPEAT_T ? GU_REPEAT : GU_CLAMP);
+        bound_sampler = sampler;
     }
 }
 /* ---- draw batching: consecutive quads/polygons with the same texture (or untextured) go out as one
@@ -281,7 +316,7 @@ typedef struct { uint32_t uv, color, xy, z; } VertG;   /* 16 bit pairs, u and x 
 #define GLYPH_CHUNK 1024
 static VertG *bg = NULL; static int nbg = 0, bg_cap = 0;
 static Tile bg_tile;
-static Tile bt_tile; static int bt_linear = -1;
+static Tile bt_tile; static int bt_sampler = -1;
 static void poly_begin(void) { if (tex_mode_on) { sceGuDisable(GU_TEXTURE_2D); tex_mode_on = 0; } }
 /* A flip is latched for the next vsync, so until then the buffer this frame draws into is still on the screen. */
 static unsigned flip_vcount; static int flip_pending = 0;
@@ -293,7 +328,7 @@ static void wait_flip(void) {
 static void flush_batch(void) {
     if ((nbt || nbc || nbg) && !cur_target) wait_flip();
     if (nbt) {
-        bind_tile(&bt_tile, bt_linear);
+        bind_tile(&bt_tile, bt_sampler);
         sceGuDrawArray(GU_TRIANGLES, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D, nbt, 0, bt);
         bt += nbt; bt_cap -= nbt; nbt = 0;
     }
@@ -318,15 +353,15 @@ static inline VertG *glyph_reserve(const Tile *k) {
     return bg;
 }
 /* returns space for n textured vertices of tile k; the caller fills them and then does nbt += n */
-static VertT *tex_reserve(const Tile *k, int linear, int n) {
+static VertT *tex_reserve(const Tile *k, int sampler, int n) {
     if (nbc || nbg) flush_batch();
-    if (nbt && (bt_tile.px != k->px || bt_linear != linear)) flush_batch();
+    if (nbt && (bt_tile.px != k->px || bt_sampler != sampler)) flush_batch();
     if (nbt + n > bt_cap) {
         flush_batch();
         int cap = n > BATCH_CHUNK ? n : BATCH_CHUNK;
         bt = sceGuGetMemory(cap * sizeof(VertT)); bt_cap = cap;
     }
-    bt_tile = *k; bt_linear = linear;
+    bt_tile = *k; bt_sampler = sampler;
     return bt + nbt;
 }
 static VertC *col_reserve(int n) {
@@ -339,9 +374,9 @@ static VertC *col_reserve(int n) {
     return bc + nbc;
 }
 /* quad of tile region [ix0,ix1)x[iy0,iy1) in tile-pixel coords; local coords lx,ly offset from region origin. */
-static void emit_quad(const Tile *k, int linear, float ix0, float iy0, float ix1, float iy1,
+static void emit_quad(const Tile *k, int sampler, float ix0, float iy0, float ix1, float iy1,
                       float lx0, float ly0, float lx1, float ly1, const float *m, unsigned col) {
-    VertT *v = tex_reserve(k, linear, 6);
+    VertT *v = tex_reserve(k, sampler, 6);
     /* GU_TRANSFORM_2D (through mode): UVs are in texels, not normalized */
     float xs[4] = {lx0, lx1, lx0, lx1}, ys[4] = {ly0, ly0, ly1, ly1};
     float us[4] = {ix0, ix1, ix0, ix1}, vs[4] = {iy0, iy0, iy1, iy1};
@@ -493,15 +528,74 @@ unsigned eng_color(float r, float g, float b, float a) { return pack4(cur_r * r,
 void eng_tex_size(const Tex *t, float *w, float *h) { *w = t->w; *h = t->h; }
 
 /* the part of the texture in rect (x, y, w, h), one quad per tile it touches */
+/* ---- a region that leaves its texture. Along each axis it falls into spans: u0 to u1 in the texture, p0 to p1 in the region. */
+typedef struct { float u0, u1, p0, p1; } Span;
+#define SPANS 256
+static int spans(int wrap, float from, float to, float size, Span *out) {
+    int n = 0;
+    if (wrap == WRAP_CLAMP || wrap == WRAP_ZERO) {
+        int clamp = wrap == WRAP_CLAMP;
+        float in0 = from > 0 ? from : 0, in1 = to < size ? to : size;
+        if (clamp && from < 0) out[n++] = (Span){ 0.5f, 0.5f, 0, (to < 0 ? to : 0) - from };
+        if (in1 > in0) out[n++] = (Span){ in0, in1, in0 - from, in1 - from };
+        if (clamp && to > size) out[n++] = (Span){ size - 0.5f, size - 0.5f, (from > size ? from : size) - from, to - from };
+        return n;
+    }
+    int cell = whole(from / size);
+    for (float at = from; at < to && n < SPANS; cell++, n++) {
+        float start = cell * size, end = start + size < to ? start + size : to;
+        int flip = wrap == WRAP_MIRROR && (cell & 1);
+        out[n] = (Span){ flip ? start + size - at : at - start, flip ? start + size - end : end - start, at - from, end - from };
+        at = end;
+    }
+    return n;
+}
+/* the part of a span in the tile from t0 to t1, or 0 */
+static int span_cut(const Span *s, float t0, float t1, Span *out) {
+    if (s->u0 == s->u1) { *out = *s; return s->u0 >= t0 && s->u0 < t1; }
+    int flip = s->u0 > s->u1;
+    float low = flip ? s->u1 : s->u0, high = flip ? s->u0 : s->u1;
+    if (low < t0) low = t0;
+    if (high > t1) high = t1;
+    if (high <= low) return 0;
+    float p0 = flip ? s->p0 + s->u0 - high : s->p0 + low - s->u0;
+    *out = (Span){ flip ? high : low, flip ? low : high, p0, p0 + high - low };
+    return 1;
+}
+/* Texel on pixel there is nothing to smooth, and the GE is a little off when it tries. */
+static inline int sampler_for(const Tex *t, float sx, float sy, const float *m) {
+    int sampler = t->sampler & SMOOTH;
+    return sampler && m[0] == 1 && m[1] == 0 && m[2] == 0 && m[3] == 1 && m[4] == (int)m[4] && m[5] == (int)m[5] && sx == (int)sx && sy == (int)sy ? 0 : sampler;
+}
+static void draw_outside(const Tex *t, float sx, float sy, float ex, float ey, const float *m, unsigned col) {
+    static Span across[SPANS], down[SPANS];
+    if (!(ex > sx && ey > sy)) return;
+    float far = 512;   /* how far from the texture the GE may look by itself */
+    int all = REPEAT_S | REPEAT_T, sampler = sampler_for(t, sx, sy, m);
+    if ((t->sampler & all) == all && ex - sx <= far && ey - sy <= far) {
+        float u = sx - whole(sx / t->w) * t->w, v = sy - whole(sy / t->h) * t->h;
+        emit_quad(&t->tiles[0], sampler | all, u, v, u + ex - sx, v + ey - sy, 0, 0, ex - sx, ey - sy, m, col);
+        return;
+    }
+    int nx = spans(t->wrap[0], sx, ex, t->w, across), ny = spans(t->wrap[1], sy, ey, t->h, down);
+    for (int j = 0; j < ny; j++) for (int i = 0; i < nx; i++) for (int n = 0; n < t->ntx * t->nty; n++) {
+        const Tile *k = &t->tiles[n];
+        Span a, b;
+        if (span_cut(&across[i], k->x0, k->x0 + k->w, &a) && span_cut(&down[j], k->y0, k->y0 + k->h, &b))
+            emit_quad(k, sampler, a.u0 - k->x0, b.u0 - k->y0, a.u1 - k->x0, b.u1 - k->y0, a.p0, b.p0, a.p1, b.p1, m, col);
+    }
+}
 void eng_draw_region(const Tex *t, const float *rect, const float *m, unsigned col) {
     if (suppress_draw || !t->tiles) return;
     float sx = rect[0], sy = rect[1], ex = sx + rect[2], ey = sy + rect[3];
+    if (sx < 0 || sy < 0 || ex > t->w || ey > t->h) { draw_outside(t, sx, sy, ex, ey, m, col); return; }
+    int sampler = sampler_for(t, sx, sy, m);
     for (int i = 0, n = t->ntx * t->nty; i < n; i++) {
         const Tile *k = &t->tiles[i];
         float tx0 = k->x0, ty0 = k->y0, tx1 = k->x0 + k->w, ty1 = k->y0 + k->h;
         float ix0 = sx > tx0 ? sx : tx0, iy0 = sy > ty0 ? sy : ty0, ix1 = ex < tx1 ? ex : tx1, iy1 = ey < ty1 ? ey : ty1;
         if (ix1 <= ix0 || iy1 <= iy0) continue;
-        emit_quad(k, t->linear, ix0 - tx0, iy0 - ty0, ix1 - tx0, iy1 - ty0, ix0 - sx, iy0 - sy, ix1 - sx, iy1 - sy, m, col);
+        emit_quad(k, sampler, ix0 - tx0, iy0 - ty0, ix1 - tx0, iy1 - ty0, ix0 - sx, iy0 - sy, ix1 - sx, iy1 - sy, m, col);
     }
 }
 
@@ -558,7 +652,7 @@ static int l_draw_mesh(lua_State *L) {
     if (used >= 3) ntri = (mode == 3) ? used / 3 : used - 2;
     if (ntri > 0) {
         if (t) {
-            VertT *v = tex_reserve(&t->tiles[0], t->linear, ntri * 3);
+            VertT *v = tex_reserve(&t->tiles[0], t->sampler, ntri * 3);
             for (int i = 0; i < ntri; i++) {
                 if (mode == 3) { v[3 * i] = pv[3 * i]; v[3 * i + 1] = pv[3 * i + 1]; v[3 * i + 2] = pv[3 * i + 2]; }
                 else if (mode == 2) { v[3 * i] = pv[i]; v[3 * i + 1] = pv[i + 1]; v[3 * i + 2] = pv[i + 2]; }
@@ -621,13 +715,21 @@ void eng_scissor(const int *box) {
 }
 void eng_blend(const EngBlend *b) { flush_batch(); blend = *b; blend_apply(); }
 
+/* native.color_mask(r, g, b, a): the channels drawing changes */
+static int l_color_mask(lua_State *L) {
+    unsigned keep = 0;
+    for (int i = 0; i < 4; i++) if (!lua_toboolean(L, i + 1)) keep |= 0xFFu << i * 8;
+    flush_batch();
+    sceGuPixelMask(keep);
+    return 0;
+}
 static int l_begin(lua_State *L) {
     (void)L;
     trace("begin");
     sceGuStart(GU_DIRECT, gu_list);
     batch_reset();
     cur_target = NULL; no_target = 0;
-    bound_px = NULL; bound_clut = NULL; bound_linear = -1; tex_mode_on = 0;
+    bound_px = NULL; bound_clut = NULL; bound_sampler = -1; tex_mode_on = 0;
     sceGuDisable(GU_TEXTURE_2D);   /* the GPU keeps the enable bit across frames: make it match tex_mode_on */
     state_apply();
     return 0;
@@ -641,7 +743,7 @@ static int l_canvas_new(lua_State *L) {
     if (!off) { lua_pushnil(L); lua_pushstring(L, "out of VRAM"); return 2; }
     Tex *t = lua_newuserdata(L, sizeof(Tex)); memset(t, 0, sizeof *t);
     luaL_getmetatable(L, "balatro.tex"); lua_setmetatable(L, -2);
-    t->w = w; t->h = h; t->ntx = t->nty = 1; t->linear = 0; t->vram_off = off;
+    t->w = w; t->h = h; t->ntx = t->nty = 1; t->vram_off = off;
     t->tiles = calloc(1, sizeof(Tile));
     if (!t->tiles) { t->vram_off = 0; vram_free(off); lua_pushnil(L); lua_pushstring(L, "out of memory"); return 2; }
     Tile *k = &t->tiles[0];
@@ -761,6 +863,7 @@ typedef struct { int a, b; float k; } Kern;   /* b 0: free */
 typedef struct Font {
     unsigned char *data; stbtt_fontinfo info;
     float size, lscale, ascent, descent, lineh, line1;   /* lineh: the step to the next line, line1 without setLineHeight */
+    int pixelated;                                        /* not smoothed: text drawn larger shows the pixels of its own size */
     const Tex *image;                                     /* an image font; its environment keeps the texture alive */
     int hash, shift;                                      /* places in glyphs, and 32 minus the bits of that */
     Page *pages; int npages; Glyph *glyphs; Kern *kern;   /* kern NULL: the font has no kerning, or no memory */
@@ -962,10 +1065,16 @@ static int l_font_line_height(lua_State *L) {
     text_forget(f);
     return 0;
 }
+/* native.font_filter(font, smooth) */
+static int l_font_filter(lua_State *L) {
+    Font *f = luaL_checkudata(L, 1, "balatro.font");
+    f->pixelated = !lua_toboolean(L, 2);
+    text_forget(f);
+    return 0;
+}
 /* How glyphs go to the screen under a matrix. They are rasterized at the size they are drawn at. Upright text then maps one texel
    to one pixel, on whole pixels; turned, stretched or very large text is filtered. */
-typedef struct { float m[6]; unsigned color; int size, crisp, tw, th, left, top; float k; } Pen;   /* left, top: m[4], m[5] in whole pixels */
-static inline int whole(float v) { int i = (int)v; return i - (v < i); }   /* floor */
+typedef struct { float m[6]; unsigned color; int size, crisp, sampler, tw, th, left, top; float k; } Pen;   /* left, top: m[4], m[5] in whole pixels */
 static void pen_set(Pen *p, const Font *f, const float *m, unsigned color) {
     p->tw = cur_target ? cur_target->w : SCR_W; p->th = cur_target ? cur_target->h : SCR_H;
     if (f->image) {
@@ -974,10 +1083,12 @@ static void pen_set(Pen *p, const Font *f, const float *m, unsigned color) {
         return;
     }
     float sx = sqrtf(m[0] * m[0] + m[1] * m[1]), sy = sqrtf(m[2] * m[2] + m[3] * m[3]), px = f->size * sy;
+    if (f->pixelated && sy > 1.06f) px = f->size;
     int q = glyph_size(px);
+    p->sampler = f->pixelated && fabsf(f->size - q) <= 0.5f ? 0 : SMOOTH;   /* a glyph that is not of the font's size is always smoothed */
     memcpy(p->m, m, sizeof p->m); p->color = color; p->size = q; p->k = f->size / q;
     p->crisp = m[0] > 0 && m[3] > 0 && fabsf(m[1]) < 0.02f * sx && fabsf(m[2]) < 0.02f * sy
-        && fabsf(sx - sy) < 0.06f * sy && fabsf(px - q) <= 0.06f * px + 0.5f;
+        && fabsf(sx - sy) < 0.06f * sy && fabsf(f->size * sy - q) <= 0.06f * px + 0.5f;
     if (p->crisp) {   /* the origin of a text goes to a whole pixel, so its glyphs keep their distances wherever it is */
         if (fabsf(m[4]) < 8192 && fabsf(m[5]) < 8192) { p->left = whole(m[4] + 0.5f); p->top = whole(m[5] + 0.5f); }
         else p->left = p->top = 32000;
@@ -1016,7 +1127,7 @@ static inline void row_end(const Row *r) { if (r->v) nbg = r->v - bg; }
 static void put_filtered(const Pen *p, const Font *f, const Glyph *g, float pen, float base) {
     if (g->page < 0) return;
     float x = pen + g->xoff * p->k, y = base + g->yoff * p->k;
-    emit_quad(&f->pages[g->page].tile, 1, g->u, g->v, g->u + g->w, g->v + g->h, x, y, x + g->w * p->k, y + g->h * p->k, p->m, p->color);
+    emit_quad(&f->pages[g->page].tile, p->sampler, g->u, g->v, g->u + g->w, g->v + g->h, x, y, x + g->w * p->k, y + g->h * p->k, p->m, p->color);
 }
 /* A glyph of an image font. At its own size and on whole pixels it is a sprite like those above, otherwise a part of the image. */
 static void put_image(const Pen *p, const Font *f, const Glyph *g, float pen, float base) {
@@ -1395,11 +1506,11 @@ void engine_gu_init(void) {
 
 int physics_open(lua_State *L);   /* src/physics/love.cpp */
 static const luaL_Reg funcs[] = {
-    {"image_load", l_image_load}, {"image_from_rgba", l_image_from_rgba}, {"tex_filter", l_tex_filter}, {"tex_pixel", l_tex_pixel}, {"draw", l_draw}, {"draw_mesh", l_draw_mesh}, {"b64encode", l_b64encode}, {"b64decode", l_b64decode}, {"set_color", l_set_color}, {"get_color", l_get_color}, {"stack_methods", l_stack_methods},
+    {"image_load", l_image_load}, {"image_from_rgba", l_image_from_rgba}, {"tex_filter", l_tex_filter}, {"tex_wrap", l_tex_wrap}, {"color_mask", l_color_mask}, {"tex_pixel", l_tex_pixel}, {"draw", l_draw}, {"draw_mesh", l_draw_mesh}, {"b64encode", l_b64encode}, {"b64decode", l_b64decode}, {"set_color", l_set_color}, {"get_color", l_get_color}, {"stack_methods", l_stack_methods},
     {"prep_draw", l_prep_draw}, {"origin", l_origin}, {"reset_stack", l_reset_stack}, {"translate", l_translate}, {"scale", l_scale}, {"rotate", l_rotate},
     {"stack_depth", l_stack_depth}, {"shear", l_shear}, {"get_matrix", l_get_matrix}, {"set_matrix", l_set_matrix}, {"mul_matrix", l_mul_matrix}, {"transform_point", l_transform_point}, {"inverse_transform_point", l_inverse_transform_point},
     {"begin_frame", l_begin}, {"clear", l_clear}, {"end_frame", l_end},
-    {"font_load", l_font_load}, {"font_image", l_font_image}, {"font_line_height", l_font_line_height}, {"font_width", l_font_width}, {"font_has", l_font_has}, {"font_draw", l_font_draw}, {"font_wrap", l_font_wrap},
+    {"font_load", l_font_load}, {"font_image", l_font_image}, {"font_line_height", l_font_line_height}, {"font_filter", l_font_filter}, {"font_width", l_font_width}, {"font_has", l_font_has}, {"font_draw", l_font_draw}, {"font_wrap", l_font_wrap},
     {"pad", l_pad}, {"time", l_time}, {"sleep", l_sleep}, {"mem", l_mem}, {"heap", l_heap}, {"tex_mem", l_texmem}, {"canvas_new", l_canvas_new}, {"canvas_set", l_canvas_set}, {"suppress", l_suppress}, {"canvas_pixel", l_canvas_pixel}, {"palette", l_palette}, {"cpu", l_cpu}, {"fpu_traps", l_fpu_traps}, {"exit", l_exit},
     {"listdir", l_listdir}, {"stat", l_stat}, {"mkdir", l_mkdir}, {"remove", l_remove},
     {"physics", physics_open}, {"png_encode", l_png_encode}, {"screen_rgba", l_screen_rgba}, {"exit_wanted", l_exit_wanted}, {NULL, NULL}

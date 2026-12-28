@@ -78,6 +78,7 @@ local done, err = xpcall(function()
     object_cases = dofile("object_cases.lua")
     physics_cases = dofile("physics_cases.lua")
     picture_cases = dofile("picture_cases.lua")
+    state_cases = dofile("state_cases.lua")
     dofile("cases.lua")
 end, function(e) return debug.traceback(tostring(e), 2) end)
 if not done then out("CRASH " .. tostring(err)) end

@@ -107,12 +107,17 @@ function g.setPointSize(size) st.pointSize = size or 1; N.point_size(st.pointSiz
 function g.getPointSize() return st.pointSize end
 do
     local reset = g.reset
-    function g.reset() reset(); g.setLineStyle("smooth"); g.setLineJoin("miter"); g.setPointSize(1) end
+    function g.reset()
+        reset(); g.setLineStyle("smooth"); g.setLineJoin("miter"); g.setPointSize(1); g.setWireframe(false); g.setColorMask()
+        g.setDepthMode(); g.setMeshCullMode("none"); g.setFrontFaceWinding("ccw"); g.setStencilTest(); g.setDefaultMipmapFilter("linear")
+    end
 end
 function g.setWireframe(b) st.wireframe = b and true or false end
 function g.isWireframe() return st.wireframe end
 function g.setColorMask(r, gr, b, a)
-    if r == nil then st.mask = { true, true, true, true } else st.mask = { r and true or false, gr and true or false, b and true or false, a and true or false } end
+    if r == nil then r, gr, b, a = true, true, true, true end
+    st.mask = { r and true or false, gr and true or false, b and true or false, a and true or false }
+    N.color_mask(r, gr, b, a)
 end
 function g.getColorMask() return st.mask[1], st.mask[2], st.mask[3], st.mask[4] end
 function g.setDepthMode(mode, write) st.depthMode = mode or "always"; st.depthWrite = write and true or false end

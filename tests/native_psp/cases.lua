@@ -249,6 +249,7 @@ describe("graphics drawing", function()
         local f = g.newFont(12); g.setFont(f)
         local d = love.image.newImageData(8, 8); d:mapPixel(function(x, y) return (x + 1) / 8, 1, (y + 1) / 8, 1 end)
         local img, quad = g.newImage(d), g.newQuad(2, 2, 5, 4, 8, 8)
+        img:setFilter("nearest")
         local place = { 40, 30, 0.3, 3, 2, 1, 2, 0.4, 0.1 }
         local tr = love.math.newTransform():setTransformation(unpack(place))
         local t, batch, mesh = g.newText(f, "Text"), g.newSpriteBatch(img), g.newMesh({ { 0, 0 }, { 9, 0 }, { 9, 9 } })
@@ -1106,6 +1107,8 @@ describe("physics", function()
     it("require finds the module", function() eq(require("love.physics"), love.physics) end)
 end)
 
+describe("state", function() if not N.PICTURES then N.reset_pool() end; state_cases(it) end)
+
 describe("pictures", function()
     if N.PICTURES then picture_cases(it) end   -- the mock draws nothing
 end)
@@ -1288,6 +1291,7 @@ describe("ImageFont", function()
     it("glyphs stand side by side, a new line below, a gap for the extra spacing", function()
         if not N.PICTURES then return end
         local f, wide = g.newImageFont("imgfont.png", "ab"), g.newImageFont("imgfont.png", "ab", 2)
+        f:setFilter("nearest")
         picture(function()
             g.setFont(f); g.print("ab\nb", 10, 20); g.print("zaz", 40, 20); g.printf("ab", 60, 20, 25, "right")
             g.print("ab", 100, 20, 0, 2, 2); g.print("a", 130, 20, 0, 1, 1, 3, 0); g.print("ab", 200.5, 40.25)

@@ -71,7 +71,8 @@ defined, so calling it errors.
 | setTextureInset / getTextureInset *(wrapper extension)* | ✓ | ✓ | ✓ whole texels | none on the draw | ✓ whole texels |
 | newCanvas / setCanvas / getCanvas | stub: draws go to the screen, drawing the Canvas does nothing | stub | stub | stub | stub |
 | newShader / setShader / getShader | stub | stub | stub | stub | stub |
-| newSpriteBatch | ✓ every method but `attachAttribute`, `addLayer`, `setLayer` | ✓ | ✓ | ✓ | ✓ |
+| newArrayImage / drawLayer / SpriteBatch:addLayer / setLayer | ✓ a texture per layer | ✓ | ✓ | ✓ | ✓ |
+| newSpriteBatch | ✓ every method but `attachAttribute` | ✓ | ✓ | ✓ | ✓ |
 | newText / newTextBatch | ✓ | ✓ | ✓ | ✓ | ✓ |
 | newParticleSystem | ✓ every method of LÖVE 11 | ✓ | ✓ | ✓ | ✓ |
 | newMesh | keeps and reads back everything, draws nothing | same | same | same | same |
@@ -130,7 +131,7 @@ integers, so a bare handle would raise on any method call.
 | getWrap / setWrap | tracked | no SDK samples outside a quad |
 | getMipmapFilter / setMipmapFilter | no mipmaps (`nil` / no-op) | |
 | getTextureType / getFormat / isCompressed / isReadable / getMipmapCount | `"2d"` / `"rgba8"` / false / true / 1 | |
-| replacePixels | no-op | |
+| replacePixels | no-op; whole or in part on the native PSP backend | |
 | release | ✓ true once | LPP and 3DS free the texture (`Graphics.freeImage`) |
 
 ---
@@ -433,13 +434,13 @@ records its usual emulator and the areas it gets wrong in
   backend, but only the native PSP backend draws it (`native.draw_mesh`: position, texture coordinates and colour; single-tile textures up to
   512x512). No other SDK here gives Lua arbitrary vertices.
 - **`love.physics`** exists only on the native PSP backend, where LÖVE's Box2D is part of the engine. Elsewhere it is `nil`.
-- **Not there on any backend**: `love.video`, array, cube and volume images (`drawLayer`), `drawInstanced`
-  and the rasterizers of `love.font`.
+- **Not there on any backend**: `love.video`, cube and volume images, and the rasterizers of `love.font`.
+- **`drawInstanced`** draws the mesh as often as asked, every instance in the same place: telling them apart takes a vertex shader.
 - **ImageFont** exists only on the native PSP backend (`love.graphics.newImageFont` from a filename, an Image or an
   ImageData; `native.font_image` finds the glyph columns from the top row, whose first pixel is the spacer colour). It works wherever a
   font file does: `printf`, `"justify"`, coloured text, `Text`, `setLineHeight`. Spacer
   coloured pixels below the top row are drawn as they are, not made transparent, and an unknown character has no glyph.
-  `ImageData` works there for files and blank images: `love.image.newImageData(w, h)`, `getPixel`, `setPixel`, `mapPixel`, and `newImage(imageData)`, which uploads a copy, so later edits do not change the Image. Four bytes per pixel, in the engine (`native/src/pixels.c`). `clone`, `paste` (clipped to both images) and `getFormat` (always `rgba8`), `getString` (RGBA bytes) and `encode("png", filename)` work; `encode` goes through `native.png_encode` (C, zlib) and accepts only `png`. `love.graphics.captureScreenshot(filename | callback)` also exists there: at the next `present` it reads the finished frame from VRAM (`native.screen_rgba`, after `sceDisplayGetFrameBuf` names the displayed buffer), then writes a PNG to the save directory or hands the callback an ImageData; a `Channel` target is not supported. Verified only in PPSSPP with its software renderer on: the hardware renderer does not write frames back to emulated VRAM, so a CPU read there returns stale frames.
+  `ImageData` works there for files (PNG, JPEG, BMP, TGA; also from a File or a Data), RGBA bytes and blank images: `love.image.newImageData(w, h)`, `getPixel`, `setPixel`, `mapPixel`, and `newImage(imageData)`, which uploads a copy, so later edits do not change the Image. Four bytes per pixel, in the engine (`native/src/pixels.c`). `clone`, `paste` (clipped to both images) and `getFormat` (always `rgba8`), `getString` (RGBA bytes) and `encode("png", filename)` work; `encode` goes through `native.png_encode` (C, zlib) and accepts only `png`. `love.graphics.captureScreenshot(filename | callback)` also exists there: at the next `present` it reads the finished frame from VRAM (`native.screen_rgba`, after `sceDisplayGetFrameBuf` names the displayed buffer), then writes a PNG to the save directory or hands the callback an ImageData; a `Channel` target is not supported. Verified only in PPSSPP with its software renderer on: the hardware renderer does not write frames back to emulated VRAM, so a CPU read there returns stale frames.
 - **Rotation** in the transform stack turns what is drawn but not the positions
   that follow it: the stack keeps an offset, a 2x2 matrix (scale and shear) and an angle per level.
   `shear` slants shapes, lines and points; images and text only move.

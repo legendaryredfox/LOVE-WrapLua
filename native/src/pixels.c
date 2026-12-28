@@ -6,7 +6,8 @@
  *
  * All of these take the object: pixels_get(d, x, y) -> r, g, b, a; pixels_set(d, x, y, r, g, b, a), or a table of them;
  * pixels_map(d, fn [, x, y, w, h]); pixels_paste(d, source, dx, dy [, sx, sy, sw, sh]); pixels_string(d) -> the bytes;
- * pixels_load(d, bytes); pixels_canvas(d, canvas texture, x, y), which copies the part of the canvas that starts there; pixels_texture(d) -> a texture with a copy of them, or nil. Colours are 0 to 1. */
+ * pixels_load(d, bytes); pixels_canvas(d, canvas texture, x, y), which copies the part of the canvas that starts there; pixels_texture(d) -> a texture with a copy of them, or nil;
+ * tex_write(texture, d, x, y, own) -> the texture with d written over it from (x, y) on, a new one unless own says that an earlier call made it. Colours are 0 to 1. */
 #define LUA_CORE
 #include <stdint.h>
 #include <string.h>
@@ -169,9 +170,21 @@ static int l_texture(lua_State *L) {
     return p->w > 0 && p->h > 0 ? eng_tex_new(L, (unsigned char *)p->px, p->w, p->h) : 0;
 }
 
+static int l_tex_write(lua_State *L) {
+    struct Tex *t = luaL_checkudata(L, 1, "balatro.tex");
+    int x = luaL_checkinteger(L, 3), y = luaL_checkinteger(L, 4), made = lua_toboolean(L, 5);
+    const Pixels *p = own(L, 2);
+    if (!made) {
+        if (!eng_tex_unpack(L, t)) return 0;
+        t = lua_touserdata(L, -1);
+    } else lua_pushvalue(L, 1);
+    eng_tex_write(t, x, y, p->w, p->h, p->px);
+    return 1;
+}
+
 static const luaL_Reg funcs[] = {
     {"pixels_get", l_get}, {"pixels_set", l_set}, {"pixels_map", l_map}, {"pixels_paste", l_paste}, {"pixels_string", l_string}, {"pixels_load", l_load},
-    {"pixels_texture", l_texture}, {"pixels_canvas", l_canvas}, {NULL, NULL}
+    {"pixels_texture", l_texture}, {"pixels_canvas", l_canvas}, {"tex_write", l_tex_write}, {NULL, NULL}
 };
 /* with the module table on top of the stack, after "balatro.tex" exists */
 void pixels_register(lua_State *L) {

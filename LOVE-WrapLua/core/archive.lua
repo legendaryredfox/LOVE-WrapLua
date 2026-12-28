@@ -68,7 +68,7 @@ function lv1lua.core.openArchive(read)
     if not tail or #tail < END_SIZE then return nil end
     local at = tail:sub(1, 4) == "PK\5\6" and 1
     if not at then
-        tail = read(nil, nil, END_SIZE + COMMENT_MAX)
+        tail = read(nil, nil, END_SIZE + COMMENT_MAX) or ""
         for i = #tail - END_SIZE + 1, 1, -1 do
             if tail:byte(i) == 80 and tail:sub(i, i + 3) == "PK\5\6" then at = i; break end
         end

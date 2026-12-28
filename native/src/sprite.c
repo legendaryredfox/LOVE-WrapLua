@@ -10,6 +10,7 @@
  * native.batch_new() returns the storage of a batch. The rest take the batch object, a table that holds it in _batch and the
  * texture's object in _image: batch_add(sb, [quad,] x, y, r, sx, sy, ox, oy) -> index, batch_set(sb, index, ...),
  * batch_clear(sb), batch_count(sb), batch_color(sb [, r, g, b, a]), batch_range(sb, first, count) with 0 for all, batch_draw(sb, x, y, r, sx, sy, ox, oy), batch_release(sb).
+ * Over an array image, whose _layers are Image objects: batch_add_layer(sb, layer, [quad,] ...) -> index, batch_set_layer(sb, index, layer, [quad,] ...).
  * native.draw_calls() returns the sprites drawn since the last call, those of a batch or a ParticleSystem included. */
 #define LUA_CORE
 #include <stdlib.h>
@@ -19,8 +20,8 @@
 #include "luafield.h"
 #include "sprite.h"
 
-enum { K_tex, K_x, K_y, K_w, K_h, K_batch, K_image, K_text, K_COUNT };
-static const char *const key_names[K_COUNT] = { "_tex", "x", "y", "w", "h", "_batch", "_image", "_text" };
+enum { K_tex, K_x, K_y, K_w, K_h, K_batch, K_image, K_text, K_layers, K_COUNT };
+static const char *const key_names[K_COUNT] = { "_tex", "x", "y", "w", "h", "_batch", "_image", "_text", "_layers" };
 static TString *K[K_COUNT];
 
 static const Table *tex_meta, *batch_meta;
@@ -78,7 +79,7 @@ static int l_draw_object(lua_State *L) {
 }
 
 /* ---- SpriteBatch */
-typedef struct { float rect[4], m[6], color[4]; int whole, colored; } Sprite;   /* whole: the texture's full size when it is drawn */
+typedef struct { float rect[4], m[6], color[4]; int whole, colored, layer; } Sprite;   /* whole: the texture's full size when it is drawn; layer 0: a plain image */
 typedef struct { Sprite *s; int n, cap; float color[4]; int colored, first, count; } Batch;   /* first 0: draw every sprite */
 
 static int l_batch_new(lua_State *L) {
@@ -100,18 +101,19 @@ static Batch *batch_arg(lua_State *L) {
     if (!ttisuserdata(v) || uvalue(v)->metatable != batch_meta) luaL_argerror(L, 1, "SpriteBatch expected");
     return (Batch *)(rawuvalue(v) + 1);
 }
-static void sprite_from(lua_State *L, const Batch *b, int i, Sprite *s) {
+static void sprite_from(lua_State *L, const Batch *b, int i, int layer, Sprite *s) {
     const TValue *q = arg_at(L, i);
     s->whole = !ttistable(q) || ttisnil(field(hvalue(q), K[K_x]));   /* a table without x is a Transform */
     if (!s->whole) eng_quad_rect(L, hvalue(q), i++, s->rect);
     eng_local(L, i, s->m);
     s->colored = b->colored;
+    s->layer = layer;
     memcpy(s->color, b->color, sizeof s->color);
 }
-static int l_batch_add(lua_State *L) {
+static int batch_append(lua_State *L, int arg, int layer) {
     Batch *b = batch_arg(L);
     Sprite s;
-    sprite_from(L, b, 2, &s);
+    sprite_from(L, b, arg, layer, &s);
     if (b->n == b->cap) {
         int cap = b->cap ? b->cap * 2 : 64;
         Sprite *grown = realloc(b->s, (size_t)cap * sizeof(Sprite));
@@ -123,16 +125,20 @@ static int l_batch_add(lua_State *L) {
     lua_pushinteger(L, b->n);
     return 1;
 }
-static int l_batch_set(lua_State *L) {
+static int l_batch_add(lua_State *L) { return batch_append(L, 2, 0); }
+static int l_batch_add_layer(lua_State *L) { return batch_append(L, 3, luaL_checkinteger(L, 2)); }
+static int batch_replace(lua_State *L, int arg, int layer) {
     Batch *b = batch_arg(L);
     if (lua_type(L, 2) != LUA_TNUMBER) return 0;
     lua_Number id = lua_tonumber(L, 2);
     if (id < 1 || id > b->n) return 0;
     Sprite s;
-    sprite_from(L, b, 3, &s);
+    sprite_from(L, b, arg, layer, &s);
     b->s[(int)id - 1] = s;
     return 0;
 }
+static int l_batch_set(lua_State *L) { return batch_replace(L, 3, 0); }
+static int l_batch_set_layer(lua_State *L) { return batch_replace(L, 4, luaL_checkinteger(L, 3)); }
 static int l_batch_clear(lua_State *L) { batch_arg(L)->n = 0; return 0; }
 static int l_batch_release(lua_State *L) {
     Batch *b = batch_arg(L);
@@ -163,19 +169,25 @@ static int l_batch_draw(lua_State *L) {
     eng_tex_size(t, &full[2], &full[3]);
     unsigned plain = eng_color(1, 1, 1, 1);
     int from = b->first > 0 ? b->first - 1 : 0, to = b->first > 0 && b->count < b->n - from ? from + b->count : b->n;
+    const TValue *layers = field(hvalue(image), K[K_layers]);
     if (to > from) calls += to - from;
     for (int i = from; i < to; i++) {
         const Sprite *s = &b->s[i];
         const float *l = s->m;
         float m[6] = { at[0] * l[0] + at[2] * l[1], at[1] * l[0] + at[3] * l[1], at[0] * l[2] + at[2] * l[3], at[1] * l[2] + at[3] * l[3],
             at[0] * l[4] + at[2] * l[5] + at[4], at[1] * l[4] + at[3] * l[5] + at[5] };
+        if (s->layer) {
+            const TValue *layer = ttistable(layers) ? luaH_getnum(hvalue(layers), s->layer) : luaO_nilobject;
+            t = ttistable(layer) ? eng_tex_of(hvalue(layer)) : NULL;
+            if (!t) continue;
+        }
         eng_draw_region(t, s->whole ? full : s->rect, m, s->colored ? eng_color(s->color[0], s->color[1], s->color[2], s->color[3]) : plain);
     }
     return 0;
 }
 
 static const luaL_Reg funcs[] = {
-    {"draw_object", l_draw_object}, {"draw_calls", l_draw_calls}, {"batch_new", l_batch_new}, {"batch_add", l_batch_add}, {"batch_set", l_batch_set},
+    {"draw_object", l_draw_object}, {"draw_calls", l_draw_calls}, {"batch_new", l_batch_new}, {"batch_add", l_batch_add}, {"batch_set", l_batch_set}, {"batch_add_layer", l_batch_add_layer}, {"batch_set_layer", l_batch_set_layer},
     {"batch_clear", l_batch_clear}, {"batch_release", l_batch_release}, {"batch_count", l_batch_count}, {"batch_color", l_batch_color}, {"batch_range", l_batch_range}, {"batch_draw", l_batch_draw}, {NULL, NULL}
 };
 /* with the module table on top of the stack, after "balatro.tex" exists */

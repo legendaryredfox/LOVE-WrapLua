@@ -6,7 +6,7 @@ local GFX = {
     ["lpp-vita"] = "LOVE-WrapLua/lpp-vita/graphics.lua", ["3DS"] = "LOVE-WrapLua/3DS/graphics.lua",
 }
 unpack = unpack or table.unpack
-local cases = dofile("tests/native_psp/object_cases.lua")
+local cases, imageCases = dofile("tests/native_psp/object_cases.lua"), dofile("tests/native_psp/image_cases.lua")
 
 for _, mode in ipairs({ "PSP", "PS3", "OneLua", "lpp-vita", "3DS" }) do
     __MODE = mode
@@ -29,6 +29,8 @@ for _, mode in ipairs({ "PSP", "PS3", "OneLua", "lpp-vita", "3DS" }) do
                 return n
             end,
         })
+        -- every file has the size of the mock's image
+        imageCases(T.it, function(_, _, _, _, _, source) return source and "sheet.png" or love.graphics.newImage("sheet.png") end)
     end)
 end
 

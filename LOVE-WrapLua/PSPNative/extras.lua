@@ -21,13 +21,21 @@ lv1lua.load("LOVE-WrapLua/core/particles.lua")
 -- The sprites live in the engine (native/src/sprite.c): adding one is a C call, and drawing the batch never enters Lua. The
 -- shared version stays for a host without it.
 if N.batch_new then
+    local isArrayImage, imageLayer, quadLayer = lv1lua.core.isArrayImage, lv1lua.core.imageLayer, lv1lua.core.quadLayer
     local SpriteBatch = { add = N.batch_add, set = N.batch_set, clear = N.batch_clear, getCount = N.batch_count, _draw = N.batch_draw }
     SpriteBatch.__index = SpriteBatch
     function SpriteBatch:flush() end
     function SpriteBatch:attachAttribute() end
     function SpriteBatch:getImage() return self._image end
     function SpriteBatch:getTexture() return self._image end
-    function SpriteBatch:setTexture(image) self._image = image end
+    function SpriteBatch:setTexture(image)
+        if isArrayImage(image) ~= isArrayImage(self._image) then
+            error("Texture must have the same texture type as the SpriteBatch's previous texture.", 2)
+        end
+        self._image = image
+    end
+    local function noLayers() error("addLayer can only be called on a SpriteBatch that uses an Array Texture!", 2) end
+    SpriteBatch.addLayer, SpriteBatch.setLayer = noLayers, noLayers
     function SpriteBatch:getBufferSize() return self._maxsprites end
     function SpriteBatch:setColor(r, gr, b, a)
         if type(r) == "table" then r, gr, b, a = r[1], r[2], r[3], r[4] end
@@ -44,8 +52,16 @@ if N.batch_new then
     function SpriteBatch:type() return "SpriteBatch" end
     function SpriteBatch:typeOf(t) return t == "SpriteBatch" or t == "Drawable" or t == "Object" end
     function SpriteBatch:release() N.batch_release(self); return true end
+    -- over an array image every sprite has a layer
+    local LayerBatch = setmetatable({}, { __index = SpriteBatch })
+    LayerBatch.__index = LayerBatch
+    function LayerBatch:addLayer(layer, ...) imageLayer(self._image, layer); return N.batch_add_layer(self, layer, ...) end
+    function LayerBatch:setLayer(id, layer, ...) imageLayer(self._image, layer); return N.batch_set_layer(self, id, layer, ...) end
+    function LayerBatch:add(quad, ...) return self:addLayer(quadLayer(quad), quad, ...) end
+    function LayerBatch:set(id, quad, ...) return self:setLayer(id, quadLayer(quad), quad, ...) end
     function g.newSpriteBatch(image, maxsprites)
-        return lv1lua.util.registerDrawObject(setmetatable({ _image = image, _maxsprites = maxsprites or 1000, _batch = N.batch_new() }, SpriteBatch))
+        return lv1lua.util.registerDrawObject(setmetatable({ _image = image, _maxsprites = maxsprites or 1000, _batch = N.batch_new() },
+            isArrayImage(image) and LayerBatch or SpriteBatch))
     end
 end
 
@@ -140,7 +156,7 @@ function g.discard() end
 function g.validateShader() return true, "" end
 function g.getCanvasFormats() return { normal = true } end
 function g.getImageFormats() return { normal = true } end
-function g.getTextureTypes() return { ["2d"] = true, volume = false, array = false, cube = false } end
+function g.getTextureTypes() return { ["2d"] = true, volume = false, array = true, cube = false } end
 
 function g.getStackDepth() return N.stack_depth and N.stack_depth() or 0 end
 function g.getStats(stats)

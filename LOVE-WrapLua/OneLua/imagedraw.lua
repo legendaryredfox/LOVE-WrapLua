@@ -243,7 +243,7 @@ function love.graphics.draw(drawable, a, b, c, d, e, f, g, h)
     elseif isDrawObject(drawable) then
         -- SpriteBatch, Text, ParticleSystem and Canvas replay themselves through
         -- this same entry point (core/objects.lua).
-        return drawable:_draw(a, b, c, d, e, f, g)
+        return drawable:_draw(a, b, c, d, e, f, g, h)
     else
         tex = drawable
     end

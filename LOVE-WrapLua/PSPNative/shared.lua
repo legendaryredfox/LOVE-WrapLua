@@ -15,7 +15,7 @@ lv1lua = lv1lua or {}
 lv1lua.mode = lv1lua.mode or "PSPNative"
 lv1lua.dataloc = lv1lua.dataloc or ""
 lv1lua.screenWidth, lv1lua.screenHeight = 480, 272
-dofile(lv1lua.dataloc .. "LOVE-WrapLua/core/loader.lua")
+if not lv1lua.loadOnce then dofile(lv1lua.dataloc .. "LOVE-WrapLua/core/loader.lua") end
 lv1lua.loadOnce("LOVE-WrapLua/core/util.lua")
 
 -- ── love.math ────────────────────────────────────────────────────

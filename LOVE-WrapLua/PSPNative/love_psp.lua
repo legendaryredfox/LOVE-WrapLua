@@ -46,13 +46,16 @@ love = { _version = "11.5", _psp = true }
 function love.getVersion() return 11, 5, 0, "Mysterious Mysteries" end
 local love = love
 
--- The capability record is shared with the other backends: core/capabilities.lua, key "PSPNative".
+-- Shared files sit under LOVE-WrapLua/ next to the EBOOT. The capability record is core/capabilities.lua, key "PSPNative".
 lv1lua = lv1lua or {}
+lv1lua.dataloc = lv1lua.dataloc or ""
 do
-    local caps = loadfile("LOVE-WrapLua/core/capabilities.lua")
-    if not caps then error("love_psp.lua needs LOVE-WrapLua/core/capabilities.lua next to the EBOOT", 0) end
-    caps()
+    local loader = loadfile("LOVE-WrapLua/core/loader.lua")
+    if not loader then error("love_psp.lua needs the folder LOVE-WrapLua next to the EBOOT", 0) end
+    loader()
 end
+lv1lua.loadOnce("LOVE-WrapLua/core/util.lua")
+lv1lua.loadOnce("LOVE-WrapLua/core/capabilities.lua")
 love._backend = lv1lua.core.capabilities("PSPNative")
 
 -- ------------------------------------------------------------------ filesystem
@@ -60,7 +63,6 @@ love._backend = lv1lua.core.capabilities("PSPNative")
 -- kind, size and date, and the game folder is listed from the build manifest, which keeps the real file-name case
 -- (the emulator host FS reports 8.3 names in upper case).
 lv1lua.mode = lv1lua.mode or "PSPNative"
-lv1lua.dataloc = lv1lua.dataloc or ""
 lv1lua.loveconf = lv1lua.loveconf or { identity = CFG.identity or "love" }
 local manifest
 do local f = loadfile("manifest.lua"); if f then manifest = f() end end
@@ -125,11 +127,7 @@ do
 end
 lv1lua.exists = lv1lua.fileio.exists
 love.filesystem = {}
-do
-    local chunk = loadfile("LOVE-WrapLua/filesystem.lua")
-    if not chunk then error("love_psp.lua needs LOVE-WrapLua/filesystem.lua next to the EBOOT", 0) end
-    chunk()
-end
+lv1lua.load("LOVE-WrapLua/filesystem.lua")
 local fs = love.filesystem
 local resolve = lv1lua.core.resolvePath
 PSP_FSCOUNT = {}
@@ -720,11 +718,7 @@ setmetatable(Stub, { __index = function(_, k) if type(k) == "string" and k:sub(1
 -- ----------------------------------------------------------------------- threads (cooperative coroutines)
 -- love.thread is the shared module (LOVE-WrapLua/love-functions/thread.lua): coroutines the main loop resumes once
 -- per frame. The hooks skip network threads (the PSP has no network), log errors and attach the debug watchers.
-do
-    local chunk = loadfile("LOVE-WrapLua/love-functions/thread.lua")
-    if not chunk then error("love_psp.lua needs LOVE-WrapLua/love-functions/thread.lua next to the EBOOT", 0) end
-    chunk()
-end
+lv1lua.load("LOVE-WrapLua/love-functions/thread.lua")
 local thread = love.thread
 lv1lua.threadHooks = {
     copy = function(v, copy)

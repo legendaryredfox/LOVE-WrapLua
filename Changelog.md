@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### 2026-12-28, canvases
+
+Native PSP backend:
+
+- **A canvas of the size of the screen works.** Its memory was rounded up to 512x512, more than there is, so `newCanvas()` gave a canvas that drew
+  nothing. The size is exact now, and a canvas may be wider than 512 pixels (640x360).
+- **Any number of canvases**: when the video memory is full, those not drawn to for the longest time move to RAM, and back when they are drawn to.
+- **`love.graphics.stencil` works in a canvas** set with `stencil = true`, and raises LÖVE's error in one that is not. `push("all")` and `renderTo`
+  come back to a canvas with its stencil.
+- A smoothed canvas repeats its edge, as an image does, instead of fading to transparent at the right and at the bottom.
+- `Canvas:renderTo` passes its arguments on.
+
 ### 2026-12-28, compressed images and mipmaps
 
 Native PSP backend:

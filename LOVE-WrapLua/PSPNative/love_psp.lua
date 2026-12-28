@@ -431,22 +431,17 @@ g.newShader = stub("Shader")
 g.newVideo = stub("Video")
 g.setShader = noop
 g.getShader = function() return nil end
--- Canvas: render-to-texture in spare VRAM (native.canvas_*). Two 512x<=256 RGBA targets fit next to the screen buffers;
--- a canvas that does not fit (too big, or VRAM exhausted) is "null": setCanvas on it leaves the current target
--- unchanged (content goes wherever it was going) and drawing the canvas itself draws nothing (the old stub behaviour).
+-- Canvas: the engine draws into video memory, where 960 KB are free next to the screen (480x272 takes 546 KB), and keeps the canvases that do
+-- not fit there at the moment in RAM. One that never fits, or that is over 1024 wide or high, is "null": setCanvas on it leaves the
+-- current target unchanged (content goes wherever it was going) and drawing the canvas itself draws nothing.
 local Canvas = setmetatable({}, { __index = Image }); Canvas.__index = Canvas
 g._Canvas = Canvas
-local current_canvas = nil
-local next_collection = 0
+local current_canvas, current_stencil = nil, nil
 function g.newCanvas(w, h)
     if type(w) ~= "number" then w, h = 480, 272 end
     h = type(h) == "number" and h or w
-    local tex = N.canvas_new(w, h)
-    if not tex and w <= 512 and h <= 512 and N.time() >= next_collection then
-        next_collection = N.time() + 1   -- a game may ask in every frame
-        collectgarbage()                 -- canvases nobody holds any more keep their video memory until then
-        tex = N.canvas_new(w, h)
-    end
+    local tex, why = N.canvas_new(w, h)
+    if not tex then PSP_LOG("canvas " .. w .. "x" .. h .. ": " .. tostring(why)) end
     return filtered(setmetatable({ _tex = tex, w = w, h = h, _null = tex == nil }, Canvas))
 end
 function Canvas:type() return "Canvas" end
@@ -468,13 +463,21 @@ function Canvas:newImageData(_, _, x, y, w, h)
     if self._tex then N.pixels_canvas(d, self._tex, x, y) end
     return d
 end
-function Canvas:renderTo(fn) local prev = current_canvas; g.setCanvas(self); fn(); g.setCanvas(prev) end
-function g.setCanvas(c, ...)
-    if type(c) == "table" and getmetatable(c) ~= Canvas then c = c[1] end   -- {canvas, stencil = true}
-    current_canvas = c
+function Canvas:renderTo(fn, ...) local prev = g._canvasTarget(); g.setCanvas(self); fn(...); g.setCanvas(prev) end
+-- a canvas, {canvas, stencil = true} or {{canvas}, depthstencil = true}
+function g.setCanvas(c)
+    local stencil
+    if type(c) == "table" and getmetatable(c) ~= Canvas then
+        stencil = (c.stencil or c.depthstencil) and true or nil
+        c = c[1]
+        if type(c) == "table" and getmetatable(c) ~= Canvas then c = c[1] end
+    end
     if c == nil then N.canvas_set(nil)
-    elseif not c._null then N.canvas_set(c._tex) end
+    elseif not c._null then N.canvas_set(c._tex, stencil) end
+    current_canvas, current_stencil = c, stencil
 end
+-- what setCanvas takes to come back to the target of now, for push("all")
+function g._canvasTarget() return current_stencil and { current_canvas, stencil = true } or current_canvas end
 function g.getCanvas() return current_canvas end
 
 local present_n, draws_n = 0, 0   -- frame log (PSP_FRAMELOG)
@@ -677,7 +680,7 @@ function g.present()
     if screenshots[1] then flushScreenshots() end
     N.begin_frame()
     N.reset_stack()
-    current_canvas = nil
+    current_canvas, current_stencil = nil, nil
 end
 love._begin = function() N.begin_frame() end
 

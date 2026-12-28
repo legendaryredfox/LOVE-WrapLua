@@ -88,17 +88,17 @@ static int segments_arg(lua_State *L, int i, int low) {
 
 /* ---- fills and outlines */
 static inline void put_quad(VertC *v, unsigned col, float x0, float y0, float x1, float y1, float x2, float y2, float x3, float y3) {
-    v[0].color = col; v[0].x = x0; v[0].y = y0; v[0].z = 0;
-    v[1].color = col; v[1].x = x1; v[1].y = y1; v[1].z = 0;
-    v[2].color = col; v[2].x = x2; v[2].y = y2; v[2].z = 0;
-    v[3].color = col; v[3].x = x0; v[3].y = y0; v[3].z = 0;
-    v[4].color = col; v[4].x = x2; v[4].y = y2; v[4].z = 0;
-    v[5].color = col; v[5].x = x3; v[5].y = y3; v[5].z = 0;
+    v[0].color = col; v[0].x = x0; v[0].y = y0; v[0].z = eng_z;
+    v[1].color = col; v[1].x = x1; v[1].y = y1; v[1].z = eng_z;
+    v[2].color = col; v[2].x = x2; v[2].y = y2; v[2].z = eng_z;
+    v[3].color = col; v[3].x = x0; v[3].y = y0; v[3].z = eng_z;
+    v[4].color = col; v[4].x = x2; v[4].y = y2; v[4].z = eng_z;
+    v[5].color = col; v[5].x = x3; v[5].y = y3; v[5].z = eng_z;
 }
 static inline void put_triangle(VertC *v, unsigned col, float x0, float y0, float x1, float y1, float x2, float y2) {
-    v[0].color = col; v[0].x = x0; v[0].y = y0; v[0].z = 0;
-    v[1].color = col; v[1].x = x1; v[1].y = y1; v[1].z = 0;
-    v[2].color = col; v[2].x = x2; v[2].y = y2; v[2].z = 0;
+    v[0].color = col; v[0].x = x0; v[0].y = y0; v[0].z = eng_z;
+    v[1].color = col; v[1].x = x1; v[1].y = y1; v[1].z = eng_z;
+    v[2].color = col; v[2].x = x2; v[2].y = y2; v[2].z = eng_z;
 }
 /* a fan from the first of n points under m: right for a convex shape, and for a pie that starts at its centre */
 static void fan(const float *p, int n, const float *m) {

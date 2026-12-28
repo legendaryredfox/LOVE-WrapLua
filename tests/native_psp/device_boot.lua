@@ -2,7 +2,7 @@
 -- test package (tests/native_psp/device.lua builds one), so the cases run on the real engine instead of
 -- mock_native.lua. The calls recorded.lua lists are logged the way the mock logs them; N.pixels writes are dropped
 -- because the package ships real images with those pixels. A case that needs a control only the mock has (pad
--- injection, the audio clock, the canvas pool) is counted as skipped, not failed.
+-- injection, the audio clock) is counted as skipped, not failed.
 package.path = "game/?.lua;game/?/init.lua;./?.lua"
 local RESULTS = "device_results.txt"
 do local f = io.open(RESULTS, "w"); if f then f:close() end end
@@ -12,8 +12,7 @@ local function out(s)
 end
 
 local real = native
-local MOCK_ONLY = { mask = true, lx = true, ly = true, now = true, audio_advance = true, audio_reset = true,
-                    reset_pool = true }
+local MOCK_ONLY = { mask = true, lx = true, ly = true, now = true, audio_advance = true, audio_reset = true }
 local SKIP = {}
 
 local N = { calls = {}, pixels = setmetatable({}, { __newindex = function() end }) }
@@ -86,6 +85,7 @@ local done, err = xpcall(function()
     image_cases = dofile("image_cases.lua")
     font_cases = dofile("font_cases.lua")
     texture_cases = dofile("texture_cases.lua")
+    canvas_cases = dofile("canvas_cases.lua")
     state_cases = dofile("state_cases.lua")
     math_cases = dofile("math_cases.lua")
     dofile("cases.lua")

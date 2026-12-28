@@ -15,7 +15,7 @@ local STATE = {
 function lv1lua.core.saveGraphics()
     local lg, saved = love.graphics, {}
     for _, name in ipairs(STATE) do
-        local get = lg["get" .. name]
+        local get = name == "Canvas" and lg._canvasTarget or lg["get" .. name]
         if get and lg["set" .. name] then saved[name] = pack(get()) end
     end
     if lg.isWireframe and lg.setWireframe then saved.wireframe = lg.isWireframe() end

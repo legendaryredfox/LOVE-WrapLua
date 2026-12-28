@@ -684,25 +684,21 @@ end)
 
 describe("canvas", function()
     local g = love.graphics
-    it("real canvas: setCanvas redirects, draw of a canvas reaches native.draw, getCanvas tracks", function()
-        N.reset(); N.reset_pool(); local c = g.newCanvas(400, 240); ok(not c._null); eq(c:getWidth(), 400)
-        g.setCanvas({ c, stencil = true }); eq(g.getCanvas(), c); eq(N.last("canvas_set")[2], c._tex)
+    it("setCanvas redirects, draw of a canvas reaches native.draw, getCanvas tracks", function()
+        N.reset(); local c = g.newCanvas(400, 240); ok(not c._null); eq(c:getWidth(), 400)
+        g.setCanvas({ c, stencil = true }); eq(g.getCanvas(), c); eq(N.last("canvas_set")[2], c._tex); eq(N.last("canvas_set")[3], true)
+        g.setCanvas(c); eq(N.last("canvas_set")[3], nil)
         g.setCanvas(); eq(g.getCanvas(), nil); eq(N.last("canvas_set")[2], nil)
-        g.draw(c, 0, 0); ok(N.count("draw") >= 1)
+        g.draw(c, 0, 0); ok(N.PICTURES or N.count("draw") >= 1); eq(c:release(), true); eq(c:release(), false)
     end)
-    it("a canvas that does not fit is null: setCanvas keeps the target, drawing it draws nothing, setFilter is safe", function()
-        local c2 = g.newCanvas(400, 240); ok(not c2._null)   -- second target fits
-        local c3 = g.newCanvas(400, 240); ok(c3._null)
-        N.reset(); g.setCanvas(c3); eq(N.count("canvas_set"), 0); g.setCanvas()
-        g.draw(c3, 0, 0); eq(N.count("draw"), 0); c3:setFilter("nearest", "nearest")
-        local big = g.newCanvas(1920, 1080); ok(big._null)
-        eq(c2:release(), true); eq(c2:release(), false)
-        local c4 = g.newCanvas(400, 240); ok(not c4._null); c4:release()
-        for _ = 1, 40 do local canvas = g.newCanvas(100, 100); ok(not canvas._null); canvas:release() end
+    it("a canvas that never fits is null: setCanvas keeps the target, drawing it draws nothing, setFilter is safe", function()
+        local big = g.newCanvas(1920, 1080); ok(big._null); eq(big:getWidth(), 1920)
+        N.reset(); g.setCanvas(big); eq(N.count("canvas_set"), 0); g.setCanvas()
+        g.draw(big, 0, 0); eq(N.count("draw"), 0); big:setFilter("nearest", "nearest")
     end)
-    it("renderTo restores the previous canvas", function()
-        local c = g.newCanvas(400, 240)   -- (mock pool is exhausted: null) just checks the call path
-        local hit; c:renderTo(function() hit = true end); ok(hit); eq(g.getCanvas(), nil)
+    it("renderTo restores the previous canvas and passes its arguments on", function()
+        local c, hit = g.newCanvas(400, 240), nil
+        c:renderTo(function(value) hit = value; eq(g.getCanvas(), c) end, 7); eq(hit, 7); eq(g.getCanvas(), nil)
     end)
 end)
 
@@ -1181,10 +1177,10 @@ end)
 
 describe("love.math as in LÖVE", function() math_cases(it, N.PICTURES) end)
 
-describe("state", function() if not N.PICTURES then N.reset_pool() end; state_cases(it) end)
+describe("state", function() state_cases(it) end)
 
 describe("pictures", function()
-    if N.PICTURES then picture_cases(it) end   -- the mock draws nothing
+    if N.PICTURES then picture_cases(it); canvas_cases(it) end   -- the mock draws nothing
 end)
 
 describe("objects", function()

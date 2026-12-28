@@ -434,8 +434,11 @@ records its usual emulator and the areas it gets wrong in
   backend, but only the native PSP backend draws it (`native.draw_mesh`: position, texture coordinates and colour; single-tile textures up to
   512x512). No other SDK here gives Lua arbitrary vertices.
 - **`love.physics`** exists only on the native PSP backend, where LÖVE's Box2D is part of the engine. Elsewhere it is `nil`.
-- **Not there on any backend**: `love.video`, cube and volume images, and the rasterizers of `love.font`.
+- **Not there on any backend**: `love.video`, cube and volume images.
 - **`drawInstanced`** draws the mesh as often as asked, every instance in the same place: telling them apart takes a vertex shader.
+- **BMFont files** (`newFont("font.fnt")`), **`Font:setFallbacks`** and **`love.font`** exist only on the native PSP backend. The pages of a BMFont
+  become one image. A font takes up to 8 fallbacks, of its own kind. `GlyphData` comes from stb_truetype, whose edges differ from FreeType's
+  by a pixel at times.
 - **ImageFont** exists only on the native PSP backend (`love.graphics.newImageFont` from a filename, an Image or an
   ImageData; `native.font_image` finds the glyph columns from the top row, whose first pixel is the spacer colour). It works wherever a
   font file does: `printf`, `"justify"`, coloured text, `Text`, `setLineHeight`. Spacer

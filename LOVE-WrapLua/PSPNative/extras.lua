@@ -1,6 +1,7 @@
 -- API the native backend gains from the wrapper's shared modules and from small additions of its own, loaded
 -- after love_psp.lua and shared.lua:
 --   SpriteBatch, ParticleSystem    shared core/spritebatch.lua, core/particles.lua
+--   BMFont files, love.font        fonts.lua
 --   line style, line join, point size, colour mask, depth mode, wireframe and friends, push("all"),
 --   getStackDepth, getStats
 --   love.event.wait, love.math.getRandomState / setRandomState
@@ -64,6 +65,8 @@ if N.batch_new then
             isArrayImage(image) and LayerBatch or SpriteBatch))
     end
 end
+
+dofile("fonts.lua")
 
 -- ── ParticleSystem ───────────────────────────────────────────────
 -- The shared object keeps the settings; the particles live, move and are drawn in the engine (native/src/particles.c).

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### 2026-12-28, BMFont files, font fallbacks and love.font
+
+Native PSP backend:
+
+- `love.graphics.newFont` loads BMFont files (`.fnt`, the text form), with their offsets and kerning; the pages are the files they name, or
+  images given to `newFont`.
+- `Font:setFallbacks` works for TrueType fonts, BMFont files and image fonts; it did nothing. `Font:hasGlyphs` takes several arguments and
+  character numbers.
+- `love.font`: rasterizers of the three kinds, `GlyphData`, and `newFont(rasterizer)`.
+
 ### 2026-12-28, array images and image pixels
 
 - Array images on every backend: `newArrayImage`, `drawLayer`, `SpriteBatch:addLayer` and `setLayer`, layers of a Quad. Each layer is a

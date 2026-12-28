@@ -1205,6 +1205,8 @@ describe("objects", function()
     end)
 end)
 
+describe("BMFont files, fallbacks and love.font", function() font_cases(it, N.PICTURES, "default.ttf") end)
+
 describe("image layers and pixels", function()
     image_cases(it, function(w, h, r, gg, b, source)
         local d = love.image.newImageData(w, h)

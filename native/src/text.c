@@ -28,7 +28,7 @@
 
 /* placed: m is not the identity. A run drawn upright twice in a row at one scale, sx and sy, gets stamps. */
 typedef struct { float m[6], color[4]; int first, count, size; char placed, colored; float sx, sy; Stamps stamps; } Run;
-typedef struct { struct Font *font; Run *runs; GlyphAt *glyphs; int nruns, cruns, nglyphs, cglyphs; } Text;
+typedef struct { struct Font *font; Run *runs; GlyphAt *glyphs; int nruns, cruns, nglyphs, cglyphs; unsigned version; } Text;
 
 /* a text in one piece, with the colour each part of it has */
 typedef struct { size_t end; float color[4]; int colored; } Span;
@@ -162,6 +162,14 @@ static void empty(Text *t) {
 }
 static void draw_runs(Text *t, const float *at) {
     unsigned plain = eng_color(1, 1, 1, 1);
+    if (t->version != eng_font_version(t->font)) {
+        t->version = eng_font_version(t->font);
+        for (int i = 0; i < t->nruns; i++) {
+            Run *r = &t->runs[i];
+            free(r->stamps.at); memset(&r->stamps, 0, sizeof r->stamps);
+            r->sx = r->sy = 0; r->size = -1;
+        }
+    }
     for (int i = 0; i < t->nruns; i++) {
         Run *r = &t->runs[i];
         const float *l = r->m, *m = at;

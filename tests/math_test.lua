@@ -507,4 +507,6 @@ T.describe("love.math random on single precision numbers", function()
 end)
 
 io.write("\n=== love.math ===\n")
+T.describe("love.math as in LÖVE", function() dofile("tests/native_psp/math_cases.lua")(T.it) end)
+
 return T.summary()

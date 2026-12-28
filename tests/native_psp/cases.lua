@@ -719,11 +719,6 @@ describe("transform stack in C", function()
 end)
 
 describe("shared love.math and love.data", function()
-    it("love.math keeps the C generator for random", function()
-        love.math.setRandomSeed(7); local a = love.math.random()
-        love.math.setRandomSeed(7); eq(love.math.random(), a)
-        eq(love.math.random, math.random)
-    end)
     it("the rest of love.math is the shared Lua", function()
         for _, f in ipairs({ "noise", "newTransform", "triangulate", "newBezierCurve", "newRandomGenerator",
                              "isConvex", "colorFromBytes", "colorToBytes", "gammaToLinear" }) do
@@ -745,29 +740,6 @@ describe("shared love.math and love.data", function()
             ok(math.abs(native(a, b, c) - lua(a, b, c)) < 1e-4, "3D " .. i); ok(math.abs(native(a, b, c, d) - lua(a, b, c, d)) < 1e-4, "4D " .. i)
         end
         ok(not pcall(native)); ok(not pcall(native, "x"))
-    end)
-    it("a RandomGenerator is seedable and deterministic", function()
-        local a, b = love.math.newRandomGenerator(5), love.math.newRandomGenerator(5)
-        eq(a:random(), b:random())
-    end)
-    it("a RandomGenerator gives the numbers of the shared Lua, from any seed and state", function()
-        local kept = love.math
-        love.math = {}
-        dofile("LOVE-WrapLua/math/random.lua")
-        local lua = love.math
-        love.math = kept
-        for _, seed in ipairs({ 0, 1, 7, 123456, 1700000000, -5, 0.5 }) do
-            local a, b = love.math.newRandomGenerator(seed), lua.newRandomGenerator(seed)
-            for i = 1, 200 do
-                eq(a:random(), b:random()); eq(a:random(6), b:random(6)); eq(a:random(-3, 1000), b:random(-3, 1000))
-                eq(a:random(0.5, 9.25), b:random(0.5, 9.25))
-            end
-            eq(a:getState(), b:getState())
-            eq(a:randomNormal(2, 5), b:randomNormal(2, 5))
-            b:setState(a:getState()); eq(a:random(1e6), b:random(1e6))
-        end
-        local r = love.math.newRandomGenerator(3)
-        ok(not pcall(r.random)); ok(not pcall(r.random, {})); ok(not pcall(r.random, r, "x")); ok(not pcall(r.random, r, 1, {}))
     end)
     it("a Transform gives the numbers of the shared Lua", function()
         local kept = love.math
@@ -1130,11 +1102,6 @@ describe("api added by extras.lua", function()
         ok(not love.filesystem.newFile("missing.txt", "r"))
         local x = love.filesystem.newFile("x.txt"); ok(not pcall(x.open, x, "q")); eq(x:type(), "File")
     end)
-    it("random state restarts the sequence from the seed", function()
-        love.math.setRandomSeed(99); local a = love.math.random(); local st = love.math.getRandomState()
-        love.math.random(); love.math.setRandomState(st); eq(love.math.random(), a)
-        ok(not pcall(love.math.setRandomState, "nope"))
-    end)
     it("window, mouse, touch, audio and system probes answer", function()
         eq(select("#", love.window.getPosition()), 3); ok(not love.window.isMaximized()); ok(not love.window.isMinimized())
         love.window.close(); love.mouse.setX(1); ok(love.mouse.getCursor() == nil)
@@ -1152,6 +1119,8 @@ describe("physics", function()
     physics_cases(it)
     it("require finds the module", function() eq(require("love.physics"), love.physics) end)
 end)
+
+describe("love.math as in LÖVE", function() math_cases(it, N.PICTURES) end)
 
 describe("state", function() if not N.PICTURES then N.reset_pool() end; state_cases(it) end)
 

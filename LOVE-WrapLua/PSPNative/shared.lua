@@ -1,12 +1,12 @@
 -- Loads the pure-Lua modules the wrapper shares with every backend (love.math, love.data, love.joystick) over the native
 -- backend, and keeps the C engine's fast paths where it has one:
---   love.math.random / setRandomSeed   the C library's generator (one call), not the Lua L'Ecuyer in math/random.lua
+--   random, RandomGenerator            native/src/random.c, LÖVE's own generator, not the Lua one of math/random.lua
 --   love.math.noise                    native/src/noise.c, over the permutation of math/noise.lua
---   Transform, RandomGenerator:random  native/src/mathobj.c, on the tables of math/transform.lua and math/random.lua
+--   Transform                          native/src/mathobj.c, on the tables of math/transform.lua
 --   love.data.encode / decode          base64 through native.b64encode / b64decode
 --   love.data.compress / decompress    native/src/zip.c through native.deflate / inflate
 --   love.data.hash                     md5 / sha1 / sha2 through native.hash
--- Everything else (triangulate, bezier, the rest of Transform and RandomGenerator, colour helpers, pack, unpack,
+-- Everything else (triangulate, bezier, the rest of Transform, colour helpers, pack, unpack,
 -- ByteData) is the shared Lua. The files sit under LOVE-WrapLua/ next to the EBOOT.
 
 local N = native
@@ -19,14 +19,13 @@ if not lv1lua.loadOnce then dofile(lv1lua.dataloc .. "LOVE-WrapLua/core/loader.l
 lv1lua.loadOnce("LOVE-WrapLua/core/util.lua")
 
 -- ── love.math ────────────────────────────────────────────────────
-local nativeRandom, nativeSeed = math.random, math.randomseed
 love.math = {}
 lv1lua.load("LOVE-WrapLua/math.lua")
-love.math.random, love.math.setRandomSeed = nativeRandom, nativeSeed
+for name, fn in pairs(N.rng or {}) do love.math[name] = fn end
+love.math.setRandomSeed(os.time(), math.floor(N.time() * 1000) % 65536)
 love.math.noise = N.noise(lv1lua.noisePermutation)
--- native/src/mathobj.c works on the objects of the shared Lua. The generator only on single precision numbers, whose formula it has.
+-- native/src/mathobj.c works on the objects of the shared Lua.
 for name, fn in pairs(N.transform_methods or {}) do getmetatable(love.math.newTransform())[name] = fn end
-if N.rng_random then getmetatable(love.math.newRandomGenerator()).random = N.rng_random end
 
 -- ── love.data ────────────────────────────────────────────────────
 local old = love.data or {}

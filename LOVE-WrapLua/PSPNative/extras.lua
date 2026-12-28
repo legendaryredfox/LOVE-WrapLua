@@ -159,25 +159,6 @@ function love.event.wait()
     end
 end
 
--- ── random state ─────────────────────────────────────────────────
--- The C generator's state cannot be read, and counting draws would put a Lua call in front of every
--- love.math.random, so the state is the seed: setRandomState restarts the sequence from the seed it names.
-do
-    local seed = 0
-    local setseed = love.math.setRandomSeed
-    function love.math.setRandomSeed(s, s2)
-        seed = (tonumber(s) or 0) + (tonumber(s2) or 0) * 4294967296
-        return setseed(seed)
-    end
-    function love.math.getRandomState() return tostring(seed) end
-    function love.math.setRandomState(state)
-        local s = tonumber(state)
-        if not s then error("Invalid random state: " .. tostring(state), 2) end
-        seed = s
-        setseed(s)
-    end
-end
-
 -- ── love.physics ─────────────────────────────────────────────────
 -- LÖVE 11.5's physics module and its Box2D, compiled into the engine (native/src/physics). Its 300 functions take 32 KB of Lua
 -- memory, which the collector has to walk, so they are made when a game first reads love.physics.

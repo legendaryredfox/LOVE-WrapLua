@@ -98,10 +98,6 @@ function love.math.setRandomSeed(seed, seed2)
     math.randomseed(math.floor(tonumber(seed) or 0))
 end
 
-function love.math.getRandomSeed()
-    return _global.s1, _global.s2
-end
-
 function love.math.random(a, b)
     return _next(_global, a, b)
 end
@@ -154,3 +150,7 @@ function RandomGenerator:setState(str)
         if n then self.s1, self.s2, self.s3 = _seedState(n) end
     end
 end
+
+function love.math.getRandomSeed() return RandomGenerator.getSeed(_global) end
+function love.math.getRandomState() return RandomGenerator.getState(_global) end
+function love.math.setRandomState(state) RandomGenerator.setState(_global, state) end

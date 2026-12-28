@@ -1,14 +1,11 @@
-/* The methods of love.math's Transform and RandomGenerator that games call every frame, and the placement arguments of draws.
+/* The methods of love.math's Transform that games call every frame, and the placement arguments of draws.
  *
- * The objects are the tables of LOVE-WrapLua/math/transform.lua and random.lua, which keep the other methods. A Transform has its
- * matrix in _m, an array of 9 numbers in columns: (1, 2) and (4, 5) turn and scale, (7, 8) move. A RandomGenerator has its state
- * in s1, s2 and s3.
+ * The objects are the tables of LOVE-WrapLua/math/transform.lua, which keeps the other methods. A Transform has its matrix in _m, an
+ * array of 9 numbers in columns: (1, 2) and (4, 5) turn and scale, (7, 8) move.
  *
  * native.transform_methods: translate, rotate, scale, apply, setTransformation, transformPoint, inverseTransformPoint.
  * native.apply_transform(t), native.replace_transform(t): love.graphics.applyTransform and replaceTransform.
  * native.place(...): the placement arguments of a draw, or a Transform, on top of the current transform.
- * native.rng_random(generator [, a [, b]]): the Wichmann-Hill generator random.lua uses on single precision numbers, with the same
- * values. A build with double precision numbers has no rng_random.
  * eng_place and eng_local read what love.graphics.draw and its like take after the drawable: x, y, r, sx, sy, ox, oy, kx, ky, or a
  * Transform. */
 #define LUA_CORE
@@ -20,8 +17,8 @@
 #include "sprite.h"
 #include "shapes.h"
 
-enum { K_m, K_s1, K_s2, K_s3, K_COUNT };
-static const char *const key_names[K_COUNT] = { "_m", "s1", "s2", "s3" };
+enum { K_m, K_COUNT };
+static const char *const key_names[K_COUNT] = { "_m" };
 static TString *K[K_COUNT];
 
 /* where the six numbers of a 2x3 matrix are in _m */
@@ -141,37 +138,11 @@ static int l_apply_transform(lua_State *L) { float m[6]; matrix_arg(L, 1, m); en
 static int l_place(lua_State *L) { float m[6]; eng_local(L, 1, m); eng_transform(m, 0); return 0; }
 static int l_replace_transform(lua_State *L) { float m[6]; matrix_arg(L, 1, m); eng_transform(m, 1); return 0; }
 
-#ifdef PSP_LUA_FLOAT
-static int l_random(lua_State *L) {
-    static const int factor[3] = { 171, 172, 170 }, modulus[3] = { 30269, 30307, 30323 };   /* as in random.lua */
-    const TValue *self = arg_at(L, 1);
-    luaL_argcheck(L, ttistable(self), 1, "RandomGenerator expected");
-    float u = 0;
-    TValue *word[3];
-    int next[3];
-    for (int i = 0; i < 3; i++) {
-        word[i] = (TValue *)field(hvalue(self), K[K_s1 + i]);
-        luaL_argcheck(L, ttisnumber(word[i]) && nvalue(word[i]) >= 0 && nvalue(word[i]) < modulus[i], 1, "RandomGenerator expected");
-        next[i] = (int)nvalue(word[i]) * factor[i] % modulus[i];
-        u += (float)next[i] / modulus[i];
-    }
-    int top = lua_gettop(L), given = top < 2 || lua_isnil(L, 2) ? 0 : top < 3 || lua_isnil(L, 3) ? 1 : 2;
-    float low = given == 2 ? (float)luaL_checknumber(L, 2) : 1, high = given ? (float)luaL_checknumber(L, given + 1) : 0;
-    for (int i = 0; i < 3; i++) setnvalue(word[i], next[i]);
-    u -= floorf(u);
-    lua_pushnumber(L, given ? floorf(u * (high - low + 1)) + low : u);
-    return 1;
-}
-#endif
-
 static const luaL_Reg methods[] = {
     {"translate", l_translate}, {"rotate", l_rotate}, {"scale", l_scale}, {"apply", l_apply}, {"setTransformation", l_set},
     {"transformPoint", l_point}, {"inverseTransformPoint", l_inverse_point}, {NULL, NULL}
 };
 static const luaL_Reg funcs[] = {
-#ifdef PSP_LUA_FLOAT
-    {"rng_random", l_random},
-#endif
     {"apply_transform", l_apply_transform}, {"replace_transform", l_replace_transform}, {"place", l_place}, {NULL, NULL}
 };
 /* with the module table on top of the stack */

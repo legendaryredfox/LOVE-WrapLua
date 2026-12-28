@@ -17,6 +17,7 @@ local MOCK_ONLY = { mask = true, lx = true, ly = true, now = true, audio_advance
 local SKIP = {}
 
 local N = { calls = {}, pixels = setmetatable({}, { __newindex = function() end }) }
+N.PICTURES = true   -- the frame holds what was drawn (the runner turns PPSSPP's software renderer on); the mock draws nothing
 function N.reset() N.calls = {} end
 function N.count(name)
     local n = 0

@@ -1,10 +1,11 @@
 -- Loads the pure-Lua modules the wrapper shares with every backend (love.math, love.data, love.joystick) over the native
 -- backend, and keeps the C engine's fast paths where it has one:
 --   love.math.random / setRandomSeed   the C library's generator (one call), not the Lua L'Ecuyer in math/random.lua
+--   love.math.noise                    native/src/noise.c, over the permutation of math/noise.lua
 --   love.data.encode / decode          base64 through native.b64encode / b64decode
 --   love.data.compress / decompress    zlib through native.deflate / inflate
 --   love.data.hash                     md5 / sha1 / sha2 through native.hash
--- Everything else (noise, triangulate, bezier, Transform, RandomGenerator, colour helpers, pack, unpack,
+-- Everything else (triangulate, bezier, Transform, RandomGenerator, colour helpers, pack, unpack,
 -- ByteData, gzip and raw deflate) is the shared Lua. The files sit under LOVE-WrapLua/ next to the EBOOT.
 
 local N = native
@@ -21,6 +22,7 @@ local nativeRandom, nativeSeed = math.random, math.randomseed
 love.math = {}
 lv1lua.load("LOVE-WrapLua/math.lua")
 love.math.random, love.math.setRandomSeed = nativeRandom, nativeSeed
+love.math.noise = N.noise(lv1lua.noisePermutation)
 
 -- ── love.data ────────────────────────────────────────────────────
 local old = love.data or {}

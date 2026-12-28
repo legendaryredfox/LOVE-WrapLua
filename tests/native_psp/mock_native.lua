@@ -142,7 +142,6 @@ function M.image_load(p)
     return { tex = p }, 32, 16
 end
 function M.image_from_rgba(w, h, str)
-    rec("image_from_rgba", w, h, str)
     if #str ~= w * h * 4 then return nil, "bad size" end
     return { tex = "rgba", data = str, w = w }
 end
@@ -166,8 +165,90 @@ function M.tex_pixel(t, x, y)
     assert(x >= 0 and y >= 0 and x < px[1] and y < px[2], "tex_pixel out of range")
     return px[3](x, y)
 end
+-- native/src/pixels.c. The pixels of an ImageData are in its _px, a file image that was not written to has only its _tex.
+local function image_data(d) assert(type(d) == "table" and type(d.w) == "number" and type(d.h) == "number", "ImageData expected"); return d end
+local function pixel_at(d, x, y)
+    if d._px then return unpack(d._px[y * d.w + x] or { 0, 0, 0, 0 }) end
+    if d._tex then return M.tex_pixel(d._tex, x, y) end
+    return 0, 0, 0, 0
+end
+local function writable(d)
+    if d._px then return d._px end
+    local px = {}
+    if d._tex then for y = 0, d.h - 1 do for x = 0, d.w - 1 do px[y * d.w + x] = { M.tex_pixel(d._tex, x, y) } end end end
+    d._px, d._tex = px, nil
+    return px
+end
+local function place(d, x, y)
+    assert(type(x) == "number" and type(y) == "number" and x >= 0 and y >= 0 and x < d.w and y < d.h, "Attempt to get out-of-range pixel")
+    return math.floor(x), math.floor(y)
+end
+local function to255(v) v = (tonumber(v) or 0) * 255 + 0.5; return not (v > 0) and 0 or v > 255 and 255 or math.floor(v) end
+function M.pixels_get(d, x, y)
+    x, y = place(image_data(d), x, y)
+    local r, g, b, a = pixel_at(d, x, y)
+    return r / 255, g / 255, b / 255, a / 255
+end
+function M.pixels_set(d, x, y, r, g, b, a)
+    x, y = place(image_data(d), x, y)
+    if type(r) == "table" then r, g, b, a = r[1], r[2], r[3], r[4] end
+    writable(d)[y * d.w + x] = { to255(r), to255(g), to255(b), to255(a == nil and 1 or a) }
+end
+function M.pixels_map(d, fn, sx, sy, sw, sh)
+    sx, sy = sx or 0, sy or 0; sw, sh = sw or image_data(d).w - sx, sh or d.h - sy
+    assert(type(fn) == "function" and sx >= 0 and sy >= 0 and sx + sw <= d.w and sy + sh <= d.h, "mapPixel(function, a rectangle inside the image)")
+    for y = sy, sy + sh - 1 do for x = sx, sx + sw - 1 do M.pixels_set(d, x, y, fn(x, y, M.pixels_get(d, x, y))) end end
+end
+function M.pixels_paste(d, s, dx, dy, sx, sy, sw, sh)
+    sx, sy = sx or 0, sy or 0; sw, sh = sw or image_data(s).w - sx, sh or s.h - sy
+    local px, new = writable(image_data(d)), {}
+    for y = 0, sh - 1 do for x = 0, sw - 1 do
+        local tx, ty, fx, fy = dx + x, dy + y, sx + x, sy + y
+        if tx >= 0 and tx < d.w and ty >= 0 and ty < d.h and fx >= 0 and fx < s.w and fy >= 0 and fy < s.h then new[ty * d.w + tx] = { pixel_at(s, fx, fy) } end
+    end end
+    for i, c in pairs(new) do px[i] = c end
+end
+function M.pixels_string(d)
+    local out = {}
+    for y = 0, image_data(d).h - 1 do for x = 0, d.w - 1 do out[#out + 1] = string.char(pixel_at(d, x, y)) end end
+    return table.concat(out)
+end
+function M.pixels_load(d, str)
+    assert(#str == image_data(d).w * d.h * 4, "bad size")
+    local px = {}
+    for i = 0, d.w * d.h - 1 do px[i] = { str:byte(i * 4 + 1, i * 4 + 4) } end
+    d._px, d._tex = px, nil
+end
+function M.pixels_texture(d) writable(image_data(d)); return M.image_from_rgba(d.w, d.h, M.pixels_string(d)) end
 function M.font_load(p, size) rec("font_load", p, size); return { font = p }, size * 0.8, -size * 0.2, size end
-function M.font_width(f, s) local w = 0; for line in s:gmatch("[^\n]+") do w = math.max(w, #line * 6) end return w end
+-- An image font: the glyphs are the columns between those of the colour at the top left. Any other font is 6 pixels a character.
+local CHAR = "[%z\1-\127\194-\244][\128-\191]*"
+function M.font_image(tex, glyphs, extra)
+    assert(tex.tex and type(glyphs) == "string" and type(extra) == "number", "font_image(texture, glyphs, extra)")
+    local px = not tex.data and M.pixels[base(tex.tex)]
+    local w, ranges, x = tex.w or px[1], {}, 0
+    local function spacer(at) return table.concat({ M.tex_pixel(tex, at, 0) }, ",") == table.concat({ M.tex_pixel(tex, 0, 0) }, ",") end
+    while x < w do
+        while x < w and spacer(x) do x = x + 1 end
+        local start = x
+        while x < w and not spacer(x) do x = x + 1 end
+        if x > start then ranges[#ranges + 1] = x - start end
+    end
+    local f, n = { font = tex, adv = {} }, 0
+    for ch in glyphs:gmatch(CHAR) do n = n + 1; f.adv[ch] = (ranges[n] or 0) + extra end
+    if n ~= #ranges then return nil, #ranges, n end
+    return f
+end
+function M.font_line_height(f, factor) assert(f.font and type(factor) == "number", "font_line_height(font, number)") end
+function M.font_width(f, s)
+    local best = 0
+    for line in s:gmatch("[^\n]+") do
+        local w = #line * 6
+        if f.adv then w = 0; for ch in line:gmatch(CHAR) do w = w + (f.adv[ch] or 0) end end
+        best = math.max(best, w)
+    end
+    return best
+end
 local print_font
 function M.print_font(f) assert(f == nil or f.font, "print_font(font or nil)"); print_font = f end
 function M.print_object(other)
@@ -176,7 +257,16 @@ function M.print_object(other)
         else other(text, ...) end
     end
 end
-function M.font_has(f, s) return true end
+function M.font_has(f, s)
+    if f.adv then for ch in s:gmatch(CHAR) do if ch ~= "\n" and not f.adv[ch] then return false end end end
+    return true
+end
+-- native/src/noise.c: the shared Lua under another name
+function M.noise(perm)
+    assert(#perm == 511 and perm[0], "noise(the doubled permutation)")
+    local lua = love.math.noise
+    return function(x, ...) assert(type(x) == "number", "number expected"); return lua(x, ...) end
+end
 function M.font_wrap(f, s, limit)
     assert(type(s) == "string" and type(limit) == "number", "font_wrap(font, string, number)")
     local lines, best = {}, 0

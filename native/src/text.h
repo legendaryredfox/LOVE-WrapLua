@@ -13,6 +13,7 @@ int eng_is_blank(int c);
 void eng_wrap_room(lua_State *L, size_t len);                               /* before eng_wrap_line on a text of len bytes */
 /* the next line of s and its width; *s moves on, to NULL after the last line. The line is valid until the next call. */
 const unsigned char *eng_wrap_line(struct Font *f, const unsigned char **s, float limit, float *width);
-/* draws n glyphs; *size is the raster size their g belongs to, and both change when m asks for another. 0 at first. */
+int eng_draws_blanks(const struct Font *f);                                 /* its blanks may have a picture */
+/* draws n glyphs; *size is the raster size their g belongs to, and both change when m asks for another. -1 at first. */
 void eng_draw_glyphs(struct Font *f, GlyphAt *a, int n, int *size, const float *m, unsigned color);
 #endif

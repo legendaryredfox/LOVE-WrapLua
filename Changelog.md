@@ -37,6 +37,10 @@ Balatro on the native backend boots and plays a hand on a PSP-3000. Results and 
 - Native PSP backend: numbers become text in C with integer arithmetic (`native/src/numstr.c`), for `tostring`, `..` and
   `string.format("%.Nf")`. In PPSSPP one takes 4 to 7 us instead of 31 to 33, with the same digits. A tree with the older Lua patch
   has to delete `native/third_party/lua-5.1.5` once; the build says so.
+- Native PSP backend: image fonts, the pixels of an `ImageData` and `love.math.noise` are C (`native/src/engine.c`, `pixels.c`, `noise.c`).
+  In PPSSPP a line of 19 characters in an image font costs 13 us instead of 358, a wrapped paragraph 0.40 ms instead of 14.1, `mapPixel` over
+  32x32 pixels 2.5 ms instead of 34.5, `newImage` of those 0.19 ms instead of 5.8, a value of `noise` 3 us instead of 46. An `ImageData` takes 4
+  bytes a pixel instead of about 32. New for image fonts: `"justify"`. `Font:setLineHeight` also counts in `print`.
 - Native PSP backend: `love.data.compress` passes the level on; the shared module dropped it.
 - `lovepsp.lua build` compiles four files at a time.
 - Native PSP backend: garbage is collected while `love.graphics.clear` waits for the screen (`native/src/idlegc.c`). In PPSSPP, with 10000

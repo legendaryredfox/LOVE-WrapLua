@@ -75,6 +75,7 @@ lv1luaconf = {}
 ---@field util table
 ---@field fileio? lv1lua.FileIO File seam (3DS rebinds io; the native PSP backend answers through its C calls).
 ---@field threadHooks? lv1lua.ThreadHooks Backend hooks love.thread reads when a thread starts.
+---@field noisePermutation? integer[] The table of love.math.noise, entries 0 to 511, for a backend that computes the noise itself.
 ---@field draw fun() Defined by a backend's whileloop: one frame of love.draw.
 ---@field update fun() Defined by a backend's whileloop: the fixed update slices.
 ---@field updatecontrols fun() Defined by a backend's whileloop: samples the pad.

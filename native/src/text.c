@@ -72,18 +72,18 @@ static const unsigned char *flatten(lua_State *L, int arg, size_t *len) {
 }
 
 /* ---- layout */
-typedef struct { lua_State *L; Text *t; const float *m; int placed, span; Run *run; } Layout;   /* run NULL: the next glyph opens one */
+typedef struct { lua_State *L; Text *t; const float *m; int placed, span, blanks; Run *run; } Layout;   /* run NULL: the next glyph opens one */
 static void put(Layout *o, int cp, float x, float y, size_t offset) {
     Text *t = o->t;
     while (o->span < nspans - 1 && offset >= spans[o->span].end) { o->span++; o->run = NULL; }
-    if (cp <= ' ' || cp == 0xA0) return;   /* nothing to draw */
+    if ((cp <= ' ' || cp == 0xA0) && !o->blanks) return;   /* nothing to draw */
     if (!o->run) {
         if (t->nruns == t->cruns) { int c = t->cruns ? t->cruns * 2 : 1; t->runs = grow(o->L, t->runs, (size_t)c * sizeof(Run)); t->cruns = c; }
         Run *r = o->run = &t->runs[t->nruns++];
         memcpy(r->m, o->m, sizeof r->m);
         memcpy(r->color, spans[o->span].color, sizeof r->color);
         r->colored = spans[o->span].colored; r->placed = o->placed;
-        r->first = t->nglyphs; r->count = r->size = 0;
+        r->first = t->nglyphs; r->count = 0; r->size = -1;
     }
     GlyphAt *a = &t->glyphs[t->nglyphs++];
     a->g = NULL; a->cp = cp; a->x = x; a->y = y;
@@ -102,7 +102,7 @@ static int layout(lua_State *L, Text *t, int arg, const float *m, int placed, fl
         size_t cap = t->nglyphs + len;
         t->glyphs = grow(L, t->glyphs, cap * sizeof(GlyphAt)); t->cglyphs = (int)cap;
     }
-    Layout o = { L, t, m, placed, 0, NULL };
+    Layout o = { L, t, m, placed, 0, eng_draws_blanks(t->font), NULL };
     if (wrap) {
         const unsigned char *at = text;   /* the text up to the glyph being placed: a line has the same characters but fewer blanks */
         eng_wrap_room(L, len);
@@ -120,7 +120,11 @@ static int layout(lua_State *L, Text *t, int arg, const float *m, int placed, fl
                 const unsigned char *before = line;
                 int cp = eng_utf8(&line);
                 float x = eng_pen(t->font, &pen, &prev, cp);
-                if (cp == ' ') { dx += gap; continue; }
+                if (cp == ' ') {
+                    if (o.blanks) put(&o, cp, x + dx, y, at - text);
+                    dx += gap;
+                    continue;
+                }
                 while (eng_is_blank(*at)) at++;
                 put(&o, cp, x + dx, y, at - text);
                 at += line - before;

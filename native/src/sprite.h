@@ -8,4 +8,7 @@ void eng_local(lua_State *L, int arg, float *m);                    /* the matri
 void eng_place(lua_State *L, int arg, float *m);                    /* the same under the current transform */
 void eng_draw_region(const struct Tex *t, const float *rect, const float *m, unsigned color);   /* rect: x, y, w, h in the texture */
 void eng_count_sprites(int n);                                        /* for native.draw_calls */
+/* for pixels.c: a pixel of a texture that is not a canvas, 0 outside; and a new texture on the stack, or 0 and nothing */
+unsigned eng_tex_at(const struct Tex *t, int x, int y);
+int eng_tex_new(lua_State *L, unsigned char *rgba, int w, int h);
 #endif

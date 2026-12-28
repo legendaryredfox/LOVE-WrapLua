@@ -62,6 +62,7 @@ native/               C engine for the native PSP backend (src/, Makefile, Lua 5
                       src/numstr.c: numbers to text, called by the patched Lua (tostring, .., "%.Nf").
                       src/idlegc.c: garbage collection while a frame waits for the vertical sync.
                       src/text.c: Text objects and coloured text, glyphs placed once and drawn many times.
+                      src/pixels.c: the pixels of an ImageData. src/noise.c: love.math.noise. src/luafield.h: table fields without the API.
                       src/particles.c: the particles of a ParticleSystem (settings stay in core/particles.lua).
 tools/lovepsp.lua     Dev steps in Lua: build the EBOOT, package a game, print a directory manifest, diff two screenshots.
 tests/                See "Running the tests".
@@ -239,7 +240,7 @@ both (no mock-only values such as its font metric or exact doubles: the default 
 
 `lua tests/native_psp/bench.lua [EBOOT.PBP] [game_dir]` runs `tests/games/bench` in PPSSPP and prints what each kind of drawing
 costs in plain LÖVE code (sprites, tile maps, particles, text, shapes). Judge engine work with it. `tests/games/sprites` draws one
-scene with every way of placing a sprite and saves `sprites.png`; `tests/games/shapes` does it for shapes, wrapped text and particles, `tests/games/text` for text: compare the pictures of two engines with `lovepsp.lua pngdiff`,
+scene with every way of placing a sprite and saves `sprites.png`; `tests/games/shapes` does it for shapes, wrapped text and particles, `tests/games/text` for text, `tests/games/imagefont` and `tests/games/imagedata` for those: compare the pictures of two engines with `lovepsp.lua pngdiff`,
 with PPSSPP's software renderer on.
 
 PPSSPP 2.0 (2026-12-09) can install the official PSP firmware, but its kernel stays simulated and CPU caches are not

@@ -43,6 +43,7 @@ Balatro on the native backend boots and plays a hand on a PSP-3000. Results and 
   bytes a pixel instead of about 32. New for image fonts: `"justify"`. `Font:setLineHeight` also counts in `print`.
 - `Transform:getMatrix` returns the matrix row by row, as LÖVE does, and `setMatrix` reads it so; both went by columns. `setMatrix` also takes a
   layout (`"row"`, `"column"`) and tables. On every backend.
+- `tests/native_psp/bench.lua` splits its cases over six emulators at once (`BENCH_JOBS`): 13 seconds instead of 23, with the same figures.
 - Native PSP backend: `love.data.compress` passes the level on; the shared module dropped it.
 - `lovepsp.lua build` compiles four files at a time.
 - Native PSP backend: garbage is collected while `love.graphics.clear` waits for the screen (`native/src/idlegc.c`). In PPSSPP, with 10000

@@ -239,7 +239,7 @@ clock, the canvas pool). Run it after changing `love_psp.lua`, `psp_ffi.lua` or 
 both (no mock-only values such as its font metric or exact doubles: the default EBOOT runs single precision numbers).
 
 `lua tests/native_psp/bench.lua [EBOOT.PBP] [game_dir]` runs `tests/games/bench` in PPSSPP and prints what each kind of drawing
-costs in plain LÖVE code (sprites, tile maps, particles, text, shapes). Judge engine work with it. `tests/games/sprites` draws one
+costs in plain LÖVE code (sprites, tile maps, particles, text, shapes), in 13 seconds: the cases are split over `BENCH_JOBS` emulators. Judge engine work with it. `tests/games/sprites` draws one
 scene with every way of placing a sprite and saves `sprites.png`; `tests/games/shapes` does it for shapes, wrapped text and particles, `tests/games/text` for text, `tests/games/imagefont` and `tests/games/imagedata` for those: compare the pictures of two engines with `lovepsp.lua pngdiff`,
 with PPSSPP's software renderer on.
 

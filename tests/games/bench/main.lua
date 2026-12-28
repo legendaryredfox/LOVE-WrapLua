@@ -155,6 +155,12 @@ case("canvas, set and draw", 10, function() canvas = g.newCanvas(64, 64) end, fu
 end)
 
 -- ── run ──────────────────────────────────────────────────────────
+-- bench.lua splits the cases over several runs at the same time: part.lua says which share this one takes.
+local first, last = 1, #cases
+do
+    local ok, part = pcall(require, "part")
+    if ok and type(part) == "table" then first, last = floor(#cases * (part.at - 1) / part.of) + 1, floor(#cases * part.at / part.of) end
+end
 function love.load()
     local data = love.image.newImageData(64, 64)
     data:mapPixel(function(x, y)
@@ -167,12 +173,12 @@ function love.load()
     g.setFont(font)
 end
 
-local at, frame, spent, kb = 1, 0, 0, 0
+local at, frame, spent, kb = first, 0, 0, 0
 local now = love.timer.getTime
 function love.update()
-    local c = cases[at]
+    local c = at <= last and cases[at]
     if not c then return end
-    if frame == 0 and c.setup then c.setup(); collectgarbage() end
+    if frame == 0 then seed = 1; if c.setup then c.setup(); collectgarbage() end end
     if c.update then
         local t = now()
         c.update(1 / 60)
@@ -181,7 +187,7 @@ function love.update()
 end
 
 function love.draw()
-    local c = cases[at]
+    local c = at <= last and cases[at]
     if not c then return end
     if frame == WARM then collectgarbage("stop"); kb = collectgarbage("count") end
     love.timer.sleep(0.02)   -- the last buffer flip is over by then: no draw below waits for the screen
@@ -194,6 +200,6 @@ function love.draw()
         log(string.format("BENCH %-34s %6.2f ms/frame %6.1f us/item %6.1f KB/frame", c.name, ms, ms * 1000 / c.items, (collectgarbage("count") - kb) / FRAMES))
         collectgarbage("restart")
         at, frame, spent = at + 1, 0, 0
-        if not cases[at] then log("BENCH end"); love.event.quit() end
+        if at > last then log("BENCH end"); love.event.quit() end
     end
 end

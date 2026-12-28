@@ -1,7 +1,7 @@
 -- love.math.newTransform: 2D affine transform object.
 --
--- The matrix is stored row-major as a flat 3x3 (`_m`); LÖVE's get/setMatrix
--- speak the 16-element column-major form, so those two convert.
+-- The matrix is stored by columns as a flat 3x3 (`_m`): (1, 2) and (4, 5) turn and scale, (7, 8) move. LÖVE's get/setMatrix speak
+-- the 16-element row-major form, so those two convert.
 
 local _unpack = table.unpack or unpack
 
@@ -113,18 +113,24 @@ end
 
 function Transform:getMatrix()
     local m = self._m
-    return m[1],m[2],0,0, m[4],m[5],0,0, 0,0,1,0, m[7],m[8],0,1
+    return m[1],m[4],0,m[7], m[2],m[5],0,m[8], 0,0,1,0, 0,0,0,1
 end
 
-function Transform:setMatrix(...)
-    -- Accepts the 16-element column-major matrix LÖVE uses.
-    local v = {...}
-    self._m[1] = v[1]  or 1
-    self._m[2] = v[2]  or 0
-    self._m[4] = v[5]  or 0
-    self._m[5] = v[6]  or 1
-    self._m[7] = v[13] or 0
-    self._m[8] = v[14] or 0
+-- setMatrix([layout,] e1_1, e1_2, ...), or a table of the 16 numbers or of four rows (columns with the "column" layout).
+function Transform:setMatrix(layout, ...)
+    local v
+    if type(layout) == "string" then v = {...} else v = {layout, ...}; layout = "row" end
+    if layout ~= "row" and layout ~= "column" then error("Invalid matrix layout: " .. layout, 2) end
+    if type(v[1]) == "table" then v = v[1] end
+    if type(v[1]) == "table" then
+        local flat = {}
+        for i = 1, 4 do for k = 1, 4 do flat[i * 4 - 4 + k] = v[i][k] end end
+        v = flat
+    end
+    local m = self._m
+    m[1], m[5] = v[1] or 1, v[6] or 1
+    if layout == "row" then m[2], m[4], m[7], m[8] = v[5] or 0, v[2] or 0, v[4] or 0, v[8] or 0
+    else m[2], m[4], m[7], m[8] = v[2] or 0, v[5] or 0, v[13] or 0, v[14] or 0 end
     return self
 end
 

@@ -41,6 +41,8 @@ Balatro on the native backend boots and plays a hand on a PSP-3000. Results and 
   In PPSSPP a line of 19 characters in an image font costs 13 us instead of 358, a wrapped paragraph 0.40 ms instead of 14.1, `mapPixel` over
   32x32 pixels 2.5 ms instead of 34.5, `newImage` of those 0.19 ms instead of 5.8, a value of `noise` 3 us instead of 46. An `ImageData` takes 4
   bytes a pixel instead of about 32. New for image fonts: `"justify"`. `Font:setLineHeight` also counts in `print`.
+- `Transform:getMatrix` returns the matrix row by row, as LÖVE does, and `setMatrix` reads it so; both went by columns. `setMatrix` also takes a
+  layout (`"row"`, `"column"`) and tables. On every backend.
 - Native PSP backend: `love.data.compress` passes the level on; the shared module dropped it.
 - `lovepsp.lua build` compiles four files at a time.
 - Native PSP backend: garbage is collected while `love.graphics.clear` waits for the screen (`native/src/idlegc.c`). In PPSSPP, with 10000

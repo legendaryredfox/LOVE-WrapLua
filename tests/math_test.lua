@@ -210,6 +210,29 @@ T.describe("love.math.newTransform", function()
         local m = { tf:getMatrix() }
         T.eq(#m, 16)
     end)
+
+    T.it("getMatrix goes row by row, so the translation ends the first two rows", function()
+        local m = { love.math.newTransform(5, 6, math.pi / 2, 2, 3):getMatrix() }
+        local want = { 0, -3, 0, 5, 2, 0, 0, 6, 0, 0, 1, 0, 0, 0, 0, 1 }
+        for i = 1, 16 do T.near(m[i], want[i]) end
+    end)
+
+    T.it("setMatrix takes numbers, a flat table or rows, in either layout", function()
+        local function check(tf)
+            local x, y = tf:transformPoint(10, 100)
+            T.near(x, 1 * 10 + 2 * 100 + 5); T.near(y, 3 * 10 + 4 * 100 + 6)
+        end
+        local rows = { 1, 2, 0, 5, 3, 4, 0, 6, 0, 0, 1, 0, 0, 0, 0, 1 }
+        local columns = { 1, 3, 0, 0, 2, 4, 0, 0, 0, 0, 1, 0, 5, 6, 0, 1 }
+        local unpack = table.unpack or unpack
+        local function new() return love.math.newTransform(9, 9, 1) end
+        check(new():setMatrix(unpack(rows))); check(new():setMatrix("row", unpack(rows))); check(new():setMatrix("column", unpack(columns)))
+        check(new():setMatrix(rows)); check(new():setMatrix("column", columns))
+        check(new():setMatrix({ { 1, 2, 0, 5 }, { 3, 4, 0, 6 }, { 0, 0, 1, 0 }, { 0, 0, 0, 1 } }))
+        check(new():setMatrix("column", { { 1, 3, 0, 0 }, { 2, 4, 0, 0 }, { 0, 0, 1, 0 }, { 5, 6, 0, 1 } }))
+        local a = new(); check(a:setMatrix(unpack(rows))); check(new():setMatrix(a:getMatrix()))
+        T.ok(not pcall(a.setMatrix, a, "diagonal", unpack(rows)))
+    end)
 end)
 
 -- ── love.math.newBezierCurve ─────────────────────────────────────

@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### 2026-12-28, love.sound and places for sounds
+
+What desktop LÖVE plays was recorded with OpenAL Soft's wave writer, and the mixer of the native PSP backend is checked against it.
+
+- `love.sound` on every backend: `SoundData` (8 and 16 bits, `getSample`, `setSample`, `getString`, `clone`), and `newDecoder` with `decode`, `seek` and
+  `clone`. WAV data of 8, 16, 24 and 32 bits and floats is read everywhere, MP3 by the native PSP backend.
+- `love.audio.newSource` takes a `SoundData`, a `Decoder`, a `File` and a `FileData` too. The SDKs of the other backends play files only, so there the
+  samples go to `lv1lua_sound_<n>` in the save folder.
+- Native PSP backend: `love.audio.newQueueableSource`, for sound a game makes while it plays. Elsewhere the Source answers and stays silent.
+- Native PSP backend: a mono Source is heard in its place: `setPosition`, `setDirection`, `setCone`, `setAttenuationDistances`, `setRolloff`, `setRelative`,
+  `setAirAbsorption`, `setVelocity` (Doppler), all distance models and the listener. `setFilter` works (lowpass, highpass, bandpass).
+- **Native PSP backend: sounds are as loud as in LÖVE.** A mono one plays at 0.6 of its level in both ears, and a `setVolume` above 1 plays as 1, the
+  highest limit `setVolumeLimits` takes. A volume that changes moves there over 23 ms instead of jumping.
+- `lovepsp package` marks the files it made from mono ones and keeps the length of each, and the engine leaves out what the MP3 codec adds at both ends:
+  a loop has no gap, and `getDuration` is exact. Package a game again to get this. A mono effect takes half the memory.
+- A Source raises LÖVE's errors: a place for a stereo Source, a wrong pitch, type, time unit or filter, a negative position. On lpp-vita and lpp-3ds a
+  Source whose file could not be loaded no longer raises in `isPlaying`, `setVolume` and others.
+
 ### 2026-12-28, LÖVE's own test suite
 
 LÖVE's test suite (the `testing` folder of LÖVE 12) runs on desktop LÖVE 11.5 and on the native PSP engine, and what passed only on the

@@ -172,12 +172,28 @@ One shared Source (`core/audio.lua`); each backend supplies only native hooks.
 
 | Function | OL / PSP | LPP | PS3 | 3DS |
 |---|---|---|---|---|
-| newSource(file, type) | ✓ MP3; other extensions are mapped to `.mp3` | ✓ | ✓ `stream` only; a `static` source loads nothing | ✓ WAV, OGG, AIFF |
+| newSource(file, type), also of a SoundData, Decoder, File or FileData | ✓ MP3; other extensions are mapped to `.mp3` | ✓ | ✓ `stream` only; a `static` source loads nothing | ✓ WAV, OGG, AIFF |
 | play / stop / pause (one source, several, or a list; none means all) | ✓ | ✓ | ✓ | ✓ |
 | getVolume / setVolume (master) | ✓ | ✓ | ✓ | tracked |
 | getActiveSourceCount / getSourceCount | ✓ | ✓ | ✓ | ✓ |
-| isEffectsSupported / listener API | `false` / stub | same | same | same |
+| newQueueableSource | silent, takes nothing | same | same | same |
+| isEffectsSupported / listener API | `false` / kept | same | same | same |
 | Simultaneous voices | 2 (one static, one stream) | 8 | 1 (the last stream played holds it) | 24 |
+
+The **native PSP backend** mixes 24 voices in its engine: `.mp3` files (static or streamed), SoundData, WAV files and queueable Sources, with pitch, seek,
+volume limits, the place, cone and speed of mono Sources, every distance model, and filters, at the levels desktop LÖVE plays them. No effects (reverb,
+chorus, ...) and no recording.
+
+## love.sound
+
+Shared (`sound.lua`), in Lua; the native PSP backend keeps the samples in C (`native/src/sound.c`).
+
+| Function | Notes |
+|---|---|
+| newSoundData(samples, rate, bits, channels) | ✓ 8 and 16 bits; every sample that is not silent takes a table slot on the Lua backends |
+| newSoundData(file, FileData or Decoder), newDecoder | WAV (8, 16, 24, 32 bits, floats) everywhere; MP3 on the native PSP backend, where a `.ogg` or `.wav` name reads its `.mp3`. No Ogg, FLAC or tracker files |
+| SoundData | all methods; `getPointer` gives `nil` |
+| Decoder | all methods |
 
 ### Source object methods
 
@@ -194,8 +210,8 @@ One shared Source (`core/audio.lua`); each backend supplies only native hooks.
 | getDuration | native where exposed, else read from a WAV header, else 0 |
 | clone | ✓ copies volume, pitch and looping |
 | release | ✓ frees the native track where the SDK can (LPP) and forgets the source |
-| setPosition, setVelocity, setDirection, setCone, setRelative, setAttenuationDistances, setRolloff, setAirAbsorption, setVolumeLimits, setFilter, setEffect and their getters | kept and read back, not heard |
-| queue / getFreeBufferCount | no queueable sources: `queue` raises, 0 |
+| setPosition, setVelocity, setDirection, setCone, setRelative, setAttenuationDistances, setRolloff, setAirAbsorption, setVolumeLimits, setFilter, setEffect and their getters | kept and read back, heard only on the native PSP backend (`setEffect` nowhere) |
+| queue / getFreeBufferCount | of a queueable Source: `false` and 0, but for the native PSP backend; `queue` raises for other Sources |
 | type / typeOf / getType | ✓ |
 
 ---
@@ -416,7 +432,7 @@ records its usual emulator and the areas it gets wrong in
   backend, but only the native PSP backend draws it (`native.draw_mesh`: position, texture coordinates and colour; single-tile textures up to
   512x512). No other SDK here gives Lua arbitrary vertices.
 - **`love.physics`** exists only on the native PSP backend, where LÖVE's Box2D is part of the engine. Elsewhere it is `nil`.
-- **Not there on any backend**: `love.video`, array, cube and volume images (`drawLayer`), `drawInstanced`, `love.sound.newDecoder`
+- **Not there on any backend**: `love.video`, array, cube and volume images (`drawLayer`), `drawInstanced`
   and the rasterizers of `love.font`.
 - **ImageFont** exists only on the native PSP backend (`love.graphics.newImageFont` from a filename, an Image or an
   ImageData; `native.font_image` finds the glyph columns from the top row, whose first pixel is the spacer colour). It works wherever a

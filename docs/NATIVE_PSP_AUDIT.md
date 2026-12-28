@@ -45,7 +45,7 @@ documents itself as `tier 2`.
 
 | Area | Native backend | LOVE-WrapLua |
 |---|---|---|
-| Audio | **done 2026-11-17, MP3 only since 2026-11-21**: C mixer thread, 24 voices, `.mp3` on the Media Engine, static or streamed, pitch, volume, loop, seek, clone | OneLua 2 channels, lpp-vita, 3DS, PS3 stream |
+| Audio | **done 2026-11-17, MP3 only since 2026-11-21**: C mixer thread, 24 voices, `.mp3` on the Media Engine, static or streamed, pitch, volume, loop, seek, clone; since 2026-12-28 also SoundData, queueable Sources, places in space and filters, compared with desktop LÖVE | OneLua 2 channels, lpp-vita, 3DS, PS3 stream |
 | Canvas | real render-to-texture with alpha, in a 960 KB pool of VRAM, 512 max | stub on every backend |
 | Shader / Mesh | Shader stub; **Mesh done 2026-11-22** (`native.draw_mesh`), any vertex format since 2026-12-28 (`core/mesh.lua`), single-tile textures | Shader stub; Mesh keeps its data, draws nothing |
 | Rotation and scale | on the GPU | OneLua copies the image per scale or turn |

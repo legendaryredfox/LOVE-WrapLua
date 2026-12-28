@@ -163,6 +163,17 @@ do
     end
 end
 
+-- ── love.physics ─────────────────────────────────────────────────
+-- LÖVE 11.5's physics module and its Box2D, compiled into the engine (native/src/physics). Its 300 functions take 32 KB of Lua
+-- memory, which the collector has to walk, so they are made when a game first reads love.physics.
+if N.physics then
+    setmetatable(love, { __index = function(_, name)
+        if name ~= "physics" then return nil end
+        love.physics = N.physics()
+        return love.physics
+    end })
+end
+
 -- ── graphics and image functions with one answer here ────────────
 local mipmapFilter, mipmapSharpness = "linear", 0
 function g.setDefaultMipmapFilter(filter, sharpness) mipmapFilter, mipmapSharpness = filter, sharpness or 0 end

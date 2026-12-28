@@ -97,15 +97,21 @@ local function convertAudio(dir)
 end
 
 -- ── build ────────────────────────────────────────────────────────
-local function build(opts)
-    local lua, patch = "native/third_party/lua-5.1.5", read("native/third_party/lua-5.1.5-psp.patch")
-    if not exists(lua .. "/src/lua.h") then
-        must("tar xzf native/third_party/lua-5.1.5.tar.gz -C native/third_party", "unpacking Lua 5.1.5")
-        must("cd native/third_party && patch -s -p0 -d lua-5.1.5 --strip=1 < lua-5.1.5-psp.patch", "patching Lua")
-        write(lua .. "/applied.patch", patch)
-    elseif not exists(lua .. "/applied.patch") or read(lua .. "/applied.patch") ~= patch then
-        error("the Lua patch changed: delete " .. lua .. " (unpacked by an earlier build) and build again", 0)
+-- Unpacks the sources of `name` in native/third_party and applies our patch, unless an earlier build did.
+local function unpackSource(name, file)
+    local dir, patch = "native/third_party/" .. name, read("native/third_party/" .. name .. "-psp.patch")
+    if not exists(dir .. "/" .. file) then
+        must("tar xzf " .. dir .. ".tar.gz -C native/third_party", "unpacking " .. name)
+        must("cd native/third_party && patch -s -p0 -d " .. name .. " --strip=1 < " .. name .. "-psp.patch", "patching " .. name)
+        write(dir .. "/applied.patch", patch)
+    elseif not exists(dir .. "/applied.patch") or read(dir .. "/applied.patch") ~= patch then
+        error("the patch to " .. name .. " changed: delete " .. dir .. " (unpacked by an earlier build) and build again", 0)
     end
+end
+
+local function build(opts)
+    unpackSource("lua-5.1.5", "src/lua.h")
+    unpackSource("love-physics-11.5", "license.txt")
     local float = opts.double and "" or "-DPSP_LUA_FLOAT"
     local opt = opts.opt or "-O2"
     local game = opts.game or ""

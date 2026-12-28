@@ -19,6 +19,7 @@ dofile("extras.lua")
 local N = native
 particle_cases = dofile(os.getenv("TESTDIR") .. "/particle_cases.lua")
 object_cases = dofile(os.getenv("TESTDIR") .. "/object_cases.lua")
+physics_cases = dofile(os.getenv("TESTDIR") .. "/physics_cases.lua")
 particle_draws = dofile(os.getenv("TESTDIR") .. "/particle_draws.lua")
 for _, f in ipairs({ "cases.lua" }) do dofile(os.getenv("TESTDIR") .. "/" .. f) end
 io.write(("backend tests: %d passed, %d failed\n"):format(pass, fail))

@@ -71,10 +71,10 @@ defined, so calling it errors.
 | setTextureInset / getTextureInset *(wrapper extension)* | ✓ | ✓ | ✓ whole texels | none on the draw | ✓ whole texels |
 | newCanvas / setCanvas / getCanvas | stub: draws go to the screen, drawing the Canvas does nothing | stub | stub | stub | stub |
 | newShader / setShader / getShader | stub | stub | stub | stub | stub |
-| newSpriteBatch | ✓ | ✓ | ✓ | ✓ | ✓ |
+| newSpriteBatch | ✓ every method but `attachAttribute`, `addLayer`, `setLayer` | ✓ | ✓ | ✓ | ✓ |
 | newText / newTextBatch | ✓ | ✓ | ✓ | ✓ | ✓ |
-| newParticleSystem | basic | basic | basic | basic | basic |
-| newMesh | stub | stub | stub | stub | stub |
+| newParticleSystem | ✓ every method of LÖVE 11 | ✓ | ✓ | ✓ | ✓ |
+| newMesh | keeps and reads back everything, draws nothing | same | same | same | same |
 | getDimensions / getWidth / getHeight | 960x544 | 480x272 | 960x544 | 720x480 | 400x240 |
 | getSystemLimits / getSupported | ✓ from the capability table | ✓ | ✓ | ✓ | ✓ |
 | getStats / getRendererInfo / isGammaCorrect / isActive / present | ✓ (stats are all zero) | ✓ | ✓ | ✓ | ✓ |
@@ -86,12 +86,11 @@ The particles of a ParticleSystem live there too. On every backend a ParticleSys
 
 SpriteBatch, Text and ParticleSystem objects replay their draws inside the
 transform of the call that draws them, so `draw(batch, x, y, r, sx, sy, ox, oy)`
-places, turns and scales the whole object. ParticleSystem is a basic emitter:
-emission rate, lifetime, speed, direction and spread work. `setSizes` and
-`setColors` (up to 8 stops, linear along each particle's life), `setSizeVariation`,
-`setRotation` and `setSpin` work too; the colour multiplies the current colour and
-the current colour is restored after the draw. Radial and tangential acceleration,
-damping, offsets and quads are not implemented.
+places, turns and scales the whole object. ParticleSystem follows LÖVE 11's rules and
+defaults (it starts active, with speed 0, centred on its image): up to 8 sizes and
+colours, quads, emission areas, radial, tangential and linear acceleration, damping,
+spin, relative rotation and insert mode. The colour multiplies the current colour, which is
+restored after the draw. The Lua backends draw no shear.
 
 ### Font object methods
 
@@ -102,7 +101,7 @@ are native.
 |---|---|---|---|---|---|
 | getWidth(text) | ✓ `screen.textwidth` | ✓ `screen.textwidth` | ✓ `Font.getTextWidth` | estimate: glyphs × size × 0.6 | ✓ `Font.measureText` |
 | getHeight / getBaseline / getAscent | the requested size | same | same | same | same |
-| getDescent / getKerning / getDPIScale | 0 / 0 / 1 | same | same | same | same |
+| getDescent / getKerning / getDPIScale | 0 / 0 / 1; the native PSP backend answers the kerning | same | same | same | same |
 | getLineHeight / setLineHeight | ✓ default 1.2, used by printf | same | same | same | same |
 | getWrap(text, width) | ✓ | ✓ | ✓ | ✓ | ✓ |
 | hasGlyph / getFilter / setFilter | tracked (`hasGlyph` is false only for code point 0) | same | same | same | same |
@@ -192,6 +191,8 @@ One shared Source (`core/audio.lua`); each backend supplies only native hooks.
 | getDuration | native where exposed, else read from a WAV header, else 0 |
 | clone | ✓ copies volume, pitch and looping |
 | release | ✓ frees the native track where the SDK can (LPP) and forgets the source |
+| setPosition, setVelocity, setDirection, setCone, setRelative, setAttenuationDistances, setRolloff, setAirAbsorption, setVolumeLimits, setFilter, setEffect and their getters | kept and read back, not heard |
+| queue / getFreeBufferCount | no queueable sources: `queue` raises, 0 |
 | type / typeOf / getType | ✓ |
 
 ---
@@ -236,8 +237,8 @@ directory; the PSP and PS3 keep one folder beside the game.
 | randomNormal | ✓ Box-Muller |
 | newRandomGenerator | ✓ `getState` returns both words as `"s1,s2"` |
 | noise(x, y, z, w) | ✓ Perlin 1D to 4D, 0 to 1 |
-| newTransform | ✓ full 2D affine |
-| newBezierCurve | ✓ evaluate / render |
+| newTransform | ✓ full 2D affine, `inverse` |
+| newBezierCurve | ✓ every method, the same points as LÖVE 11.5 |
 | isConvex / triangulate | ✓ (ear clipping) |
 | colorFromBytes / colorToBytes / gammaToLinear / linearToGamma | ✓ |
 
@@ -274,8 +275,8 @@ axes 1 and 2, the d-pad hat 1, and the gamepad events carry the joystick `getJoy
 |---|---|
 | encode / decode | ✓ base64 and hex; the `"data"` container returns a ByteData |
 | hash | ✓ md5, sha1, sha224, sha256, sha384, sha512 (vendored sha2.lua; C on the native PSP backend), raw digest |
-| compress / decompress | ✓ deflate and zlib (vendored LibDeflate), byte-compatible with desktop LÖVE; `gzip` and `lz4` fall back to deflate |
-| newByteData / newDataView / getSize | ✓ |
+| compress / decompress | ✓ native PSP backend: `zlib`, `gzip`, `deflate` and `lz4` in C, read by desktop LÖVE and the other way round. Elsewhere `zlib` and `deflate` (vendored LibDeflate); `gzip` and `lz4` fall back to deflate, which only this wrapper reads back. The container `"data"` gives a CompressedData; damaged data raises |
+| newByteData / newDataView / getSize | ✓ offset and size, `clone`; there is no memory behind `getPointer` |
 | pack / unpack / getPackedSize | ✓ on every runtime: `string.pack` where it exists, `data/pack.lua` on Lua 5.1 and LuaJIT; `getPackedSize` refuses `s` and `z` |
 
 ---
@@ -388,8 +389,11 @@ records its usual emulator and the areas it gets wrong in
   upstream patch), tiny3D has scene-to-texture surfaces; OneLua exposes none.
 - The **native PSP backend** runs on a real PSP-3000 (Balatro, silent build, 2026-12-23). `love.window.setMode` vsync is always on there: flips
   wait for the vertical sync.
-- **Shader** is a stub, and so is **Mesh** except on the native PSP backend (`love.graphics.newMesh` over `native.draw_mesh`: default vertex format, fan, strip and triangles, vertex map and draw range, single-tile textures up to 512x512). Elsewhere no SDK exposes a programmable pipeline or
-  arbitrary vertex submission to Lua, so Shader and Mesh are stubs.
+- **Shader** is a stub. **Mesh** takes any vertex format, attached attributes, a vertex map, a draw range and the four draw modes on every
+  backend, but only the native PSP backend draws it (`native.draw_mesh`: position, texture coordinates and colour; single-tile textures up to
+  512x512). No other SDK here gives Lua arbitrary vertices.
+- **Not there on any backend**: `love.physics`, `love.video`, array, cube and volume images (`drawLayer`), `drawInstanced`, `love.sound.newDecoder`
+  and the rasterizers of `love.font`.
 - **ImageFont** exists only on the native PSP backend (`love.graphics.newImageFont` from a filename, an Image or an
   ImageData; `native.font_image` finds the glyph columns from the top row, whose first pixel is the spacer colour). It works wherever a
   font file does: `printf`, `"justify"`, coloured text, `Text`, `setLineHeight`. Spacer

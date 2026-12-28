@@ -1,0 +1,31 @@
+--- love-physics-11.5/physics/box2d/World.cpp
++++ love-physics-11.5/physics/box2d/World.cpp
+@@ -136,7 +136,9 @@
+ 		luax_pushtype(L, a);
+ 		luax_pushtype(L, b);
+ 		lua_call(L, 2, 1);
+-		return luax_toboolean(L, -1);
++		bool collide = luax_toboolean(L, -1);
++		lua_pop(L, 1);
++		return collide;
+ 	}
+ 	return true;
+ }
+@@ -581,12 +583,11 @@
+ 		return;
+ 	}
+ 
+-	// Remove userdata reference to avoid it sticking around after GC
+-	if (begin.ref)     begin.ref->unref();
+-	if (end.ref)       end.ref->unref();
+-	if (presolve.ref)  presolve.ref->unref();
+-	if (postsolve.ref) postsolve.ref->unref();
+-	if (filter.ref)    filter.ref->unref();
++	delete begin.ref;
++	delete end.ref;
++	delete presolve.ref;
++	delete postsolve.ref;
++	delete filter.ref;
+ 
+ 	//disable callbacks
+ 	begin.ref = end.ref = presolve.ref = postsolve.ref = filter.ref = nullptr;

@@ -2,6 +2,7 @@ PSP_firmware*
 CODE_REVIEW.md
 FIX_PLAN.md
 native/third_party/lua-5.1.5/
+native/third_party/love-physics-11.5/
 native/.luaflags
 native/src/build_id.h
 native/*.o

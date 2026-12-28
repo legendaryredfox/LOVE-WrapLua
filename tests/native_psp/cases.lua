@@ -1099,6 +1099,13 @@ describe("api added by extras.lua", function()
     end)
 end)
 
+describe("physics", function()
+    -- Box2D is part of the engine: a host without it has no love.physics, as LÖVE built without the module
+    if not N.PICTURES then it("only the engine has it", function() eq(love.physics, nil) end) return end
+    physics_cases(it)
+    it("require finds the module", function() eq(require("love.physics"), love.physics) end)
+end)
+
 describe("objects", function()
     local g = love.graphics
     object_cases({

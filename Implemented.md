@@ -281,6 +281,23 @@ axes 1 and 2, the d-pad hat 1, and the gamepad events carry the joystick `getJoy
 
 ---
 
+## love.physics (native PSP backend)
+
+LÖVE 11.5's own module and Box2D, compiled into the engine, so every function and method is there and answers what LÖVE answers: worlds,
+bodies, fixtures, the four shape kinds, the eleven joints, contacts, callbacks, filters, ray casts and box queries. Other backends have no
+`love.physics` (it is `nil`, as in a LÖVE built without the module): no other SDK here takes C++ code.
+
+| Function | Notes |
+|---|---|
+| World:update | 60 boxes in a pile take 1.9 ms a step in PPSSPP, 60 balls 1.0 ms; a real PSP is slower. Sleeping bodies cost almost nothing |
+| World:update(dt, velocityiterations, positioniterations) | ✓ the default is 8 and 3; fewer are cheaper |
+| World:setContactFilter() | ✓ without an argument it removes the filter |
+| getBodyList and the other old names | ✓ without the deprecation notice |
+
+A failed Box2D assertion is a Lua error with its text, where LÖVE says `C++ exception` for some.
+
+---
+
 ## love.touch / love.mouse (OneLua on Vita)
 
 Loaded on the Vita whatever the button layout; no other backend defines them.
@@ -392,7 +409,8 @@ records its usual emulator and the areas it gets wrong in
 - **Shader** is a stub. **Mesh** takes any vertex format, attached attributes, a vertex map, a draw range and the four draw modes on every
   backend, but only the native PSP backend draws it (`native.draw_mesh`: position, texture coordinates and colour; single-tile textures up to
   512x512). No other SDK here gives Lua arbitrary vertices.
-- **Not there on any backend**: `love.physics`, `love.video`, array, cube and volume images (`drawLayer`), `drawInstanced`, `love.sound.newDecoder`
+- **`love.physics`** exists only on the native PSP backend, where LÖVE's Box2D is part of the engine. Elsewhere it is `nil`.
+- **Not there on any backend**: `love.video`, array, cube and volume images (`drawLayer`), `drawInstanced`, `love.sound.newDecoder`
   and the rasterizers of `love.font`.
 - **ImageFont** exists only on the native PSP backend (`love.graphics.newImageFont` from a filename, an Image or an
   ImageData; `native.font_image` finds the glyph columns from the top row, whose first pixel is the spacer colour). It works wherever a

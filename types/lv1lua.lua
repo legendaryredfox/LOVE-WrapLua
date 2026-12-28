@@ -24,6 +24,8 @@ lv1luaconf = {}
 ---@field tickVibration? fun(elapsed: number) Stops a timed vibration.
 ---@field resolvePath fun(file: string): string|nil Real path of a game-relative name: the save folder first, then mounts and the game folder.
 ---@field dropFilesystemCache fun() Forgets every cached save-folder answer.
+---@field saveGraphics fun(): table The love.graphics state push("all") saves (core/savestate.lua).
+---@field restoreGraphics fun(saved: table)
 ---@field closeOpenFiles fun() Closes every newFile handle still open (love.event.quit).
 
 ---@class lv1lua.Gfx

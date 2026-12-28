@@ -2,7 +2,25 @@ lv1lua.loadOnce("LOVE-WrapLua/core/util.lua")
 lv1lua.core = lv1lua.core or {}
 -- Files go through the core/fileio.lua seam (lpp-3ds has no io.open).
 local function fileio() return lv1lua.fileio or {} end
-local function open(path, mode) return (fileio().open or io.open)(path, mode) end
+
+-- Mounted zip archives by their root. What is inside one has the path root .. "/" .. name, and the root is the archive's own path with a
+-- ":" after it, which no file here can have, so the archive itself is still a file.
+local archives = {}
+local function archived(path)
+    for root, archive in pairs(archives) do
+        if path == root then return archive, "" end
+        if path:sub(1, #root + 1) == root .. "/" then return archive, path:sub(#root + 2) end
+    end
+end
+local function open(path, mode)
+    local archive, name = archived(path)
+    if archive then
+        local bytes = mode == "rb" and archive:read(name)
+        if not bytes then return nil, "Could not read " .. path end
+        return lv1lua.core.stringFile(bytes)
+    end
+    return (fileio().open or io.open)(path, mode)
+end
 
 -- Registry of newFile handles that are currently open. Weak-keyed so a forgotten
 -- handle cannot leak (its io finalizer still flushes it), while any handle the
@@ -68,6 +86,8 @@ end
 lv1lua.core.dropFilesystemCache = dropSaveCache
 
 local function meta(path, inSave)
+    local archive, name = archived(path)
+    if archive then return archive:info(name) end
     local m = inSave and saveMeta or gameMeta
     local e = m[path]
     if not e then
@@ -123,6 +143,14 @@ local function resolve(file)
 end
 
 lv1lua.core.resolvePath = function(file) return (resolve(file)) end
+-- The path of a game file for an SDK call, or nil when there is none. A file in a mounted archive has no path an SDK can open: its
+-- bytes come second.
+function lv1lua.core.locateFile(file)
+    local path = resolve(file)
+    if not path then return nil end
+    local archive, name = archived(path)
+    return path, archive and archive:read(name) or nil
+end
 
 -- Directory test. Each SDK exposes a different subset, so the native call is
 -- probed; the fallback is "it exists but cannot be opened as a byte stream",
@@ -172,6 +200,8 @@ local function fileSize(path, inSave)
 end
 
 local function listNative(dir)
+    local archive, name = archived(dir)
+    if archive then return archive:list(name) end
     if fileio().list then return fileio().list(dir) end
     if lv1lua.mode == "OneLua" and type(files) == "table" and files.list then
         -- The SDK returns one table per entry ({ name, path, ext, size, ... }),
@@ -274,10 +304,30 @@ function love.filesystem.getInfo(file, filtertype, info)
     return info
 end
 
+-- Names from LOVE 0.10 that LOVE 11 still answers to.
+function love.filesystem.exists(file) return (resolve(file)) ~= nil end
+function love.filesystem.isSymlink() return false end
+function love.filesystem.getSize(file)
+    local info = love.filesystem.getInfo(file)
+    return info and info.size or 0
+end
+function love.filesystem.getLastModified(file)
+    local info = love.filesystem.getInfo(file)
+    if not info then return nil, "File does not exist" end
+    return info.modtime
+end
+
 function love.filesystem.load(file)
     local path = resolve(file)
     if not path then return nil, missing(file) end
-    local chunk, err = (fileio().loadfile or loadfile)(path)
+    local chunk, err
+    if archived(path) then
+        local bytes = love.filesystem.read(file)
+        -- in pieces, the form every Lua version takes
+        chunk, err = load(function() local piece = bytes; bytes = nil; return piece end, "@" .. clean(file))
+    else
+        chunk, err = (fileio().loadfile or loadfile)(path)
+    end
     if not chunk then error("Syntax error: " .. tostring(err), 2) end
     return chunk
 end
@@ -357,7 +407,7 @@ local function mountContribution(m, path, out)
         local sub = point == "" and path or path:sub(#point + 2)
         local native = sub == "" and m.root or (m.root .. "/" .. sub)
         if meta(native, m.inSave).exists then
-            out[#out + 1] = listCached(native, m.inSave)
+            out[#out + 1] = archives[m.root] and listNative(native) or listCached(native, m.inSave)
         end
     elseif point ~= "" and (path == "" or point:sub(1, #path + 1) == path .. "/") then
         local rest = path == "" and point or point:sub(#path + 2)
@@ -578,36 +628,67 @@ local function normalisePoint(point)
     return point
 end
 
-local function removeMount(list, archive)
-    local removed = false
-    for i = #list, 1, -1 do
-        if list[i].archive == archive then
-            table.remove(list, i)
-            removed = true
-        end
+local function mountEntry(archive)
+    for _, list in ipairs({ mountsFront, mountsBack }) do
+        for i = 1, #list do if list[i].archive == archive or list[i].data == archive then return list, i end end
     end
-    return removed
 end
 
--- Only directories can be mounted: no SDK here ships an archive reader. The directory is looked up
--- in the save folder, then in the game folder.
-function love.filesystem.mount(archive, mountpoint, appendToPath)
+-- openArchive's reader over the file at `path`: opened for each read, so the game may replace or remove it, and the PSP has few handles.
+local function fileReader(path)
+    return function(high, low, count)
+        local f = open(path, "rb")
+        if not f then return nil end
+        if high then
+            f:seek("set", high * 65536)
+            f:seek("cur", low)
+        else
+            local size = f:seek("end")
+            f:seek("set", size > count and size - count or 0)
+        end
+        local bytes = f:read(count)
+        f:close()
+        return bytes or ""
+    end
+end
+local function stringReader(bytes)
+    return function(high, low, count)
+        if not high then return bytes:sub(-count) end
+        local at = high * 65536 + low
+        return bytes:sub(at + 1, at + count)
+    end
+end
+
+-- mount(name, point [, append]) for a directory or a zip archive, looked up in the save folder, then in the game folder, or
+-- mount(data [, name], point [, append]) for an archive in memory; the name can be left out for a FileData.
+function love.filesystem.mount(archive, mountpoint, appendToPath, dataAppend)
+    local data, root, inSave, reader
+    if type(archive) == "table" and archive.getString then
+        data = archive
+        if data.getFilename and type(appendToPath) ~= "string" then archive = data:getFilename()
+        else archive, mountpoint, appendToPath = mountpoint, appendToPath, dataAppend end
+    end
     if type(archive) ~= "string" then
         error("Bad argument #1 to 'mount' (string expected)", 2)
     end
-    local clean = archive:gsub("/+$", "")
-    local root, inSave
-    if meta(savePath(clean), true).exists then
-        root, inSave = savePath(clean), true
-    elseif meta(gamePath(clean), false).exists then
-        root, inSave = gamePath(clean), false
+    if mountEntry(archive) then return true end
+    if data then
+        root, reader = archive, stringReader(data:getString())
     else
-        return false
+        local name = clean(archive):gsub("/+$", "")
+        if name == "" or name:find("..", 1, true) then return false end
+        if meta(savePath(name), true).exists then root, inSave = savePath(name), true
+        elseif meta(gamePath(name), false).exists then root, inSave = gamePath(name), false
+        else return false end
+        if not isDirPath(root, inSave) then reader = fileReader(root) end
     end
-    if not isDirPath(root, inSave) then return false end
-    removeMount(mountsFront, archive)
-    removeMount(mountsBack, archive)
-    local entry = { archive = archive, root = root, inSave = inSave, point = normalisePoint(mountpoint) }
+    local entry = { archive = archive, data = data, real = root, root = root, inSave = inSave, point = normalisePoint(mountpoint) }
+    if reader then
+        lv1lua.loadOnce("LOVE-WrapLua/core/archive.lua")   -- most games mount none
+        entry.root, entry.inSave = root .. ":", false
+        archives[entry.root] = lv1lua.core.openArchive(reader)
+        if not archives[entry.root] then return false end
+    end
     if appendToPath then
         mountsBack[#mountsBack + 1] = entry
     else
@@ -616,10 +697,13 @@ function love.filesystem.mount(archive, mountpoint, appendToPath)
     return true
 end
 
+-- unmount(name or data)
 function love.filesystem.unmount(archive)
-    local a = removeMount(mountsFront, archive)
-    local b = removeMount(mountsBack, archive)
-    return a or b
+    local list, i = mountEntry(archive)
+    if not list then return false end
+    archives[list[i].root] = nil
+    table.remove(list, i)
+    return true
 end
 
 function love.filesystem.getIdentity()
@@ -639,16 +723,28 @@ end
 
 function love.filesystem.getRealDirectory(file)
     local _, inSave, m = resolve(file)
-    if m then return m.root end
+    if m then return m.real end
     if inSave then return lv1lua.saveloc end
     return lv1lua.dataloc.."game/"
 end
 
 function love.filesystem.getSource() return lv1lua.dataloc .. "game/" end
 function love.filesystem.setSource() end
+function love.filesystem.getExecutablePath() return lv1lua.dataloc end
 
--- require resolves into game/ (core/require.lua); the paths are kept for games that read them back.
+-- Where require looks for a module (core/require.lua, PSPNative/love_psp.lua). No console loads C libraries: that path is only kept.
 local requirePath, cRequirePath = "?.lua;?/init.lua", "??"
+-- The chunk of a module, or nil and the places it was looked for in, as require reports them.
+function lv1lua.core.findModule(name)
+    local slashed = name:gsub("%.", "/"):gsub("%%", "%%%%")
+    local places = {}
+    for pattern in requirePath:gmatch("[^;]+") do
+        local file = pattern:gsub("%?", slashed)
+        if resolve(file) then return love.filesystem.load(file) end
+        places[#places + 1] = "\n\tno '" .. file .. "' in LOVE game directories."
+    end
+    return nil, table.concat(places)
+end
 function love.filesystem.getRequirePath() return requirePath end
 function love.filesystem.setRequirePath(p) requirePath = p end
 function love.filesystem.getCRequirePath() return cRequirePath end

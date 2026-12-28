@@ -213,14 +213,29 @@ static int tex_from_rgba(lua_State *L, unsigned char *img, int w, int h) {
     return 1;
 }
 
-static int l_image_load(lua_State *L) { trace("imgload");
-    size_t len; const char *path = luaL_checkstring(L, 1);
+/* The whole file at `path`, or a copy of the string at `arg` when there is no path. NULL with nil and a message on the stack. */
+static unsigned char *file_bytes(lua_State *L, const char *path, int arg, size_t *len) {
+    unsigned char *buf;
+    if (!path) {
+        const char *bytes = luaL_checklstring(L, arg, len);
+        buf = malloc(*len + 1);
+        if (buf) memcpy(buf, bytes, *len);
+        else { lua_pushnil(L); lua_pushstring(L, "out of memory"); }
+        return buf;
+    }
     FILE *f = fopen(path, "rb");
-    if (!f) { lua_pushnil(L); lua_pushfstring(L, "cannot open %s", path); return 2; }
-    fseek(f, 0, SEEK_END); len = ftell(f); fseek(f, 0, SEEK_SET);
-    unsigned char *buf = malloc(len);
-    if (!buf || fread(buf, 1, len, f) != len) { fclose(f); free(buf); lua_pushnil(L); lua_pushstring(L, "read error"); return 2; }
+    if (!f) { lua_pushnil(L); lua_pushfstring(L, "cannot open %s", path); return NULL; }
+    fseek(f, 0, SEEK_END); *len = ftell(f); fseek(f, 0, SEEK_SET);
+    buf = malloc(*len + 1);
+    if (!buf || fread(buf, 1, *len, f) != *len) { free(buf); buf = NULL; lua_pushnil(L); lua_pushstring(L, "read error"); }
     fclose(f);
+    return buf;
+}
+/* native.image_load(path) or (nil, bytes) -> texture, width, height, or nil and a message */
+static int l_image_load(lua_State *L) { trace("imgload");
+    size_t len;
+    unsigned char *buf = file_bytes(L, luaL_optstring(L, 1, NULL), 2, &len);
+    if (!buf) return 2;
     int w, h, n;
     unsigned char *img = stbi_load_from_memory(buf, (int)len, &w, &h, &n, 4);
     free(buf);
@@ -926,18 +941,16 @@ static int font_gc(lua_State *L) {
     free(f->pages); free(f->glyphs); free(f->kern); free(f->data); f->pages = NULL; f->glyphs = NULL; f->kern = NULL; f->data = NULL;
     return 0;
 }
+/* native.font_load(path, size) or (nil, size, bytes) -> font, ascent, descent, line height, or nil and a message */
 static int l_font_load(lua_State *L) { trace("fontload");
-    const char *path = luaL_checkstring(L, 1);
+    size_t len;
     float size = luaL_checknumber(L, 2);
-    FILE *fp = fopen(path, "rb");
-    if (!fp) { lua_pushnil(L); lua_pushfstring(L, "cannot open %s", path); return 2; }
-    fseek(fp, 0, SEEK_END); long len = ftell(fp); fseek(fp, 0, SEEK_SET);
     Font *f = lua_newuserdata(L, sizeof(Font)); memset(f, 0, sizeof *f);
     luaL_getmetatable(L, "balatro.font"); lua_setmetatable(L, -2);
-    f->data = malloc(len);
-    if (!f->data || fread(f->data, 1, len, fp) != (size_t)len) { fclose(fp); lua_pushnil(L); lua_pushstring(L, "read error"); return 2; }
-    fclose(fp);
-    if (!stbtt_InitFont(&f->info, f->data, stbtt_GetFontOffsetForIndex(f->data, 0))) { lua_pushnil(L); lua_pushstring(L, "bad font"); return 2; }
+    f->data = file_bytes(L, luaL_optstring(L, 1, NULL), 3, &len);
+    if (!f->data) return 2;
+    int start = len > 12 ? stbtt_GetFontOffsetForIndex(f->data, 0) : -1;
+    if (start < 0 || !stbtt_InitFont(&f->info, f->data, start)) { lua_pushnil(L); lua_pushstring(L, "bad font"); return 2; }
     f->lscale = stbtt_ScaleForPixelHeight(&f->info, size);
     f->size = size;
     int a, d, g; stbtt_GetFontVMetrics(&f->info, &a, &d, &g);

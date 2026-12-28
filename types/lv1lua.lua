@@ -23,6 +23,10 @@ lv1luaconf = {}
 ---@field pumpTextInput? fun() 3DS only: shows the keyboard while it is open.
 ---@field tickVibration? fun(elapsed: number) Stops a timed vibration.
 ---@field resolvePath fun(file: string): string|nil Real path of a game-relative name: the save folder first, then mounts and the game folder.
+---@field locateFile fun(file: string): string|nil, string|nil Path of a game file for an SDK call; for a file in a mounted archive its bytes come second.
+---@field findModule fun(name: string): function|nil, string|nil The chunk of a module, or nil and the places it was looked for in.
+---@field openArchive fun(read: fun(high: integer|nil, low: integer|nil, count: integer): string|nil): table|nil A zip archive, or nil when it is none.
+---@field stringFile fun(bytes: string): table The bytes as an open file.
 ---@field dropFilesystemCache fun() Forgets every cached save-folder answer.
 ---@field saveGraphics fun(): table The love.graphics state push("all") saves (core/savestate.lua).
 ---@field restoreGraphics fun(saved: table)

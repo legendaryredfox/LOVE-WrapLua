@@ -83,7 +83,7 @@ LOVE-WrapLua/
                       polyfill (even-odd fill), texinset, objects (Canvas/Shader/SpriteBatch/Text),
                       particles, mesh (data only; the native PSP backend draws it), audio (over lv1lua.audio.hooks), sourceplace, capabilities,
                       input (key edges/repeat/joystick), timestep (fixed step, stats, clock),
-                      kept (settings nothing on a console uses, for their getters),
+                      kept (settings nothing on a console uses, for their getters), archive (zip files for love.filesystem.mount),
                       runtime (platform detect, screen size, love namespace), config (conf.lua,
                       lv1luaconf, buttons), modules (loads backend + shared), require (into game/),
                       callbacks (key-to-gamepad bridge).
@@ -249,7 +249,7 @@ both (no mock-only values such as its font metric or exact doubles: the default 
 `tests/native_psp/particle_cases.lua` and `object_cases.lua` hold cases that also pass on desktop LÖVE 11.5; `particles_test.lua` and
 `object_methods_test.lua` run them on every Lua backend, `cases.lua` on the native one. `physics_cases.lua` does it for `love.physics` and runs in
 `device.lua` only, since the mock has no Box2D. `state_cases.lua`, `file_cases.lua`, `math_cases.lua` and `picture_cases.lua` (pixels, engine only) also hold
-on the desktop, as do `kept_cases.lua` and `sound_cases.lua`, which `kept_test.lua` and `sound_test.lua` run on every Lua backend, and `coroutine_cases.lua`.
+on the desktop, as do `kept_cases.lua`, `sound_cases.lua` and `loading_cases.lua`, which `kept_test.lua`, `sound_test.lua` and `loading_test.lua` run on every Lua backend, and `coroutine_cases.lua`.
 `native.audio_tap` keeps what the mixer plays; on the desktop, `ALSOFT_CONF` naming a file with `drivers = wave` records LÖVE. Check a new case with desktop LÖVE first.
 
 `lua tests/native_psp/bench.lua [EBOOT.PBP] [game_dir]` runs `tests/games/bench` in PPSSPP and prints what each kind of drawing

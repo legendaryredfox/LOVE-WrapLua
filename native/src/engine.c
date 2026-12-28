@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <time.h>
 #include <pspmath.h>
 #include <malloc.h>
 #include <dirent.h>
@@ -51,7 +52,11 @@ typedef struct { int x0, y0, w, h, pw, ph; uint32_t *px; int fmt; const uint32_t
 #define SWZ_ROW(rb, y) ((size_t)((y) >> 3) * (rb) * 8 + (size_t)((y) & 7) * 16)
 #define SWZ_X(xb) ((size_t)((xb) >> 4) * 128 + ((xb) & 15))
 static size_t tile_row_bytes(const Tile *k) { return k->fmt == 0 ? (size_t)k->pw * 4 : k->fmt == 1 ? (size_t)k->pw : (size_t)k->pw / 2; }
-typedef struct Tex { int w, h, ntx, nty, linear; Tile *tiles; uint32_t *clut; size_t bytes; unsigned vram_off; } Tex;   /* vram_off != 0: canvas (pixels live in VRAM) */
+/* sampler: SMOOTH_MIN and SMOOTH_MAG, and REPEAT_S and REPEAT_T where the GE can repeat the texture by itself. wrap: WRAP_* across and down. */
+enum { SMOOTH_MIN = 1, SMOOTH_MAG = 2, SMOOTH = 3, REPEAT_S = 4, REPEAT_T = 8 };
+enum { WRAP_CLAMP, WRAP_REPEAT, WRAP_MIRROR, WRAP_ZERO };
+static struct { int calls, switches, images, canvases, fonts; } stats;   /* the first two count from the start of the frame */
+typedef struct Tex { int w, h, ntx, nty, sampler, wrap[2]; Tile *tiles; uint32_t *clut; size_t bytes; unsigned vram_off; } Tex;   /* vram_off != 0: canvas (pixels live in VRAM) */
 static size_t tex_bytes_total = 0;
 static int use_palette = 1;          /* native.palette(false) stores everything as RGBA8888 (A/B and fallback) */   /* live texture RAM (pixels + palettes), for telemetry */
 
@@ -63,7 +68,6 @@ static int pow2ge(int n) { int p = 8; while (p < n) p <<= 1; return p; }
 #define VRAM_BASE 0x04000000u
 #define VRAM_POOL_START 0x110000u
 #define VRAM_POOL_END 0x200000u
-#define CANVAS_STRIDE 512
 typedef struct { unsigned off, size; int used; } VBlock;
 static VBlock vblk[32]; static int nvblk = 0;
 static unsigned vram_alloc(unsigned size) {
@@ -95,6 +99,7 @@ static int no_area = 0;            /* the scissor is empty */
 
 static void tex_free(Tex *t) {
     if (!t || !t->tiles) return;
+    if (t->vram_off) stats.canvases--; else stats.images--;
     flush_batch();                       /* pending draws may still point at these pixels */
     bound_px = NULL; bound_clut = NULL;
     if (t->vram_off) { if (cur_target == t) cur_target = NULL; vram_free(t->vram_off); t->vram_off = 0; }
@@ -104,6 +109,24 @@ static void tex_free(Tex *t) {
     tex_bytes_total -= t->bytes; t->bytes = 0;
 }
 static int tex_gc(lua_State *L) { tex_free((Tex *)luaL_checkudata(L, 1, "balatro.tex")); return 0; }
+
+static void texel_copy(const Tile *k, int x, int y, int from_x, int from_y) {
+    size_t rb = tile_row_bytes(k);
+    unsigned char *to = (unsigned char *)k->px + SWZ_ROW(rb, y);
+    const unsigned char *from = (const unsigned char *)k->px + SWZ_ROW(rb, from_y);
+    if (k->fmt == 0) memcpy(to + SWZ_X(x * 4), from + SWZ_X(from_x * 4), 4);
+    else if (k->fmt == 1) to[SWZ_X(x)] = from[SWZ_X(from_x)];
+    else {
+        int index = from[SWZ_X(from_x / 2)] >> (from_x & 1) * 4 & 15, shift = (x & 1) * 4;
+        unsigned char *b = &to[SWZ_X(x / 2)];
+        *b = (*b & ~(15 << shift)) | index << shift;
+    }
+}
+/* A tile is a power of 2 wide and high. A smoothed image reads half a texel beyond its last ones: those repeat its edge. */
+static void repeat_edge(const Tile *k) {
+    if (k->pw > k->w) for (int y = 0; y < k->h; y++) texel_copy(k, k->w, y, k->w - 1, y);
+    if (k->ph > k->h) for (int x = 0; x < k->w + (k->pw > k->w); x++) texel_copy(k, x, k->h, x, k->h - 1);
+}
 
 /* Pushes a Tex built from w*h RGBA8888 pixels (img stays the caller's); returns 0 and pushes nothing on out of memory. */
 static int tex_from_rgba(lua_State *L, unsigned char *img, int w, int h) {
@@ -131,7 +154,7 @@ static int tex_from_rgba(lua_State *L, unsigned char *img, int w, int h) {
     t->ntx = (w + TILE_MAX - 1) / TILE_MAX; t->nty = (h + TILE_MAX - 1) / TILE_MAX;
     t->tiles = calloc(t->ntx * t->nty, sizeof(Tile));
     if (!t->tiles) { lua_pop(L, 1); return 0; }
-    t->linear = 0;
+    stats.images++;
     if (fmt) {
         t->clut = memalign(16, 256 * 4);
         if (!t->clut) { tex_free(t); lua_pop(L, 1); return 0; }
@@ -183,6 +206,7 @@ static int tex_from_rgba(lua_State *L, unsigned char *img, int w, int h) {
                 }
             }
         }
+        repeat_edge(k);
         sceKernelDcacheWritebackRange(k->px, bytes);
     }
     tex_bytes_total += t->bytes;
@@ -241,13 +265,26 @@ static int l_tex_pixel(lua_State *L) {
     return 4;
 }
 static int l_tex_filter(lua_State *L) {
-    Tex *t = luaL_checkudata(L, 1, "balatro.tex"); t->linear = lua_toboolean(L, 2); return 0;
+    Tex *t = luaL_checkudata(L, 1, "balatro.tex");
+    t->sampler = (t->sampler & ~SMOOTH) | (lua_toboolean(L, 2) ? SMOOTH_MIN : 0) | (lua_toboolean(L, 3) ? SMOOTH_MAG : 0);
+    return 0;
 }
+/* native.tex_wrap(tex, across, down): 0 clamp, 1 repeat, 2 mirroredrepeat, 3 clampzero */
+static int l_tex_wrap(lua_State *L) {
+    Tex *t = luaL_checkudata(L, 1, "balatro.tex");
+    t->wrap[0] = luaL_checkinteger(L, 2); t->wrap[1] = luaL_checkinteger(L, 3);
+    t->sampler &= SMOOTH;
+    if (t->tiles && t->ntx == 1 && t->wrap[0] == WRAP_REPEAT && t->w == t->tiles[0].pw) t->sampler |= REPEAT_S;
+    if (t->tiles && t->nty == 1 && t->wrap[1] == WRAP_REPEAT && t->h == t->tiles[0].ph) t->sampler |= REPEAT_T;
+    return 0;
+}
+
+static inline int whole(float v) { int i = (int)v; return i - (v < i); }   /* floor */
 
 /* ------------------------------------------------------------------ drawing */
 typedef struct { float u, v; unsigned int color; float x, y, z; } VertT;
 
-static int bound_linear = -1;
+static int bound_sampler = -1;
 static int tex_mode_on = 0;
 
 static unsigned pack_color(lua_State *L, int i) {
@@ -255,7 +292,7 @@ static unsigned pack_color(lua_State *L, int i) {
     #define C8(v) ((unsigned)((v) < 0 ? 0 : (v) > 1 ? 255 : (v) * 255.0f + 0.5f))
     return (C8(a) << 24) | (C8(b) << 16) | (C8(g) << 8) | C8(r);
 }
-static void bind_tile(const Tile *k, int linear) {
+static void bind_tile(const Tile *k, int sampler) {
     if (!tex_mode_on) { sceGuEnable(GU_TEXTURE_2D); tex_mode_on = 1; }
     if (bound_px != k->px) {
         if (k->fmt) {
@@ -266,9 +303,10 @@ static void bind_tile(const Tile *k, int linear) {
         sceGuTexFlush();
         bound_px = k->px;
     }
-    if (bound_linear != linear) {
-        sceGuTexFilter(linear ? GU_LINEAR : GU_NEAREST, linear ? GU_LINEAR : GU_NEAREST);
-        bound_linear = linear;
+    if (bound_sampler != sampler) {
+        sceGuTexFilter(sampler & SMOOTH_MIN ? GU_LINEAR : GU_NEAREST, sampler & SMOOTH_MAG ? GU_LINEAR : GU_NEAREST);
+        sceGuTexWrap(sampler & REPEAT_S ? GU_REPEAT : GU_CLAMP, sampler & REPEAT_T ? GU_REPEAT : GU_CLAMP);
+        bound_sampler = sampler;
     }
 }
 /* ---- draw batching: consecutive quads/polygons with the same texture (or untextured) go out as one
@@ -282,7 +320,7 @@ typedef struct { uint32_t uv, color, xy, z; } VertG;   /* 16 bit pairs, u and x 
 #define GLYPH_CHUNK 1024
 static VertG *bg = NULL; static int nbg = 0, bg_cap = 0;
 static Tile bg_tile;
-static Tile bt_tile; static int bt_linear = -1;
+static Tile bt_tile; static int bt_sampler = -1;
 static void poly_begin(void) { if (tex_mode_on) { sceGuDisable(GU_TEXTURE_2D); tex_mode_on = 0; } }
 /* A flip is latched for the next vsync, so until then the buffer this frame draws into is still on the screen. */
 static unsigned flip_vcount; static int flip_pending = 0;
@@ -294,18 +332,21 @@ static void wait_flip(void) {
 static void flush_batch(void) {
     if ((nbt || nbc || nbg) && !cur_target) wait_flip();
     if (nbt) {
-        bind_tile(&bt_tile, bt_linear);
+        bind_tile(&bt_tile, bt_sampler);
         sceGuDrawArray(GU_TRIANGLES, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D, nbt, 0, bt);
+        stats.calls++;
         bt += nbt; bt_cap -= nbt; nbt = 0;
     }
     if (nbc) {
         poly_begin();
         sceGuDrawArray(GU_TRIANGLES, GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D, nbc, 0, bc);
+        stats.calls++;
         bc += nbc; bc_cap -= nbc; nbc = 0;
     }
     if (nbg) {
         bind_tile(&bg_tile, 0);
         sceGuDrawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_COLOR_8888 | GU_VERTEX_16BIT | GU_TRANSFORM_2D, nbg, 0, bg);
+        stats.calls++;
         bg += nbg; bg_cap -= nbg; nbg = 0;
     }
 }
@@ -319,15 +360,15 @@ static inline VertG *glyph_reserve(const Tile *k) {
     return bg;
 }
 /* returns space for n textured vertices of tile k; the caller fills them and then does nbt += n */
-static VertT *tex_reserve(const Tile *k, int linear, int n) {
+static VertT *tex_reserve(const Tile *k, int sampler, int n) {
     if (nbc || nbg) flush_batch();
-    if (nbt && (bt_tile.px != k->px || bt_linear != linear)) flush_batch();
+    if (nbt && (bt_tile.px != k->px || bt_sampler != sampler)) flush_batch();
     if (nbt + n > bt_cap) {
         flush_batch();
         int cap = n > BATCH_CHUNK ? n : BATCH_CHUNK;
         bt = sceGuGetMemory(cap * sizeof(VertT)); bt_cap = cap;
     }
-    bt_tile = *k; bt_linear = linear;
+    bt_tile = *k; bt_sampler = sampler;
     return bt + nbt;
 }
 static VertC *col_reserve(int n) {
@@ -340,9 +381,9 @@ static VertC *col_reserve(int n) {
     return bc + nbc;
 }
 /* quad of tile region [ix0,ix1)x[iy0,iy1) in tile-pixel coords; local coords lx,ly offset from region origin. */
-static void emit_quad(const Tile *k, int linear, float ix0, float iy0, float ix1, float iy1,
+static void emit_quad(const Tile *k, int sampler, float ix0, float iy0, float ix1, float iy1,
                       float lx0, float ly0, float lx1, float ly1, const float *m, unsigned col) {
-    VertT *v = tex_reserve(k, linear, 6);
+    VertT *v = tex_reserve(k, sampler, 6);
     /* GU_TRANSFORM_2D (through mode): UVs are in texels, not normalized */
     float xs[4] = {lx0, lx1, lx0, lx1}, ys[4] = {ly0, ly0, ly1, ly1};
     float us[4] = {ix0, ix1, ix0, ix1}, vs[4] = {iy0, iy0, iy1, iy1};
@@ -494,15 +535,74 @@ unsigned eng_color(float r, float g, float b, float a) { return pack4(cur_r * r,
 void eng_tex_size(const Tex *t, float *w, float *h) { *w = t->w; *h = t->h; }
 
 /* the part of the texture in rect (x, y, w, h), one quad per tile it touches */
+/* ---- a region that leaves its texture. Along each axis it falls into spans: u0 to u1 in the texture, p0 to p1 in the region. */
+typedef struct { float u0, u1, p0, p1; } Span;
+#define SPANS 256
+static int spans(int wrap, float from, float to, float size, Span *out) {
+    int n = 0;
+    if (wrap == WRAP_CLAMP || wrap == WRAP_ZERO) {
+        int clamp = wrap == WRAP_CLAMP;
+        float in0 = from > 0 ? from : 0, in1 = to < size ? to : size;
+        if (clamp && from < 0) out[n++] = (Span){ 0.5f, 0.5f, 0, (to < 0 ? to : 0) - from };
+        if (in1 > in0) out[n++] = (Span){ in0, in1, in0 - from, in1 - from };
+        if (clamp && to > size) out[n++] = (Span){ size - 0.5f, size - 0.5f, (from > size ? from : size) - from, to - from };
+        return n;
+    }
+    int cell = whole(from / size);
+    for (float at = from; at < to && n < SPANS; cell++, n++) {
+        float start = cell * size, end = start + size < to ? start + size : to;
+        int flip = wrap == WRAP_MIRROR && (cell & 1);
+        out[n] = (Span){ flip ? start + size - at : at - start, flip ? start + size - end : end - start, at - from, end - from };
+        at = end;
+    }
+    return n;
+}
+/* the part of a span in the tile from t0 to t1, or 0 */
+static int span_cut(const Span *s, float t0, float t1, Span *out) {
+    if (s->u0 == s->u1) { *out = *s; return s->u0 >= t0 && s->u0 < t1; }
+    int flip = s->u0 > s->u1;
+    float low = flip ? s->u1 : s->u0, high = flip ? s->u0 : s->u1;
+    if (low < t0) low = t0;
+    if (high > t1) high = t1;
+    if (high <= low) return 0;
+    float p0 = flip ? s->p0 + s->u0 - high : s->p0 + low - s->u0;
+    *out = (Span){ flip ? high : low, flip ? low : high, p0, p0 + high - low };
+    return 1;
+}
+/* Texel on pixel there is nothing to smooth, and the GE is a little off when it tries. */
+static inline int sampler_for(const Tex *t, float sx, float sy, const float *m) {
+    int sampler = t->sampler & SMOOTH;
+    return sampler && m[0] == 1 && m[1] == 0 && m[2] == 0 && m[3] == 1 && m[4] == (int)m[4] && m[5] == (int)m[5] && sx == (int)sx && sy == (int)sy ? 0 : sampler;
+}
+static void draw_outside(const Tex *t, float sx, float sy, float ex, float ey, const float *m, unsigned col) {
+    static Span across[SPANS], down[SPANS];
+    if (!(ex > sx && ey > sy)) return;
+    float far = 512;   /* how far from the texture the GE may look by itself */
+    int all = REPEAT_S | REPEAT_T, sampler = sampler_for(t, sx, sy, m);
+    if ((t->sampler & all) == all && ex - sx <= far && ey - sy <= far) {
+        float u = sx - whole(sx / t->w) * t->w, v = sy - whole(sy / t->h) * t->h;
+        emit_quad(&t->tiles[0], sampler | all, u, v, u + ex - sx, v + ey - sy, 0, 0, ex - sx, ey - sy, m, col);
+        return;
+    }
+    int nx = spans(t->wrap[0], sx, ex, t->w, across), ny = spans(t->wrap[1], sy, ey, t->h, down);
+    for (int j = 0; j < ny; j++) for (int i = 0; i < nx; i++) for (int n = 0; n < t->ntx * t->nty; n++) {
+        const Tile *k = &t->tiles[n];
+        Span a, b;
+        if (span_cut(&across[i], k->x0, k->x0 + k->w, &a) && span_cut(&down[j], k->y0, k->y0 + k->h, &b))
+            emit_quad(k, sampler, a.u0 - k->x0, b.u0 - k->y0, a.u1 - k->x0, b.u1 - k->y0, a.p0, b.p0, a.p1, b.p1, m, col);
+    }
+}
 void eng_draw_region(const Tex *t, const float *rect, const float *m, unsigned col) {
     if (suppress_draw || !t->tiles) return;
     float sx = rect[0], sy = rect[1], ex = sx + rect[2], ey = sy + rect[3];
+    if (sx < 0 || sy < 0 || ex > t->w || ey > t->h) { draw_outside(t, sx, sy, ex, ey, m, col); return; }
+    int sampler = sampler_for(t, sx, sy, m);
     for (int i = 0, n = t->ntx * t->nty; i < n; i++) {
         const Tile *k = &t->tiles[i];
         float tx0 = k->x0, ty0 = k->y0, tx1 = k->x0 + k->w, ty1 = k->y0 + k->h;
         float ix0 = sx > tx0 ? sx : tx0, iy0 = sy > ty0 ? sy : ty0, ix1 = ex < tx1 ? ex : tx1, iy1 = ey < ty1 ? ey : ty1;
         if (ix1 <= ix0 || iy1 <= iy0) continue;
-        emit_quad(k, t->linear, ix0 - tx0, iy0 - ty0, ix1 - tx0, iy1 - ty0, ix0 - sx, iy0 - sy, ix1 - sx, iy1 - sy, m, col);
+        emit_quad(k, sampler, ix0 - tx0, iy0 - ty0, ix1 - tx0, iy1 - ty0, ix0 - sx, iy0 - sy, ix1 - sx, iy1 - sy, m, col);
     }
 }
 
@@ -527,6 +627,13 @@ const float *eng_matrix(void) { return M; }
    (x, y, u, v, r, g, b, a; u and v in 0..1, colour in 0..1), `mode` is 1 fan, 2 strip, 3 triangles. `map` is an
    optional 1-based vertex map; first..last (1-based) picks the entries drawn. The vertex colour is multiplied by the
    current colour. A texture drawn here must be a single tile (up to 512x512); a larger one is not drawn. */
+static int cull = 0;
+/* native.mesh_cull(side): 1 leaves out the triangles whose corners go clockwise on the screen, -1 the other ones, 0 none */
+static int l_mesh_cull(lua_State *L) { cull = (int)luaL_checkinteger(L, 1); return 0; }
+static int culled(const VertT *a, const VertT *b, const VertT *c) {
+    float turn = (b->x - a->x) * (c->y - a->y) - (b->y - a->y) * (c->x - a->x);
+    return turn * cull > 0;
+}
 static int l_draw_mesh(lua_State *L) {
     if (suppress_draw) return 0;
     Tex *t = lua_isnil(L, 1) ? NULL : luaL_checkudata(L, 1, "balatro.tex");
@@ -558,25 +665,19 @@ static int l_draw_mesh(lua_State *L) {
     int ntri = 0;
     if (used >= 3) ntri = (mode == 3) ? used / 3 : used - 2;
     if (ntri > 0) {
-        if (t) {
-            VertT *v = tex_reserve(&t->tiles[0], t->linear, ntri * 3);
-            for (int i = 0; i < ntri; i++) {
-                if (mode == 3) { v[3 * i] = pv[3 * i]; v[3 * i + 1] = pv[3 * i + 1]; v[3 * i + 2] = pv[3 * i + 2]; }
-                else if (mode == 2) { v[3 * i] = pv[i]; v[3 * i + 1] = pv[i + 1]; v[3 * i + 2] = pv[i + 2]; }
-                else { v[3 * i] = pv[0]; v[3 * i + 1] = pv[i + 1]; v[3 * i + 2] = pv[i + 2]; }
+        VertT *v = t ? tex_reserve(&t->tiles[0], t->sampler, ntri * 3) : NULL;
+        VertC *plain = t ? NULL : col_reserve(ntri * 3);
+        int kept = 0;
+        for (int i = 0; i < ntri; i++) {
+            const VertT *a = &pv[mode == 3 ? 3 * i : mode == 2 ? i : 0], *b = &pv[mode == 3 ? 3 * i + 1 : i + 1], *c = &pv[mode == 3 ? 3 * i + 2 : i + 2];
+            if (cull && (mode == 2 && (i & 1) ? culled(b, a, c) : culled(a, b, c))) continue;   /* every other triangle of a strip is the other way round */
+            const VertT *corner[3] = { a, b, c };
+            for (int k = 0; k < 3; k++, kept++) {
+                if (t) v[kept] = *corner[k];
+                else { VertC *p = &plain[kept]; p->x = corner[k]->x; p->y = corner[k]->y; p->z = 0; p->color = corner[k]->color; }
             }
-            nbt += ntri * 3;
-        } else {
-            VertC *v = col_reserve(ntri * 3);
-            for (int i = 0; i < ntri; i++) {
-                int a, b, c;
-                if (mode == 3) { a = 3 * i; b = 3 * i + 1; c = 3 * i + 2; } else if (mode == 2) { a = i; b = i + 1; c = i + 2; } else { a = 0; b = i + 1; c = i + 2; }
-                v[3 * i].x = pv[a].x; v[3 * i].y = pv[a].y; v[3 * i].z = 0; v[3 * i].color = pv[a].color;
-                v[3 * i + 1].x = pv[b].x; v[3 * i + 1].y = pv[b].y; v[3 * i + 1].z = 0; v[3 * i + 1].color = pv[b].color;
-                v[3 * i + 2].x = pv[c].x; v[3 * i + 2].y = pv[c].y; v[3 * i + 2].z = 0; v[3 * i + 2].color = pv[c].color;
-            }
-            nbc += ntri * 3;
         }
+        if (t) nbt += kept; else nbc += kept;
     }
     free(pv);
     return 0;
@@ -592,7 +693,9 @@ static void trace(const char *what) {
 }
 /* ---- for gstate.c: the scissor and the blend mode stay from frame to frame and from canvas to canvas, as in LÖVE */
 static int scissor_on = 0, scissor_box[4];
-static EngBlend blend = { GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0 };
+static unsigned pixel_mask = 0;     /* the channels drawing leaves as they are */
+static EngStencil stencil = { GU_ALWAYS, 0, GU_KEEP, 0 };
+static EngBlend blend = { GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0, 0, 1 };
 static void scissor_apply(void) {
     int right = cur_target ? cur_target->w : SCR_W, bottom = cur_target ? cur_target->h : SCR_H, left = 0, top = 0;
     if (scissor_on) {
@@ -606,40 +709,102 @@ static void scissor_apply(void) {
     suppress_draw = no_target || no_area;
     if (!no_area) sceGuScissor(left, top, right - left, bottom - top);
 }
-static void state_apply(void) { scissor_apply(); sceGuBlendFunc(blend.op, blend.src, blend.dst, blend.src_fix, blend.dst_fix); }
+/* The alpha of a canvas is the GE's stencil, which cannot take the alpha of a pixel: it becomes 255 where something is drawn, stays as it
+   is where the blend mode does not change it, and a pixel that would change nothing is not drawn. */
+static void alpha_apply(void) {
+    if (cur_target) {
+        if (blend.cuts) sceGuEnable(GU_ALPHA_TEST); else sceGuDisable(GU_ALPHA_TEST);
+        sceGuStencilFunc(GU_ALWAYS, 0xFF, 0xFF);
+        sceGuStencilOp(GU_KEEP, GU_KEEP, blend.keeps_alpha ? GU_KEEP : GU_REPLACE);
+    } else {   /* the alpha of the screen is not shown: it is love.graphics' stencil buffer */
+        sceGuDisable(GU_ALPHA_TEST);
+        sceGuStencilFunc(stencil.func, stencil.value, 0xFF);
+        sceGuStencilOp(GU_KEEP, GU_KEEP, stencil.op);
+    }
+    sceGuPixelMask(!cur_target && stencil.writes ? 0xFFFFFF : pixel_mask);
+}
+static void blend_apply(void) { sceGuBlendFunc(blend.op, blend.src, blend.dst, blend.src_fix, blend.dst_fix); alpha_apply(); }
+static void state_apply(void) { scissor_apply(); blend_apply(); }
 void eng_scissor(const int *box) {
     flush_batch();
     scissor_on = box != NULL;
     if (box) memcpy(scissor_box, box, sizeof scissor_box);
     scissor_apply();
 }
-void eng_blend(const EngBlend *b) { flush_batch(); blend = *b; sceGuBlendFunc(b->op, b->src, b->dst, b->src_fix, b->dst_fix); }
+void eng_stencil(const EngStencil *s, int clear) {
+    flush_batch();
+    stencil = *s;
+    if (clear >= 0 && !cur_target && !no_area) {
+        wait_flip();
+        sceGuPixelMask(0xFFFFFF);
+        sceGuClearStencil(clear);
+        sceGuClear(GU_STENCIL_BUFFER_BIT);
+    }
+    alpha_apply();
+}
+int eng_on_canvas(void) { return cur_target != NULL; }
+void eng_blend(const EngBlend *b) { flush_batch(); blend = *b; blend_apply(); }
 
+/* native.color_mask(r, g, b, a): the channels drawing changes */
+static int l_color_mask(lua_State *L) {
+    unsigned keep = 0;
+    for (int i = 0; i < 4; i++) if (!lua_toboolean(L, i + 1)) keep |= 0xFFu << i * 8;
+    flush_batch();
+    pixel_mask = keep;
+    alpha_apply();
+    return 0;
+}
 static int l_begin(lua_State *L) {
     (void)L;
     trace("begin");
     sceGuStart(GU_DIRECT, gu_list);
     batch_reset();
+    stats.calls = stats.switches = 0;
     cur_target = NULL; no_target = 0;
-    bound_px = NULL; bound_clut = NULL; bound_linear = -1; tex_mode_on = 0;
+    bound_px = NULL; bound_clut = NULL; bound_sampler = -1; tex_mode_on = 0;
     sceGuDisable(GU_TEXTURE_2D);   /* the GPU keeps the enable bit across frames: make it match tex_mode_on */
     state_apply();
     return 0;
 }
-/* native.canvas_new(w,h) -> tex | nil (no VRAM). RGBA8888, stride 512, usable as a texture with native.draw. */
+static void target_apply(void) {
+    if (cur_target) sceGuDrawBufferList(GU_PSM_8888, (void *)(uintptr_t)cur_target->vram_off, cur_target->tiles[0].pw);
+    else sceGuDrawBufferList(GU_PSM_8888, (void *)(uintptr_t)screen_draw_off, 512);
+}
+/* sceGuClear always clears 480x272: a canvas gets a rectangle that does not blend instead. alpha_apply() comes after it. */
+static void canvas_fill(float w, float h, unsigned color) {
+    VertC *v = sceGuGetMemory(4 * sizeof(VertC));
+    float xs[4] = {0, w, w, 0}, ys[4] = {0, 0, h, h};
+    for (int i = 0; i < 4; i++) { v[i].x = xs[i]; v[i].y = ys[i]; v[i].z = 0; v[i].color = color; }
+    poly_begin(); sceGuDisable(GU_BLEND); sceGuDisable(GU_ALPHA_TEST);
+    sceGuStencilOp(GU_KEEP, GU_KEEP, GU_REPLACE);
+    sceGuStencilFunc(GU_ALWAYS, color >> 24, 0xFF);        /* stencil/alpha := requested alpha */
+    sceGuDrawArray(GU_TRIANGLE_FAN, GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D, 4, 0, v);
+    sceGuEnable(GU_BLEND);
+}
+/* native.canvas_free(tex): its video memory can hold another canvas. Not for the canvas that is drawn to. */
+static int l_canvas_free(lua_State *L) { tex_free(luaL_checkudata(L, 1, "balatro.tex")); return 0; }
+/* native.canvas_new(w,h) -> tex | nil (no VRAM). RGBA8888, usable as a texture with native.draw. A row takes a power of 2, 64 pixels at least. */
 static int l_canvas_new(lua_State *L) {
     int w = (int)luaL_checknumber(L, 1), h = (int)luaL_checknumber(L, 2);
-    if (w < 1 || h < 1 || w > CANVAS_STRIDE || h > 512) { lua_pushnil(L); lua_pushstring(L, "canvas size must be 1..512"); return 2; }
-    int ph = pow2ge(h);
-    unsigned off = vram_alloc((unsigned)CANVAS_STRIDE * ph * 4);
+    if (w < 1 || h < 1 || w > 512 || h > 512) { lua_pushnil(L); lua_pushstring(L, "canvas size must be 1..512"); return 2; }
+    int ph = pow2ge(h), stride = pow2ge(w > 64 ? w : 64);
+    unsigned off = vram_alloc((unsigned)stride * ph * 4);
     if (!off) { lua_pushnil(L); lua_pushstring(L, "out of VRAM"); return 2; }
     Tex *t = lua_newuserdata(L, sizeof(Tex)); memset(t, 0, sizeof *t);
     luaL_getmetatable(L, "balatro.tex"); lua_setmetatable(L, -2);
-    t->w = w; t->h = h; t->ntx = t->nty = 1; t->linear = 0; t->vram_off = off;
+    t->w = w; t->h = h; t->ntx = t->nty = 1; t->vram_off = off;
     t->tiles = calloc(1, sizeof(Tile));
     if (!t->tiles) { t->vram_off = 0; vram_free(off); lua_pushnil(L); lua_pushstring(L, "out of memory"); return 2; }
+    stats.canvases++;
     Tile *k = &t->tiles[0];
-    k->w = w; k->h = h; k->pw = CANVAS_STRIDE; k->ph = ph; k->px = (uint32_t *)(VRAM_BASE + off);
+    k->w = w; k->h = h; k->pw = stride; k->ph = ph; k->px = (uint32_t *)(VRAM_BASE + off);
+    flush_batch();                         /* the memory still holds the canvas that was there before */
+    Tex *target = cur_target;
+    cur_target = t; target_apply();
+    sceGuScissor(0, 0, stride, ph); sceGuPixelMask(0);
+    canvas_fill(stride, ph, 0);
+    cur_target = target; target_apply();
+    scissor_apply(); alpha_apply();
     return 1;
 }
 /* native.canvas_set(tex|nil): redirect drawing to a canvas, or back to the screen */
@@ -647,10 +812,11 @@ static int l_canvas_set(lua_State *L) {
     flush_batch();
     Tex *t = lua_isnoneornil(L, 1) ? NULL : (Tex *)luaL_checkudata(L, 1, "balatro.tex");
     if (t && !t->vram_off) t = NULL;
+    if (cur_target != t) stats.switches++;
     cur_target = t;
-    if (t) sceGuDrawBufferList(GU_PSM_8888, (void *)(uintptr_t)t->vram_off, CANVAS_STRIDE);
-    else sceGuDrawBufferList(GU_PSM_8888, (void *)(uintptr_t)screen_draw_off, 512);
+    target_apply();
     scissor_apply();
+    alpha_apply();
     bound_px = NULL;                      /* the canvas just rendered must be re-flushed in the texture cache */
     return 0;
 }
@@ -660,9 +826,24 @@ static int l_canvas_pixel(lua_State *L) {
     Tex *t = (Tex *)luaL_checkudata(L, 1, "balatro.tex");
     int x = (int)luaL_checknumber(L, 2), y = (int)luaL_checknumber(L, 3);
     if (!t->vram_off || x < 0 || y < 0 || x >= t->w || y >= t->h) return 0;
-    uint32_t c = *(volatile uint32_t *)(0x44000000u + t->vram_off + ((unsigned)y * CANVAS_STRIDE + x) * 4);
+    uint32_t c = *(volatile uint32_t *)(0x44000000u + t->vram_off + ((unsigned)y * t->tiles[0].pw + x) * 4);
     lua_pushinteger(L, c & 255); lua_pushinteger(L, c >> 8 & 255); lua_pushinteger(L, c >> 16 & 255); lua_pushinteger(L, c >> 24);
     return 4;
+}
+/* The GE draws in the background: end its list and wait before the CPU reads what it drew, then go on with a new list. The GE keeps its state, but
+   sceGuStart points it at the screen. */
+int eng_canvas_read(const Tex *t, int x, int y, int w, int h, uint32_t *to) {
+    if (!t->vram_off) return 0;
+    flush_batch();
+    sceGuFinish();
+    sceGuSync(0, 0);
+    const volatile uint32_t *from = (const volatile uint32_t *)(0x44000000u + t->vram_off);
+    int stride = t->tiles[0].pw;
+    for (int j = 0; j < h; j++) for (int i = 0; i < w; i++) *to++ = from[(y + j) * stride + x + i];
+    sceGuStart(GU_DIRECT, gu_list);
+    target_apply();
+    batch_reset();
+    return 1;
 }
 static int l_suppress(lua_State *L) { flush_batch(); no_target = lua_toboolean(L, 1); suppress_draw = no_target || no_area; return 0; }
 
@@ -670,25 +851,21 @@ void idle_collect(lua_State *L, unsigned vcount);   /* idlegc.c */
 static int l_clear(lua_State *L) { trace("clear");
     flush_batch();
     if (no_area) return 0;
-    if (cur_target) {   /* sceGuClear always clears 480x272: overwrite the canvas with a no-blend rect instead */
-        unsigned col = pack_color(L, 1);
-        VertC *v = sceGuGetMemory(4 * sizeof(VertC));
-        float w = (float)cur_target->w, h = (float)cur_target->h;
-        float xs[4] = {0, w, w, 0}, ys[4] = {0, 0, h, h};
-        for (int i = 0; i < 4; i++) { v[i].x = xs[i]; v[i].y = ys[i]; v[i].z = 0; v[i].color = col; }
-        poly_begin(); sceGuDisable(GU_BLEND);
-        sceGuStencilFunc(GU_ALWAYS, col >> 24, 0xFF);          /* stencil/alpha := requested alpha */
-        sceGuDrawArray(GU_TRIANGLE_FAN, GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D, 4, 0, v);
-        sceGuStencilFunc(GU_ALWAYS, 0xFF, 0xFF);
-        sceGuEnable(GU_BLEND);
+    if (cur_target) {
+        canvas_fill(cur_target->w, cur_target->h, pack_color(L, 1));
+        alpha_apply();
         return 0;
     }
     if (flip_pending) idle_collect(L, flip_vcount);
     wait_flip();
     sceGuClearColor(pack_color(L, 1));
-    sceGuClear(GU_COLOR_BUFFER_BIT);
+    sceGuClearStencil(0);
+    sceGuClear(GU_COLOR_BUFFER_BIT | GU_STENCIL_BUFFER_BIT);
     return 0;
 }
+/* display_sleep(on): off, as LÖVE starts, keeps the screen lit when no button is pressed */
+static int display_sleep;
+static int l_display_sleep(lua_State *L) { display_sleep = lua_toboolean(L, 1); return 0; }
 static int l_end(lua_State *L) {
     trace("finish");
     flush_batch();
@@ -702,6 +879,7 @@ static int l_end(lua_State *L) {
     flip_vcount = sceDisplayGetVcount(); flip_pending = 1;   /* read after the flip: a vblank in between only costs a wait */
     screen_draw_off = screen_draw_off ? 0 : 0x88000;
     frame_no++;
+    if (!display_sleep && frame_no % 60 == 0) scePowerTick(PSP_POWER_TICK_DISPLAY);
     host_frame_end();
     return 0;
 }
@@ -734,6 +912,7 @@ typedef struct { int a, b; float k; } Kern;   /* b 0: free */
 typedef struct Font {
     unsigned char *data; stbtt_fontinfo info;
     float size, lscale, ascent, descent, lineh, line1;   /* lineh: the step to the next line, line1 without setLineHeight */
+    int pixelated;                                        /* not smoothed: text drawn larger shows the pixels of its own size */
     const Tex *image;                                     /* an image font; its environment keeps the texture alive */
     int hash, shift;                                      /* places in glyphs, and 32 minus the bits of that */
     Page *pages; int npages; Glyph *glyphs; Kern *kern;   /* kern NULL: the font has no kerning, or no memory */
@@ -742,6 +921,7 @@ typedef struct Font {
 static int font_gc(lua_State *L) {
     Font *f = luaL_checkudata(L, 1, "balatro.font");
     text_forget(f);
+    if (f->glyphs) stats.fonts--;
     for (int i = 0; i < f->npages; i++) free(f->pages[i].tile.px);
     free(f->pages); free(f->glyphs); free(f->kern); free(f->data); f->pages = NULL; f->glyphs = NULL; f->kern = NULL; f->data = NULL;
     return 0;
@@ -766,6 +946,7 @@ static int l_font_load(lua_State *L) { trace("fontload");
     f->glyphs = calloc(GLYPH_HASH, sizeof(Glyph));
     if (!f->glyphs) { lua_pushnil(L); lua_pushstring(L, "out of memory"); return 2; }
     if (f->info.kern || f->info.gpos) f->kern = calloc(KERN_HASH, sizeof(Kern));
+    stats.fonts++;
     lua_pushnumber(L, f->ascent); lua_pushnumber(L, f->descent); lua_pushnumber(L, f->lineh);
     return 4;
 }
@@ -798,12 +979,23 @@ static int glyph_size(float px) {
 }
 #define GLYPH_KEY(cp, q) (((unsigned)(cp) << 6 | (unsigned)(q)) + 1)
 #define GLYPH_SLOT(f, key) (((key) * 2654435761u) >> (f)->shift)
+static Glyph *font_glyph_find(Font *f, int cp, int q);
+/* a tab the font has no glyph for is four blanks wide */
+static Glyph *font_tab(Font *f, Glyph *g, unsigned key) {
+    const Glyph *blank = font_glyph_find(f, ' ', 0);
+    float adv = blank ? blank->adv * 4 : 0;
+    while (g->key) g = g + 1 < f->glyphs + f->hash ? g + 1 : f->glyphs;   /* the blank may have taken the place */
+    g->key = key; g->page = -1; g->adv = adv;
+    return g;
+}
 static Glyph *font_glyph_find(Font *f, int cp, int q) {
+    if (cp == '\r') return NULL;
     unsigned key = GLYPH_KEY(cp, q), h = GLYPH_SLOT(f, key);
     for (int probe = 0; probe < f->hash; probe++, h = (h + 1) & (f->hash - 1)) {
         Glyph *g = &f->glyphs[h];
         if (g->key == key) return g;
         if (!g->key) {
+            if (cp == '\t' && (f->image || !stbtt_FindGlyphIndex(&f->info, cp))) return font_tab(f, g, key);
             if (f->image) return NULL;
             g->key = key; g->page = -1;
             int adv, lsb; stbtt_GetCodepointHMetrics(&f->info, cp, &adv, &lsb);
@@ -892,14 +1084,14 @@ static int l_font_has(lua_State *L) {
     }
     lua_pushboolean(L, 1); return 1;
 }
-/* native.font_image(tex, glyphs, extra) -> a font, or nil, the glyphs in the image and those in the string when they differ. The top
+/* native.font_image(tex, glyphs, extra) -> a font. The top
    row of the image separates the glyphs: its first pixel is the colour of the gaps. `extra` pixels follow each glyph. */
 static int l_font_image(lua_State *L) {
     Tex *t = luaL_checkudata(L, 1, "balatro.tex");
     const char *glyphs = luaL_checkstring(L, 2);
     float extra = luaL_checknumber(L, 3);
     if (!tex_readable(t, 0, 0)) return luaL_argerror(L, 1, "an image with pixels expected");
-    int wanted = 0, found = 0, bits = 4;
+    int wanted = 0, bits = 4;
     for (const unsigned char *s = (const unsigned char *)glyphs; *s; wanted++) utf8_next(&s);
     while ((1 << bits) < wanted * 2) bits++;
     Font *f = lua_newuserdata(L, sizeof(Font)); memset(f, 0, sizeof *f);
@@ -916,17 +1108,15 @@ static int l_font_image(lua_State *L) {
         int start = x, seen = 0;
         for (; x < t->w && eng_tex_at(t, x, 0) != gap; x++)
             for (int y = 0; y < t->h && !seen; y++) seen = eng_tex_at(t, x, y) >> 24 != 0;
-        found++;
-        if (!*s) continue;
+        if (!*s) break;
         unsigned key = GLYPH_KEY(utf8_next(&s), 0), h = GLYPH_SLOT(f, key);
         while (f->glyphs[h].key && f->glyphs[h].key != key) h = (h + 1) & (f->hash - 1);
         Glyph *g = &f->glyphs[h];
         g->key = key; g->adv = x - start + extra; g->u = start; g->v = 0; g->w = x - start; g->h = t->h;
         g->page = !seen ? -1 : t->nty == 1 && start / TILE_MAX == (x - 1) / TILE_MAX ? start / TILE_MAX : GLYPH_SPLIT;
     }
-    if (found == wanted) return 1;
-    lua_pushnil(L); lua_pushinteger(L, found); lua_pushinteger(L, wanted);
-    return 3;
+    stats.fonts++;
+    return 1;
 }
 /* native.font_line_height(font, factor): the step from line to line, for text that breaks at "\n" */
 static int l_font_line_height(lua_State *L) {
@@ -935,10 +1125,16 @@ static int l_font_line_height(lua_State *L) {
     text_forget(f);
     return 0;
 }
+/* native.font_filter(font, smooth) */
+static int l_font_filter(lua_State *L) {
+    Font *f = luaL_checkudata(L, 1, "balatro.font");
+    f->pixelated = !lua_toboolean(L, 2);
+    text_forget(f);
+    return 0;
+}
 /* How glyphs go to the screen under a matrix. They are rasterized at the size they are drawn at. Upright text then maps one texel
    to one pixel, on whole pixels; turned, stretched or very large text is filtered. */
-typedef struct { float m[6]; unsigned color; int size, crisp, tw, th, left, top; float k; } Pen;   /* left, top: m[4], m[5] in whole pixels */
-static inline int whole(float v) { int i = (int)v; return i - (v < i); }   /* floor */
+typedef struct { float m[6]; unsigned color; int size, crisp, sampler, tw, th, left, top; float k; } Pen;   /* left, top: m[4], m[5] in whole pixels */
 static void pen_set(Pen *p, const Font *f, const float *m, unsigned color) {
     p->tw = cur_target ? cur_target->w : SCR_W; p->th = cur_target ? cur_target->h : SCR_H;
     if (f->image) {
@@ -947,10 +1143,12 @@ static void pen_set(Pen *p, const Font *f, const float *m, unsigned color) {
         return;
     }
     float sx = sqrtf(m[0] * m[0] + m[1] * m[1]), sy = sqrtf(m[2] * m[2] + m[3] * m[3]), px = f->size * sy;
+    if (f->pixelated && sy > 1.06f) px = f->size;
     int q = glyph_size(px);
+    p->sampler = f->pixelated && fabsf(f->size - q) <= 0.5f ? 0 : SMOOTH;   /* a glyph that is not of the font's size is always smoothed */
     memcpy(p->m, m, sizeof p->m); p->color = color; p->size = q; p->k = f->size / q;
     p->crisp = m[0] > 0 && m[3] > 0 && fabsf(m[1]) < 0.02f * sx && fabsf(m[2]) < 0.02f * sy
-        && fabsf(sx - sy) < 0.06f * sy && fabsf(px - q) <= 0.06f * px + 0.5f;
+        && fabsf(sx - sy) < 0.06f * sy && fabsf(f->size * sy - q) <= 0.06f * px + 0.5f;
     if (p->crisp) {   /* the origin of a text goes to a whole pixel, so its glyphs keep their distances wherever it is */
         if (fabsf(m[4]) < 8192 && fabsf(m[5]) < 8192) { p->left = whole(m[4] + 0.5f); p->top = whole(m[5] + 0.5f); }
         else p->left = p->top = 32000;
@@ -989,7 +1187,7 @@ static inline void row_end(const Row *r) { if (r->v) nbg = r->v - bg; }
 static void put_filtered(const Pen *p, const Font *f, const Glyph *g, float pen, float base) {
     if (g->page < 0) return;
     float x = pen + g->xoff * p->k, y = base + g->yoff * p->k;
-    emit_quad(&f->pages[g->page].tile, 1, g->u, g->v, g->u + g->w, g->v + g->h, x, y, x + g->w * p->k, y + g->h * p->k, p->m, p->color);
+    emit_quad(&f->pages[g->page].tile, p->sampler, g->u, g->v, g->u + g->w, g->v + g->h, x, y, x + g->w * p->k, y + g->h * p->k, p->m, p->color);
 }
 /* A glyph of an image font. At its own size and on whole pixels it is a sprite like those above, otherwise a part of the image. */
 static void put_image(const Pen *p, const Font *f, const Glyph *g, float pen, float base) {
@@ -1165,9 +1363,8 @@ static int l_font_draw(lua_State *L) {
     return 0;
 }
 
-/* ---- word wrap. Words are joined by one space; a word wider than the limit keeps a line of its own. */
-static int is_blank(int c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
-int eng_is_blank(int c) { return is_blank(c); }
+/* ---- word wrap, as LÖVE does it: a line breaks after its last blank, or inside a word that is wider than the limit. It keeps all its
+   blanks, and the ones at its end do not count in its width. A character that is wider than the limit by itself is left out. */
 static char *line_buf = NULL; static size_t line_cap = 0;
 void eng_wrap_room(lua_State *L, size_t len) {
     if (len + 1 > line_cap) {
@@ -1183,21 +1380,26 @@ static const unsigned char *wrap_begin(lua_State *L, int i) {
 }
 /* puts the next line in line_buf and its width in *width; returns where the text goes on, or NULL after the last line */
 static const unsigned char *wrap_line(Font *f, const unsigned char *s, float limit, float *width) {
-    char *out = line_buf; float w = 0; int prev = 0;
-    for (;;) {
-        while (*s != '\n' && is_blank(*s)) s++;
-        if (!*s || *s == '\n') break;
-        int p = prev; float grown = out == line_buf ? 0 : pen_add(f, w, &p, ' ');
-        const unsigned char *e = s;
-        while (*e && !is_blank(*e)) grown = pen_add(f, grown, &p, utf8_next(&e));
-        if (out != line_buf) {
-            if (grown > limit) { *out = 0; *width = w; return s; }
-            *out++ = ' ';
+    char *out = line_buf, *cut = NULL;            /* cut: after the last blank, where the text goes on from `rest` */
+    const unsigned char *rest = NULL;
+    float w = 0, before = 0; int prev = 0;        /* before: the width up to the last blanks */
+    while (*s && *s != '\n') {
+        const unsigned char *c = s;
+        int cp = utf8_next(&s), p = prev;
+        if (cp == '\r') continue;
+        float grown = pen_add(f, w, &p, cp);
+        if (cp == ' ') { if (prev != ' ') before = w; }
+        else if (grown > limit) {
+            if (out == line_buf) c = s;
+            else if (cut) { out = cut; w = before; c = rest; }
+            *out = 0; *width = w;
+            return c;
         }
-        memcpy(out, s, e - s); out += e - s;
-        w = grown; prev = p; s = e;
+        while (c < s) *out++ = *c++;
+        w = grown; prev = p;
+        if (cp == ' ') { cut = out; rest = s; }
     }
-    *out = 0; *width = w;
+    *out = 0; *width = prev == ' ' ? before : w;
     return *s ? s + 1 : NULL;
 }
 const unsigned char *eng_wrap_line(Font *f, const unsigned char **s, float limit, float *width) {
@@ -1255,6 +1457,17 @@ static int l_pad(lua_State *L) { trace("pad");
 static int l_time(lua_State *L) { lua_pushnumber(L, sceKernelGetSystemTimeWide() / 1000000.0); return 1; }
 static int l_sleep(lua_State *L) { trace("sleep"); double s = luaL_checknumber(L, 1); if (s > 0) sceKernelDelayThread((SceUInt)(s * 1e6)); return 0; }
 static int l_palette(lua_State *L) { use_palette = lua_toboolean(L, 1); return 0; }
+/* native.stats(table): the counts of love.graphics.getStats */
+static int l_stats(lua_State *L) {
+    lua_settop(L, 1);
+    lua_pushinteger(L, stats.calls + (nbt > 0) + (nbc > 0) + (nbg > 0)); lua_setfield(L, 1, "drawcalls");
+    lua_pushinteger(L, stats.switches); lua_setfield(L, 1, "canvasswitches");
+    lua_pushinteger(L, stats.images); lua_setfield(L, 1, "images");
+    lua_pushinteger(L, stats.canvases); lua_setfield(L, 1, "canvases");
+    lua_pushinteger(L, stats.fonts); lua_setfield(L, 1, "fonts");
+    lua_pushinteger(L, (lua_Integer)tex_bytes_total); lua_setfield(L, 1, "texturememory");
+    return 1;
+}
 static int l_texmem(lua_State *L) { lua_pushinteger(L, (lua_Integer)tex_bytes_total); return 1; }
 static int l_mem(lua_State *L) { lua_pushinteger(L, sceKernelTotalFreeMemSize()); lua_pushinteger(L, sceKernelMaxFreeMemSize()); return 2; }
 // The C heap (PSP_HEAP_SIZE_KB) holds Lua, textures and stdio buffers; sceKernel*FreeMemSize only sees what is left
@@ -1262,6 +1475,15 @@ static int l_mem(lua_State *L) { lua_pushinteger(L, sceKernelTotalFreeMemSize())
 static int l_heap(lua_State *L) {
     struct mallinfo mi = mallinfo();
     lua_pushinteger(L, (lua_Integer)mi.uordblks); lua_pushinteger(L, (lua_Integer)mi.arena); return 2;
+}
+/* power() -> LÖVE's state, percent and seconds left (nil for what the PSP does not tell) */
+static int l_power(lua_State *L) {
+    int percent = scePowerGetBatteryLifePercent(), minutes = scePowerGetBatteryLifeTime(), plugged = scePowerIsPowerOnline() == 1;
+    if (scePowerIsBatteryExist() != 1) { lua_pushstring(L, "nobattery"); return 1; }
+    lua_pushstring(L, !plugged ? "battery" : percent >= 100 ? "charged" : "charging");
+    if (percent >= 0 && percent <= 100) lua_pushinteger(L, percent); else lua_pushnil(L);
+    if (!plugged && minutes > 0) lua_pushinteger(L, minutes * 60); else lua_pushnil(L);
+    return 3;
 }
 static int l_cpu(lua_State *L) { int mhz = (int)luaL_checkinteger(L, 1); scePowerSetClockFrequency(mhz, mhz, mhz / 2); return 0; }
 static int l_exit_wanted(lua_State *L) { lua_pushboolean(L, host_exit_wanted()); return 1; }
@@ -1287,6 +1509,13 @@ static int l_listdir(lua_State *L) { trace("listdir");
 static int l_stat(lua_State *L) { trace("stat");
     struct stat st;
     if (stat(luaL_checkstring(L, 1), &st) != 0) { lua_pushnil(L); return 1; }
+    SceIoStat io;   /* the C library takes the year and month of the PSP's date for tm_year and tm_mon */
+    st.st_mtime = 0;
+    if (sceIoGetstat(lua_tostring(L, 1), &io) >= 0) {
+        struct tm date = { .tm_year = io.sce_st_mtime.year - 1900, .tm_mon = io.sce_st_mtime.month - 1, .tm_mday = io.sce_st_mtime.day,
+                           .tm_hour = io.sce_st_mtime.hour, .tm_min = io.sce_st_mtime.minute, .tm_sec = io.sce_st_mtime.second };
+        st.st_mtime = mktime(&date);
+    }
     lua_pushstring(L, S_ISDIR(st.st_mode) ? "directory" : "file");
     lua_pushnumber(L, (lua_Number)st.st_size); lua_pushnumber(L, (lua_Number)st.st_mtime);
     return 3;
@@ -1294,7 +1523,8 @@ static int l_stat(lua_State *L) { trace("stat");
 static int l_mkdir(lua_State *L) { lua_pushboolean(L, mkdir(luaL_checkstring(L, 1), 0777) == 0); return 1; }
 static int l_remove(lua_State *L) {
     const char *p = luaL_checkstring(L, 1);
-    lua_pushboolean(L, remove(p) == 0 || rmdir(p) == 0); return 1;
+    struct stat st;   /* sceIoRemove reports success for a directory it leaves in place */
+    lua_pushboolean(L, stat(p, &st) == 0 && (S_ISDIR(st.st_mode) ? rmdir(p) : remove(p)) == 0); return 1;
 }
 
 static void png_chunk(unsigned char **out, const char *type, const unsigned char *data, uint32_t len) {
@@ -1350,6 +1580,7 @@ void engine_gu_init(void) {
     sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
     /* framebuffer alpha is the stencil buffer: without this, anything drawn into a canvas ends up with alpha 0 */
     sceGuEnable(GU_STENCIL_TEST); sceGuStencilFunc(GU_ALWAYS, 0xFF, 0xFF); sceGuStencilOp(GU_KEEP, GU_KEEP, GU_REPLACE);
+    sceGuAlphaFunc(GU_GREATER, 0, 0xFF);
     sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
     sceGuTexWrap(GU_CLAMP, GU_CLAMP);
     sceGuTexScale(1.0f, 1.0f);
@@ -1367,14 +1598,14 @@ void engine_gu_init(void) {
 
 int physics_open(lua_State *L);   /* src/physics/love.cpp */
 static const luaL_Reg funcs[] = {
-    {"image_load", l_image_load}, {"image_from_rgba", l_image_from_rgba}, {"tex_filter", l_tex_filter}, {"tex_pixel", l_tex_pixel}, {"draw", l_draw}, {"draw_mesh", l_draw_mesh}, {"b64encode", l_b64encode}, {"b64decode", l_b64decode}, {"set_color", l_set_color}, {"get_color", l_get_color}, {"stack_methods", l_stack_methods},
+    {"image_load", l_image_load}, {"image_from_rgba", l_image_from_rgba}, {"tex_filter", l_tex_filter}, {"tex_wrap", l_tex_wrap}, {"color_mask", l_color_mask}, {"tex_pixel", l_tex_pixel}, {"draw", l_draw}, {"draw_mesh", l_draw_mesh}, {"b64encode", l_b64encode}, {"b64decode", l_b64decode}, {"set_color", l_set_color}, {"get_color", l_get_color}, {"stack_methods", l_stack_methods},
     {"prep_draw", l_prep_draw}, {"origin", l_origin}, {"reset_stack", l_reset_stack}, {"translate", l_translate}, {"scale", l_scale}, {"rotate", l_rotate},
     {"stack_depth", l_stack_depth}, {"shear", l_shear}, {"get_matrix", l_get_matrix}, {"set_matrix", l_set_matrix}, {"mul_matrix", l_mul_matrix}, {"transform_point", l_transform_point}, {"inverse_transform_point", l_inverse_transform_point},
     {"begin_frame", l_begin}, {"clear", l_clear}, {"end_frame", l_end},
-    {"font_load", l_font_load}, {"font_image", l_font_image}, {"font_line_height", l_font_line_height}, {"font_width", l_font_width}, {"font_has", l_font_has}, {"font_draw", l_font_draw}, {"font_wrap", l_font_wrap},
-    {"pad", l_pad}, {"time", l_time}, {"sleep", l_sleep}, {"mem", l_mem}, {"heap", l_heap}, {"tex_mem", l_texmem}, {"canvas_new", l_canvas_new}, {"canvas_set", l_canvas_set}, {"suppress", l_suppress}, {"canvas_pixel", l_canvas_pixel}, {"palette", l_palette}, {"cpu", l_cpu}, {"fpu_traps", l_fpu_traps}, {"exit", l_exit},
+    {"font_load", l_font_load}, {"font_image", l_font_image}, {"font_line_height", l_font_line_height}, {"font_filter", l_font_filter}, {"font_width", l_font_width}, {"font_has", l_font_has}, {"font_draw", l_font_draw}, {"font_wrap", l_font_wrap},
+    {"pad", l_pad}, {"time", l_time}, {"sleep", l_sleep}, {"mem", l_mem}, {"heap", l_heap}, {"tex_mem", l_texmem}, {"stats", l_stats}, {"mesh_cull", l_mesh_cull}, {"canvas_new", l_canvas_new}, {"canvas_free", l_canvas_free}, {"canvas_set", l_canvas_set}, {"suppress", l_suppress}, {"canvas_pixel", l_canvas_pixel}, {"palette", l_palette}, {"cpu", l_cpu}, {"fpu_traps", l_fpu_traps}, {"exit", l_exit},
     {"listdir", l_listdir}, {"stat", l_stat}, {"mkdir", l_mkdir}, {"remove", l_remove},
-    {"physics", physics_open}, {"png_encode", l_png_encode}, {"screen_rgba", l_screen_rgba}, {"exit_wanted", l_exit_wanted}, {NULL, NULL}
+    {"power", l_power}, {"display_sleep", l_display_sleep}, {"physics", physics_open}, {"png_encode", l_png_encode}, {"screen_rgba", l_screen_rgba}, {"exit_wanted", l_exit_wanted}, {NULL, NULL}
 };
 void audio_register(lua_State *L);
 void hash_register(lua_State *L);
@@ -1387,6 +1618,8 @@ void text_register(lua_State *L);
 void pixels_register(lua_State *L);
 void noise_register(lua_State *L);
 void mathobj_register(lua_State *L);
+void random_register(lua_State *L);
+void slice_register(lua_State *L);
 void gstate_register(lua_State *L);
 #ifdef GAME_BALATRO
 int balatro_open(lua_State *L);
@@ -1406,6 +1639,8 @@ int luaopen_native(lua_State *L) {
     pixels_register(L);
     noise_register(L);
     mathobj_register(L);
+    random_register(L);
+    slice_register(L);
     gstate_register(L);
 #ifdef GAME_BALATRO
     balatro_open(L);

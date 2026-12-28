@@ -127,7 +127,11 @@ local _joystick = setmetatable({}, Joystick)
 
 function love.joystick.getJoysticks()         return {_joystick} end
 function love.joystick.getJoystickCount()     return 1 end
-function love.joystick.loadGamepadMappings()  end
+-- A file name or the text of a mapping file. The pad's mapping is fixed, so the text is only checked.
+function love.joystick.loadGamepadMappings(mappings)
+    local text = love.filesystem.getInfo(mappings, "file") and love.filesystem.read(mappings) or mappings
+    if text ~= "" and not text:find("^[^\n]*,") and not text:find("^#") then error("Invalid gamepad mappings.", 2) end
+end
 function love.joystick.saveGamepadMappings()  return "" end
 function love.joystick.setGamepadMapping()    end
-function love.joystick.getGamepadMappingString() return "" end
+function love.joystick.getGamepadMappingString() return nil end

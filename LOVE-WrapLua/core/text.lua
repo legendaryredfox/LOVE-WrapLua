@@ -11,7 +11,7 @@ local core = lv1lua.core
 -- The wrap result is cached per font+size+width+string; the cache is dropped
 -- whole once it grows past the limit, which is cheaper than tracking ages and
 -- bounded either way.
-local wrapCache = { lines = {}, count = 0, limit = 128 }
+local wrapCache = { lines = {}, widths = {}, count = 0, limit = 128 }
 
 function wrapCache:key(fnt, text, wrapWidth)
     local size = (type(fnt) == "table" and fnt.size) or 0
@@ -22,17 +22,15 @@ end
 function wrapCache:get(fnt, text, wrapWidth, measure)
     local key = self:key(fnt, text, wrapWidth)
     local hit = self.lines[key]
-    if hit then return hit end
-    if self.count >= self.limit then
-        self.lines, self.count = {}, 0
-    end
-    local lines = core.wrapText(text, wrapWidth, measure)
-    self.lines[key] = lines
+    if hit then return hit, self.widths[key] end
+    if self.count >= self.limit then self:clear() end
+    local lines, widths = core.wrapText(text, wrapWidth, measure)
+    self.lines[key], self.widths[key] = lines, widths
     self.count = self.count + 1
-    return lines
+    return lines, widths
 end
 
-function wrapCache:clear() self.lines, self.count = {}, 0 end
+function wrapCache:clear() self.lines, self.widths, self.count = {}, {}, 0 end
 lv1lua.gfx.wrapCache = wrapCache
 
 -- Vertical advance between two printf lines, as LOVE computes it.
@@ -52,11 +50,11 @@ function love.graphics.printf(text, x, y, wrapWidth, align)
     local fnt     = lv1lua.current.font
     local size    = (type(fnt) == "table" and fnt.size) or 12
     local measure = core.fontMeasure(fnt, size * 0.6)
-    local lines   = wrapCache:get(fnt, text, wrapWidth, measure)
+    local lines, widths = wrapCache:get(fnt, text, wrapWidth, measure)
     local lineH   = core.lineHeight(fnt)
 
     for i = 1, #lines do
-        local ox = core.alignOffset(align, measure(lines[i]), wrapWidth)
+        local ox = core.alignOffset(align, widths[i], wrapWidth)
         love.graphics.print(lines[i], x + ox, y + (i - 1) * lineH)
     end
 end

@@ -53,7 +53,8 @@ describe("graphics state", function()
     it("size is 480x272", function() local w, h = g.getDimensions(); eq(w, 480); eq(h, 272) end)
     it("setColor/getColor roundtrip", function()
         g.setColor(0.1, 0.2, 0.3, 0.4)
-        local r, gg, b, a = g.getColor(); eq(r, 0.1); eq(gg, 0.2); eq(b, 0.3); eq(a, 0.4)
+        local r, gg, b, a = g.getColor()   -- single precision, as in LÖVE
+        for i, v in ipairs({ r, gg, b, a }) do ok(math.abs(v - i / 10) < 1e-6, v) end
     end)
     it("setColor accepts table", function() g.setColor({ 1, 0, 0 }); local r = g.getColor(); eq(r, 1) end)
     it("blend mode forwarded", function()
@@ -126,19 +127,23 @@ describe("graphics drawing", function()
         local c = N.last("draw")
         if c then eq(c[3], 4); eq(c[4], 2); eq(c[5], 8); eq(c[6], 6); eq(c[7], 1); eq(c[8], 2) end
     end)
-    it("getWrap breaks lines at spaces, keeps empty lines and gives the widest line", function()
+    it("getWrap breaks lines after blanks and inside long words, and gives the widest line", function()
         local f = g.newFont(12)
-        local function wrapped(text, limit)   -- by the widths the font reports
-            local lines, best = {}, 0
-            for para in (text .. "\n"):gmatch("([^\n]*)\n") do
-                local line = ""
-                for word in para:gmatch("%S+") do
-                    local try = line == "" and word or line .. " " .. word
-                    if line ~= "" and f:getWidth(try) > limit then lines[#lines + 1] = line; line = word else line = try end
+        local function wrapped(text, limit)   -- LÖVE's rule, one character at a time, by the widths the font reports
+            local lines, best, line = {}, 0, ""
+            local function push(whole) lines[#lines + 1] = whole; best = math.max(best, f:getWidth((whole:gsub(" +$", "")))) end
+            for c in text:gmatch("[^\128-\191][\128-\191]*") do
+                if c == "\n" then push(line); line = ""
+                else
+                    while c ~= " " and c and f:getWidth(line .. c) > limit do
+                        local kept, rest = line:match("^(.* )(.-)$")
+                        push(kept or line)
+                        if line == "" then c = nil else line = kept and rest or "" end
+                    end
+                    line = line .. (c or "")
                 end
-                lines[#lines + 1] = line
             end
-            for _, line in ipairs(lines) do best = math.max(best, f:getWidth(line)) end
+            push(line)
             return best, lines
         end
         for _, text in ipairs({ "", " ", "\n", "one", "one two\n", "\n\n a  b\tc ", "AVATAR To We. The quick brown fox jumps over it",
@@ -249,6 +254,7 @@ describe("graphics drawing", function()
         local f = g.newFont(12); g.setFont(f)
         local d = love.image.newImageData(8, 8); d:mapPixel(function(x, y) return (x + 1) / 8, 1, (y + 1) / 8, 1 end)
         local img, quad = g.newImage(d), g.newQuad(2, 2, 5, 4, 8, 8)
+        img:setFilter("nearest")
         local place = { 40, 30, 0.3, 3, 2, 1, 2, 0.4, 0.1 }
         local tr = love.math.newTransform():setTransformation(unpack(place))
         local t, batch, mesh = g.newText(f, "Text"), g.newSpriteBatch(img), g.newMesh({ { 0, 0 }, { 9, 0 }, { 9, 9 } })
@@ -429,7 +435,7 @@ describe("love.joystick from the shared module", function()
     it("no vibration motor, a PSP name, and the PSP gamepad mapping string", function()
         ok(not j:isVibrationSupported()); eq(j:setVibration(1, 1), false)
         ok(tostring(j:getName()):find("PSP", 1, true), j:getName())
-        ok(love.joystick.getGamepadMappingString("psp"):find("a:b0", 1, true))
+        ok(love.joystick.getGamepadMappingString(j:getGUID()):find("a:b0", 1, true)); eq(love.joystick.getGamepadMappingString("other"), nil)
         local name = love.joystick.getJoysticks()[1]:getGamepadMappingString():match("^%x*,(.-),")   -- as games pick button pictures
         ok(name and name:match("Play[Ss]tation"))
         eq(package.loaded["love.joystick"], love.joystick)
@@ -454,7 +460,16 @@ describe("extra API", function()
     it("base64 roundtrip", function() eq(love.data.encode("string", "base64", "hello!"), "aGVsbG8h"); eq(love.data.decode("string", "base64", "aGVsbG8h"), "hello!") end)
     it("hex encode", function() eq(love.data.encode("string", "hex", "AB"), "4142") end)
     it("ellipse draws", function() N.reset(); love.graphics.ellipse("fill", 0, 0, 4, 2); eq(N.count("ellipse"), 1) end)
-    it("stencil is a no-op that runs the callback path", function() love.graphics.stencil(function() end); love.graphics.setStencilTest() end)
+    it("stencil runs its function, setStencilTest keeps its arguments", function()
+        local g, ran = love.graphics, 0
+        g.stencil(function() ran = ran + 1 end); eq(ran, 1)
+        g.setStencilTest("gequal", 3); eq(g.getStencilTest(), "gequal"); eq(select(2, g.getStencilTest()), 3)
+        g.push("all"); g.setStencilTest("less", 1); g.pop(); eq(g.getStencilTest(), "gequal")
+        g.setStencilTest(); eq(g.getStencilTest(), "always"); eq(select(2, g.getStencilTest()), 0)
+        if not N.PICTURES then return end
+        eq(pcall(g.setStencilTest, "above", 1), false); eq(pcall(g.stencil, function() end, "paint"), false)
+        local good, message = pcall(g.stencil, function() error("inside", 0) end); eq(good, false); eq(message, "inside")
+    end)
 end)
 
 describe("threads", function()
@@ -468,6 +483,34 @@ describe("threads", function()
         local t = love.thread.newThread(code); t:start()
         love.thread.getChannel("t_in"):push(21); love.thread._step()
         eq(love.thread.getChannel("t_res"):pop(), 42)
+    end)
+    it("timer.sleep in a thread lasts as long as asked", function()
+        if not N.PICTURES then return end
+        local t = love.thread.newThread("love.timer.sleep(0.05)\n"); t:start()
+        local start = love.timer.getTime(); t:wait(); local took = love.timer.getTime() - start
+        ok(took > 0.04 and took < 0.2, took)
+    end)
+    it("a thread that computes for long leaves the main thread its time", function()
+        if not N.PICTURES then return end   -- the engine has the clock for it
+        local out, stop = love.thread.getChannel("t_long"), love.thread.getChannel("t_stop")
+        local t = love.thread.newThread([[
+            local out, stop = love.thread.getChannel("t_long"), love.thread.getChannel("t_stop")
+            local n, sum = 0, 0
+            while not stop:peek() do
+                local good, value = pcall(function() for i = 1, 100 do sum = sum + math.sqrt(i) end if n % 7 == 0 then error("x", 0) end return n end)
+                if good ~= (n % 7 ~= 0) or value ~= (good and n or "x") then error("wrong after a stop") end
+                n = n + 1
+                out:performAtomic(function(ch) ch:clear() for i = 1, 200 do sum = sum + 1 end ch:push(n) end)
+            end
+            out:clear() out:push("end")]])
+        local start = love.timer.getTime(); t:start()
+        local first, before = love.timer.getTime() - start, 0
+        ok(t:isRunning() and first > 0.004 and first < 0.03, first)
+        for _ = 1, 20 do
+            love.thread._step()
+            eq(out:getCount(), 1); local n = out:peek(); ok(n >= before); before = n
+        end
+        ok(before > 10, before); stop:push(true); t:wait(); eq(t:getError(), nil); eq(out:pop(), "end"); stop:clear()
     end)
 end)
 
@@ -653,6 +696,9 @@ describe("canvas", function()
         N.reset(); g.setCanvas(c3); eq(N.count("canvas_set"), 0); g.setCanvas()
         g.draw(c3, 0, 0); eq(N.count("draw"), 0); c3:setFilter("nearest", "nearest")
         local big = g.newCanvas(1920, 1080); ok(big._null)
+        eq(c2:release(), true); eq(c2:release(), false)
+        local c4 = g.newCanvas(400, 240); ok(not c4._null); c4:release()
+        for _ = 1, 40 do local canvas = g.newCanvas(100, 100); ok(not canvas._null); canvas:release() end
     end)
     it("renderTo restores the previous canvas", function()
         local c = g.newCanvas(400, 240)   -- (mock pool is exhausted: null) just checks the call path
@@ -702,11 +748,6 @@ describe("transform stack in C", function()
 end)
 
 describe("shared love.math and love.data", function()
-    it("love.math keeps the C generator for random", function()
-        love.math.setRandomSeed(7); local a = love.math.random()
-        love.math.setRandomSeed(7); eq(love.math.random(), a)
-        eq(love.math.random, math.random)
-    end)
     it("the rest of love.math is the shared Lua", function()
         for _, f in ipairs({ "noise", "newTransform", "triangulate", "newBezierCurve", "newRandomGenerator",
                              "isConvex", "colorFromBytes", "colorToBytes", "gammaToLinear" }) do
@@ -728,29 +769,6 @@ describe("shared love.math and love.data", function()
             ok(math.abs(native(a, b, c) - lua(a, b, c)) < 1e-4, "3D " .. i); ok(math.abs(native(a, b, c, d) - lua(a, b, c, d)) < 1e-4, "4D " .. i)
         end
         ok(not pcall(native)); ok(not pcall(native, "x"))
-    end)
-    it("a RandomGenerator is seedable and deterministic", function()
-        local a, b = love.math.newRandomGenerator(5), love.math.newRandomGenerator(5)
-        eq(a:random(), b:random())
-    end)
-    it("a RandomGenerator gives the numbers of the shared Lua, from any seed and state", function()
-        local kept = love.math
-        love.math = {}
-        dofile("LOVE-WrapLua/math/random.lua")
-        local lua = love.math
-        love.math = kept
-        for _, seed in ipairs({ 0, 1, 7, 123456, 1700000000, -5, 0.5 }) do
-            local a, b = love.math.newRandomGenerator(seed), lua.newRandomGenerator(seed)
-            for i = 1, 200 do
-                eq(a:random(), b:random()); eq(a:random(6), b:random(6)); eq(a:random(-3, 1000), b:random(-3, 1000))
-                eq(a:random(0.5, 9.25), b:random(0.5, 9.25))
-            end
-            eq(a:getState(), b:getState())
-            eq(a:randomNormal(2, 5), b:randomNormal(2, 5))
-            b:setState(a:getState()); eq(a:random(1e6), b:random(1e6))
-        end
-        local r = love.math.newRandomGenerator(3)
-        ok(not pcall(r.random)); ok(not pcall(r.random, {})); ok(not pcall(r.random, r, "x")); ok(not pcall(r.random, r, 1, {}))
     end)
     it("a Transform gives the numbers of the shared Lua", function()
         local kept = love.math
@@ -900,6 +918,36 @@ end
 describe("api added by extras.lua", function()
     local g = love.graphics
     local function near(a, b) ok(math.abs(a - b) < 1e-9, "want " .. b .. ", got " .. a) end
+    it("a stencil on the screen cuts what is drawn after it", function()
+        if not N.PICTURES then return end
+        local function bar(x, w) g.rectangle("fill", x, 0, w, 1) end
+        local function masked(first, compare, value, more)
+            picture(function()
+                first()
+                g.setStencilTest(compare, value); bar(0, 10); g.setStencilTest()
+                if more then more() end
+            end)
+            return compare .. " " .. value .. " " .. lit(0, 0, 9)
+        end
+        local function middle() g.stencil(function() bar(3, 4) end) end
+        eq(masked(middle, "greater", 0), "greater 0 ...||||..."); eq(masked(middle, "equal", 0), "equal 0 |||....|||"); eq(masked(middle, "less", 1), "less 1 |||....|||")
+        eq(masked(middle, "gequal", 1), "gequal 1 ...||||..."); eq(masked(middle, "lequal", 0), "lequal 0 |||....|||"); eq(masked(middle, "notequal", 1), "notequal 1 |||....|||")
+        eq(masked(middle, "never", 0), "never 0 .........."); eq(masked(middle, "always", 0), "always 0 ||||||||||")
+        eq(masked(function() middle(); g.stencil(function() bar(5, 4) end, "increment", 1, true) end, "equal", 2), "equal 2 .....||...")
+        eq(masked(function() middle(); g.stencil(function() bar(5, 4) end, "decrement", 1, true) end, "equal", 1), "equal 1 ...||.....")
+        eq(masked(function() middle(); g.stencil(function() bar(5, 4) end, "replace", 7, true) end, "equal", 7), "equal 7 .....||||.")
+        eq(masked(function() middle(); g.stencil(function() bar(5, 4) end, "invert", 1, true) end, "greater", 200), "greater 200 .....||||.")
+        eq(masked(function() middle(); g.stencil(function() bar(5, 4) end, "replace", 2) end, "greater", 0), "greater 0 .....||||.")
+        eq(masked(function() middle(); g.stencil(function() bar(5, 4) end, "replace", 2, 5) end, "equal", 5), "equal 5 |||||....|")
+        eq(masked(middle, "greater", 0, function() g.setColor(1, 0, 0); bar(8, 2) end), "greater 0 ...||||.rr")
+        eq(masked(function() middle(); g.clear(0, 0, 0, 1) end, "greater", 0), "greater 0 ..........")
+        local canvas = g.newCanvas(10, 1)
+        picture(function()
+            middle(); g.setStencilTest("greater", 0)
+            g.setCanvas(canvas); g.clear(1, 0, 0, 1); g.setCanvas(); g.draw(canvas); g.setStencilTest()
+        end)
+        eq(lit(0, 0, 9), "...rrrr..."); canvas:release()
+    end)
     it("points draws a square per point, from numbers, a flat table or coloured tables", function()
         N.reset(); g.setPointSize(3); eq(g.getPointSize(), 3); eq(N.last("point_size")[2], 3)
         g.points(10, 20, 30, 40); eq(N.last("points")[4], 30)
@@ -1083,15 +1131,13 @@ describe("api added by extras.lua", function()
         ok(not love.filesystem.newFile("missing.txt", "r"))
         local x = love.filesystem.newFile("x.txt"); ok(not pcall(x.open, x, "q")); eq(x:type(), "File")
     end)
-    it("random state restarts the sequence from the seed", function()
-        love.math.setRandomSeed(99); local a = love.math.random(); local st = love.math.getRandomState()
-        love.math.random(); love.math.setRandomState(st); eq(love.math.random(), a)
-        ok(not pcall(love.math.setRandomState, "nope"))
-    end)
     it("window, mouse, touch, audio and system probes answer", function()
         eq(select("#", love.window.getPosition()), 3); ok(not love.window.isMaximized()); ok(not love.window.isMinimized())
         love.window.close(); love.mouse.setX(1); ok(love.mouse.getCursor() == nil)
         eq(love.touch.getPressure(1), 0); eq(love.audio.getDopplerScale(), 1); ok(not love.system.hasBackgroundMusic())
+        local state, percent, seconds = love.system.getPowerInfo()
+        ok(({ battery = true, charging = true, charged = true, nobattery = true })[state], state)
+        ok(percent == nil or percent >= 0 and percent <= 100); ok(seconds == nil or seconds > 0)
         love.system.vibrate(0.1); ok(not love.keyboard.hasScreenKeyboard())
     end)
     it("getStats and the image/canvas format tables exist", function()
@@ -1104,6 +1150,25 @@ describe("physics", function()
     if not N.PICTURES then it("only the engine has it", function() eq(love.physics, nil) end) return end
     physics_cases(it)
     it("require finds the module", function() eq(require("love.physics"), love.physics) end)
+end)
+
+describe("files as in LÖVE", function() file_cases(it) end)
+
+-- not on the Lua 5.1 the mock may run in
+local probe = coroutine.create(function() return pcall(coroutine.yield) end)
+coroutine.resume(probe)
+if coroutine.status(probe) == "suspended" then
+    describe("coroutines", function() coroutine_cases(it) end)
+end
+
+describe("kept settings", function() kept_cases(it) end)
+
+describe("love.math as in LÖVE", function() math_cases(it, N.PICTURES) end)
+
+describe("state", function() if not N.PICTURES then N.reset_pool() end; state_cases(it) end)
+
+describe("pictures", function()
+    if N.PICTURES then picture_cases(it) end   -- the mock draws nothing
 end)
 
 describe("objects", function()
@@ -1265,9 +1330,8 @@ describe("ImageFont", function()
         local f = g.newImageFont("imgfont.png", "ab")
         eq(f:getWidth("ab\nb"), 5)
     end)
-    it("a glyph count that does not match the string raises", function()
-        ok(not pcall(g.newImageFont, "imgfont.png", "abc"))
-        ok(not pcall(g.newImageFont, "imgfont.png", "a"))
+    it("a glyph count that does not match the string is taken as it is", function()
+        eq(g.newImageFont("imgfont.png", "abc"):getWidth("abc"), 5); eq(g.newImageFont("imgfont.png", "a"):getWidth("ab"), 3)
         ok(not pcall(g.newImageFont, "nope.png", "ab"))
     end)
     it("an Image and an ImageData are accepted", function()
@@ -1284,6 +1348,7 @@ describe("ImageFont", function()
     it("glyphs stand side by side, a new line below, a gap for the extra spacing", function()
         if not N.PICTURES then return end
         local f, wide = g.newImageFont("imgfont.png", "ab"), g.newImageFont("imgfont.png", "ab", 2)
+        f:setFilter("nearest")
         picture(function()
             g.setFont(f); g.print("ab\nb", 10, 20); g.print("zaz", 40, 20); g.printf("ab", 60, 20, 25, "right")
             g.print("ab", 100, 20, 0, 2, 2); g.print("a", 130, 20, 0, 1, 1, 3, 0); g.print("ab", 200.5, 40.25)
@@ -1319,7 +1384,7 @@ describe("ImageFont", function()
                 g.setFont(f); g.printf("a", 0, 0, 20, "center"); g.printf("a", 0, 10, 20.5, "right"); g.printf("a a a b b", 0, 20, 34, "justify")
                 local t = g.newText(f); t:setf("a", 20, "center"); g.draw(t, 0, 40)
             end)
-            eq(lit(2, 0, 14), ".......|||||..."); eq(lit(12, 13, 21), "..|||||.."); eq(lit(22, 0, 32), "||||||||.||||||||.||||||||.|||||."); eq(lit(42, 0, 14), ".......|||||...")
+            eq(lit(2, 0, 14), ".......|||||..."); eq(lit(12, 13, 21), "..|||||.."); eq(lit(22, 0, 32), "||||||||.||||||||.||||||||.||||||"); eq(lit(42, 0, 14), ".......|||||...")
         end
         g.setFont(g.newFont(12))
     end)
@@ -1328,7 +1393,7 @@ describe("ImageFont", function()
         d:setPixel(0, 0, 1, 0, 1, 1); d:setPixel(3, 0, 1, 0, 1, 1)
         for _, x in ipairs({ 1, 2, 4, 5 }) do d:setPixel(x, 0, 1, 1, 1, 1) end
         local f = g.newImageFont(d, "a "); eq(f:getWidth("a a"), 6)
-        local _, lines = f:getWrap("a a a", 6); eq(#lines, 2); eq(lines[1], "a a"); eq(lines[2], "a")
+        local _, lines = f:getWrap("a a a", 6); eq(#lines, 2); eq(lines[1], "a a "); eq(lines[2], "a")
         if not N.PICTURES then return end
         picture(function() g.setFont(f); g.print("a a", 10, 20); g.printf({ { 1, 0, 0 }, "a a" }, 30, 20, 50) end)
         eq(lit(20, 9, 16), ".||||||."); eq(lit(20, 29, 36), ".rrrrrr.")

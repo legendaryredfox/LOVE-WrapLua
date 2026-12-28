@@ -1,6 +1,219 @@
-diff -ruN lua-5.1.5/src/lmathlib.c lua-5.1.5-psp/src/lmathlib.c
+--- lua-5.1.5/src/lbaselib.c	2008-02-14 14:46:22.000000000 -0200
++++ lua-5.1.5-psp/src/lbaselib.c	2026-12-28 17:06:02.176529740 -0300
+@@ -19,6 +19,9 @@
+ #include "lauxlib.h"
+ #include "lualib.h"
+ 
++int luaD_ypcall (lua_State *L);  /* ldo.c */
++int luaD_yxpcall (lua_State *L);
++
+ 
+ 
+ 
+@@ -371,28 +374,6 @@
+ }
+ 
+ 
+-static int luaB_pcall (lua_State *L) {
+-  int status;
+-  luaL_checkany(L, 1);
+-  status = lua_pcall(L, lua_gettop(L) - 1, LUA_MULTRET, 0);
+-  lua_pushboolean(L, (status == 0));
+-  lua_insert(L, 1);
+-  return lua_gettop(L);  /* return status + all results */
+-}
+-
+-
+-static int luaB_xpcall (lua_State *L) {
+-  int status;
+-  luaL_checkany(L, 2);
+-  lua_settop(L, 2);
+-  lua_insert(L, 1);  /* put error function under function to be called */
+-  status = lua_pcall(L, 0, LUA_MULTRET, 1);
+-  lua_pushboolean(L, (status == 0));
+-  lua_replace(L, 1);
+-  return lua_gettop(L);  /* return status + all results */
+-}
+-
+-
+ static int luaB_tostring (lua_State *L) {
+   luaL_checkany(L, 1);
+   if (luaL_callmeta(L, 1, "__tostring"))  /* is there a metafield? */
+@@ -456,7 +437,7 @@
+   {"load", luaB_load},
+   {"loadstring", luaB_loadstring},
+   {"next", luaB_next},
+-  {"pcall", luaB_pcall},
++  {"pcall", luaD_ypcall},
+   {"print", luaB_print},
+   {"rawequal", luaB_rawequal},
+   {"rawget", luaB_rawget},
+@@ -468,7 +449,7 @@
+   {"tostring", luaB_tostring},
+   {"type", luaB_type},
+   {"unpack", luaB_unpack},
+-  {"xpcall", luaB_xpcall},
++  {"xpcall", luaD_yxpcall},
+   {NULL, NULL}
+ };
+ 
+@@ -575,8 +556,7 @@
+ 
+ static int luaB_cocreate (lua_State *L) {
+   lua_State *NL = lua_newthread(L);
+-  luaL_argcheck(L, lua_isfunction(L, 1) && !lua_iscfunction(L, 1), 1,
+-    "Lua function expected");
++  luaL_checktype(L, 1, LUA_TFUNCTION);
+   lua_pushvalue(L, 1);  /* move function to top */
+   lua_xmove(L, NL, 1);  /* move function from L to NL */
+   return 1;
+--- lua-5.1.5/src/ldo.c	2012-01-18 00:27:10.000000000 -0200
++++ lua-5.1.5-psp/src/ldo.c	2026-12-28 17:06:02.172529657 -0300
+@@ -13,6 +13,7 @@
+ #define LUA_CORE
+ 
+ #include "lua.h"
++#include "lauxlib.h"
+ 
+ #include "ldebug.h"
+ #include "ldo.h"
+@@ -381,6 +382,90 @@
+ }
+ 
+ 
++/*
++** pcall and xpcall that a coroutine may yield across, as in LuaJIT. A yield
++** leaves their C frames; their CallInfo stays, and `unroll' does the rest of
++** their work when the coroutine goes on. An error after that finds no
++** protected call on the C stack and gets to lua_resume, which looks for the
++** CallInfo (`recover').
++*/
++
++static int ypcall (lua_State *L, int nargs, int handler) {
++  unsigned short base = L->baseCcalls;
++  int status;
++  if (L->nCcalls == base) L->baseCcalls++;  /* yields may pass this call */
++  status = lua_pcall(L, nargs, LUA_MULTRET, handler);
++  L->baseCcalls = base;
++  if (L->status == LUA_YIELD) return -1;
++  lua_pushboolean(L, (status == 0));
++  if (handler) lua_replace(L, 1);
++  else lua_insert(L, 1);
++  return lua_gettop(L);  /* return status + all results */
++}
++
++
++int luaD_ypcall (lua_State *L) {
++  luaL_checkany(L, 1);
++  return ypcall(L, lua_gettop(L) - 1, 0);
++}
++
++
++int luaD_yxpcall (lua_State *L) {
++  luaL_checkany(L, 2);
++  lua_settop(L, 2);
++  lua_insert(L, 1);  /* put error function under function to be called */
++  return ypcall(L, 0, 1);
++}
++
++
++#define is_xpcall(ci)	(ci_func(ci)->c.f == luaD_yxpcall)
++
++/* the innermost pcall or xpcall at `ci' or below it, NULL if none */
++static CallInfo *findpcall (lua_State *L, CallInfo *ci) {
++  for (; ci > L->base_ci; ci--) {
++    if (!f_isLua(ci) && (is_xpcall(ci) || ci_func(ci)->c.f == luaD_ypcall))
++      return ci;
++  }
++  return NULL;
++}
++
++
++/* returns from the pcall or xpcall at L->ci; its results are at the top */
++static void finishpcall (lua_State *L, int ok) {
++  StkId first;
++  if (is_xpcall(L->ci)) first = L->base;  /* over the error function */
++  else {
++    luaD_checkstack(L, 1);
++    for (first = L->top++; first > L->base; first--)
++      setobjs2s(L, first, first - 1);
++  }
++  setbvalue(first, ok);
++  if (luaD_poscall(L, first))
++    L->top = L->ci->top;
++}
++
++
++/* runs the coroutine from L->ci to its end or the next yield */
++static void unroll (lua_State *L) {
++  while (L->ci != L->base_ci && L->status == 0) {
++    CallInfo *ci = L->ci;
++    if (!f_isLua(ci)) finishpcall(L, 1);
++    else {
++      CallInfo *pc = findpcall(L, ci);
++      L->errfunc = (pc && is_xpcall(pc)) ? savestack(L, pc->base) : 0;
++      luaV_execute(L, cast_int(ci - (pc ? pc : L->base_ci)));
++    }
++  }
++}
++
++
++static void recover (lua_State *L, void *ud) {
++  UNUSED(ud);
++  finishpcall(L, 0);
++  unroll(L);
++}
++
++
+ static void resume (lua_State *L, void *ud) {
+   StkId firstArg = cast(StkId, ud);
+   CallInfo *ci = L->ci;
+@@ -402,7 +487,7 @@
+     else  /* yielded inside a hook: just continue its execution */
+       L->base = L->ci->base;
+   }
+-  luaV_execute(L, cast_int(L->ci - L->base_ci));
++  unroll(L);
+ }
+ 
+ 
+@@ -426,6 +511,23 @@
+   lua_assert(L->errfunc == 0);
+   L->baseCcalls = ++L->nCcalls;
+   status = luaD_rawrunprotected(L, resume, L->top - nargs);
++  while (status != 0) {
++    /* L->ci itself is no protection: it may be a pcall refusing its arguments */
++    CallInfo *ci = (L->ci > L->base_ci) ? findpcall(L, L->ci - 1) : NULL;
++    StkId oldtop;
++    if (ci == NULL) break;
++    oldtop = ci->base + is_xpcall(ci);
++    luaF_close(L, oldtop);
++    luaD_seterrorobj(L, status, oldtop);
++    L->nCcalls = L->baseCcalls;
++    L->ci = ci;
++    L->base = ci->base;
++    L->savedpc = ci->savedpc;
++    L->allowhook = 1;
++    restore_stack_limit(L);
++    status = luaD_rawrunprotected(L, recover, NULL);
++  }
++  L->errfunc = 0;
+   if (status != 0) {  /* error? */
+     L->status = cast_byte(status);  /* mark thread as `dead' */
+     luaD_seterrorobj(L, status, L->top);
+--- lua-5.1.5/src/ldo.h	2007-12-27 11:02:25.000000000 -0200
++++ lua-5.1.5-psp/src/ldo.h	2026-12-28 17:06:02.171529636 -0300
+@@ -49,6 +49,8 @@
+ LUAI_FUNC void luaD_growstack (lua_State *L, int n);
+ 
+ LUAI_FUNC void luaD_throw (lua_State *L, int errcode);
++LUAI_FUNC int luaD_ypcall (lua_State *L);
++LUAI_FUNC int luaD_yxpcall (lua_State *L);
+ LUAI_FUNC int luaD_rawrunprotected (lua_State *L, Pfunc f, void *ud);
+ 
+ LUAI_FUNC void luaD_seterrorobj (lua_State *L, int errcode, StkId oldtop);
 --- lua-5.1.5/src/lmathlib.c	2007-12-27 11:02:25.000000000 -0200
-+++ lua-5.1.5-psp/src/lmathlib.c	2026-12-24 21:13:33.679501211 -0300
++++ lua-5.1.5-psp/src/lmathlib.c	2026-12-24 21:16:46.039758420 -0300
 @@ -17,6 +17,31 @@
  #include "lualib.h"
  
@@ -33,9 +246,8 @@ diff -ruN lua-5.1.5/src/lmathlib.c lua-5.1.5-psp/src/lmathlib.c
  #undef PI
  #define PI (3.14159265358979323846)
  #define RADIANS_PER_DEGREE (PI/180.0)
-diff -ruN lua-5.1.5/src/lstrlib.c lua-5.1.5-psp/src/lstrlib.c
 --- lua-5.1.5/src/lstrlib.c	2010-05-14 12:34:19.000000000 -0300
-+++ lua-5.1.5-psp/src/lstrlib.c	2026-12-24 21:11:06.833866492 -0300
++++ lua-5.1.5-psp/src/lstrlib.c	2026-12-24 21:16:46.039758420 -0300
 @@ -19,6 +19,10 @@
  #include "lauxlib.h"
  #include "lualib.h"
@@ -57,9 +269,8 @@ diff -ruN lua-5.1.5/src/lstrlib.c lua-5.1.5-psp/src/lstrlib.c
            sprintf(buff, form, (double)luaL_checknumber(L, arg));
            break;
          }
-diff -ruN lua-5.1.5/src/luaconf.h lua-5.1.5-psp/src/luaconf.h
 --- lua-5.1.5/src/luaconf.h	2008-02-11 14:25:08.000000000 -0200
-+++ lua-5.1.5-psp/src/luaconf.h	2026-12-24 21:14:22.358485958 -0300
++++ lua-5.1.5-psp/src/luaconf.h	2026-12-24 21:16:46.040758381 -0300
 @@ -348,7 +348,7 @@
  ** CHANGE it to 2 if you want the old behaviour, or undefine it to turn
  ** off the advisory error when nesting [[...]].
@@ -128,9 +339,8 @@ diff -ruN lua-5.1.5/src/luaconf.h lua-5.1.5-psp/src/luaconf.h
  #define luai_numunm(a)		(-(a))
  #define luai_numeq(a,b)		((a)==(b))
  #define luai_numlt(a,b)		((a)<(b))
-diff -ruN lua-5.1.5/src/lvm.c lua-5.1.5-psp/src/lvm.c
 --- lua-5.1.5/src/lvm.c	2011-08-17 17:43:11.000000000 -0300
-+++ lua-5.1.5-psp/src/lvm.c	2026-12-24 21:16:45.802767628 -0300
++++ lua-5.1.5-psp/src/lvm.c	2026-12-24 21:16:46.040758381 -0300
 @@ -358,7 +358,56 @@
  #define dojump(L,pc,i)	{(pc) += (i); luai_threadyield(L);}
  

@@ -80,6 +80,9 @@ defined, so calling it errors.
 | getStats / getRendererInfo / isGammaCorrect / isActive / present | ✓ (stats are all zero) | ✓ | ✓ | ✓ | ✓ |
 | captureScreenshot | stub | stub | ✓ file name only (`System.takeScreenshot`, format from the extension, PNG by default); a callback cannot be served | stub | stub |
 
+The table's five columns are the Lua backends. The native PSP backend also draws canvases (`renderTo`, `Canvas:newImageData`, real alpha), stencils on
+the screen, both filters and the four wrap modes, `setColorMask` and culled meshes, and `getStats` counts there. It has no shaders.
+
 On the native PSP backend a SpriteBatch keeps its sprites in the engine, already placed, and drawing it does not enter Lua. So does
 a Text with its glyphs; there `print`, `printf` and Text keep the colours of coloured text, wrapped too, and `printf` can justify.
 The particles of a ParticleSystem live there too. On every backend a ParticleSystem holds at most the buffer size it was made with.
@@ -202,13 +205,13 @@ One shared Source (`core/audio.lua`); each backend supplies only native hooks.
 | Function | Notes |
 |---|---|
 | read / write / append | ✓ save directory first, then the game directory; `write`/`append` make missing parent folders; a leading `/` names the same file |
-| lines | ✓ strips `\n` and `\r\n`, no empty line after a final newline |
-| load | ✓ |
-| getInfo(file, filtertype) | ✓ real `size`; `type` tells file from directory; `modtime` is the file date on the native PSP backend, 0 elsewhere (no other SDK exposes one) |
+| lines | ✓ raises for a missing file; strips `\n` and `\r\n`, no empty line after a final newline |
+| load | ✓ raises `Syntax error: ...` for a file that is not Lua |
+| getInfo(file, filtertype, info) | ✓ real `size`; `type` tells file from directory; `modtime` is the file date on the native PSP backend, 0 elsewhere (no other SDK exposes one) |
 | isFile / isDirectory | ✓ |
-| remove / createDirectory | ✓ `createDirectory` makes every missing level |
+| remove / createDirectory | ✓ `remove` leaves a folder that is not empty; `createDirectory` makes every missing level |
 | getDirectoryItems | ✓ merges the game and save directories, sorted, no duplicates |
-| newFile(name, mode) | ✓ opens straight away when a mode is given (`nil`, error when it cannot); File has `open`, `close`, `read`, `write`, `lines`, `seek`, `tell`, `isEOF`, `getSize`, `flush`, `getMode`; open handles are closed at `love.event.quit` |
+| newFile(name, mode) | ✓ opens straight away when a mode is given (`nil`, error when it cannot); File has `open`, `close`, `read`, `write`, `lines`, `seek`, `tell`, `isEOF`, `getSize`, `flush`, `getMode`, `setBuffer`; a closed File opens itself for `read` and `lines`; open handles are closed at `love.event.quit` |
 | newFileData | ✓ `(contents, name)` or `(path)`, which reads the file |
 | getIdentity / setIdentity | ✓ |
 | getSaveDirectory / getUserDirectory / getAppdataDirectory | ✓ |
@@ -233,10 +236,11 @@ directory; the PSP and PS3 keep one folder beside the game.
 
 | Function | Notes |
 |---|---|
-| random / setRandomSeed / getRandomSeed | ✓ own L'Ecuyer generator (not Lua's `math.random`), the same stream on every Lua version; both seed words are used |
+| random / setRandomSeed / getRandomSeed | ✓ native PSP backend: LÖVE's generator, the same numbers as on a PC. Elsewhere an own L'Ecuyer generator (not Lua's `math.random`), the same stream on every Lua version; both seed words are used |
 | randomNormal | ✓ Box-Muller |
-| newRandomGenerator | ✓ `getState` returns both words as `"s1,s2"` |
-| noise(x, y, z, w) | ✓ Perlin 1D to 4D, 0 to 1 |
+| newRandomGenerator | ✓ `getState` returns LÖVE's `"0x..."` on the native PSP backend, both words as `"s1,s2"` elsewhere |
+| getRandomState / setRandomState | ✓ |
+| noise(x, y, z, w) | ✓ LÖVE's values: simplex noise for one and two numbers, Perlin noise for three and four |
 | newTransform | ✓ full 2D affine, `inverse` |
 | newBezierCurve | ✓ every method, the same points as LÖVE 11.5 |
 | isConvex / triangulate | ✓ (ear clipping) |
@@ -298,16 +302,17 @@ A failed Box2D assertion is a Lua error with its text, where LÖVE says `C++ exc
 
 ---
 
-## love.touch / love.mouse (OneLua on Vita)
+## love.touch / love.mouse
 
-Loaded on the Vita whatever the button layout; no other backend defines them.
+The front panel of the Vita (OneLua) is the pointer, whatever the button layout. Elsewhere `isDown` is `false` and the position is the one the game
+set.
 
 | Function | Notes |
 |---|---|
 | love.touch.getTouches / getPosition(id) / getPressure(id) | ✓ front panel; an id that is not down reads `0, 0` |
 | love.mouse.getX / getY / getPosition | ✓ the last position of the first finger |
 | love.mouse.isDown(button) | ✓ the first finger is button 1 |
-| love.mouse.setPosition / setVisible / setGrabbed / setRelativeMode | stub |
+| love.mouse.setVisible / setGrabbed / setRelativeMode / setCursor and their getters, getSystemCursor, newCursor | kept and read back, no cursor is drawn (`isCursorSupported` is `false`) |
 
 ---
 
@@ -319,7 +324,7 @@ Loaded on the Vita whatever the button layout; no other backend defines them.
 | getLanguage | ✓ native on OL (`os.language`), LPP and 3DS; `"en"` elsewhere |
 | getUsername | ✓ native on OL (`os.nick`), LPP and 3DS; `""` elsewhere |
 | getProcessorCount | from the capability table: Vita 4, PSP 1, PS3 2, 3DS 2 |
-| getPowerInfo | ✓ native on LPP and 3DS (3DS in 20% steps); `"nobattery"` on PS3; `"unknown"` on OneLua |
+| getPowerInfo | ✓ native on LPP and 3DS (3DS in 20% steps); `"nobattery"` on PS3; `"unknown"` on OneLua; the native PSP backend reads the battery |
 | setClipboardText / getClipboardText | process-local |
 | openURL / vibrate / hasBackgroundMusic | `false` / no-op / `false` |
 
@@ -335,12 +340,13 @@ Loaded on the Vita whatever the button layout; no other backend defines them.
 the thread on a coroutine (its arguments forwarded) until it yields or ends,
 and the main loop resumes every running thread once per frame. Inside a
 thread, `Channel:demand` yields until a value arrives and `Channel:supply`
-until its value is read (both honour a timeout); on the main thread `demand` is
-a non-blocking pop and `supply` an immediate push. `love.timer.sleep` inside a
-thread yields on the native PSP backend only; elsewhere it sleeps the whole
-app. `push` returns an id for `hasRead(id)` and copies plain tables, as LÖVE
-does. A thread's globals stay in the thread. `wait` resumes the thread until it
-ends (bounded, so a thread that waits for the main thread cannot hang it). An
+until its value is read (both honour a timeout). On the main thread they and
+`Thread:wait` run the threads until that happens, and return when no thread is
+left that could bring it about, where LÖVE would wait for ever.
+`love.timer.sleep` inside a thread yields until the time is over on the native
+PSP backend only; elsewhere it sleeps the whole app. There a thread that
+computes for long also stops after 8 ms and goes on in the next frame. `push` returns an id for `hasRead(id)` and copies plain tables, as LÖVE
+does. A thread's globals stay in the thread. An
 error in its body is caught: `getError` returns it and `love.threaderror` is
 called. Every backend uses this module, the native PSP one included.
 
@@ -400,7 +406,7 @@ records its usual emulator and the areas it gets wrong in
 
 ## Known limitations
 
-- **Canvas** is unsupported (`getSupported().canvas` is false): `renderTo`
+- **Canvas** is unsupported on the Lua backends (`getSupported().canvas` is false): `renderTo`
   draws to the screen and drawing the Canvas does nothing. Native paths exist:
   vita2d has rendertarget textures with no Lua binding in lpp-vita (a small
   upstream patch), tiny3D has scene-to-texture surfaces; OneLua exposes none.

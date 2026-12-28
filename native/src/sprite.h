@@ -1,6 +1,7 @@
 /* What sprite.c needs from the renderer in engine.c. A matrix is 6 floats: x' = m0*x + m2*y + m4, y' = m1*x + m3*y + m5. */
 #ifndef SPRITE_H
 #define SPRITE_H
+#include <stdint.h>
 struct Tex;
 void eng_tex_size(const struct Tex *t, float *w, float *h);
 unsigned eng_color(float r, float g, float b, float a);             /* the current colour times these, packed */
@@ -10,6 +11,7 @@ void eng_draw_region(const struct Tex *t, const float *rect, const float *m, uns
 void eng_count_sprites(int n);                                        /* for native.draw_calls */
 /* for pixels.c: a pixel of a texture that is not a canvas, 0 outside; and a new texture on the stack, or 0 and nothing */
 unsigned eng_tex_at(const struct Tex *t, int x, int y);
+int eng_canvas_read(const struct Tex *t, int x, int y, int w, int h, uint32_t *to);   /* 0: not a canvas */
 int eng_tex_new(lua_State *L, unsigned char *rgba, int w, int h);
 #ifdef LUAFIELD_H
 struct Tex *eng_tex_of(const Table *object);                          /* sprite.c: the texture of an Image or Canvas, or NULL */

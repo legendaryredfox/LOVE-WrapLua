@@ -116,12 +116,11 @@ static int layout(lua_State *L, Text *t, int arg, const float *m, int placed, fl
     }
     Layout o = { L, t, m, placed, 0, eng_draws_blanks(t->font), NULL };
     if (wrap) {
-        const unsigned char *at = text;   /* the text up to the glyph being placed: a line has the same characters but fewer blanks */
         eng_wrap_room(L, len);
         for (; s; lines++) {
             float w, pen = 0; int prev = 0;
             y = top + lines * step;
-            const unsigned char *line = eng_wrap_line(t->font, &s, limit, &w);
+            const unsigned char *at = s, *line = eng_wrap_line(t->font, &s, limit, &w);   /* at: the same place in the text, which may hold "\r" */
             if (w > best) best = w;
             float dx = indent(side_of(align), limit, w), gap = 0;
             if (!strcmp(align, "justify") && w < limit) {
@@ -131,15 +130,13 @@ static int layout(lua_State *L, Text *t, int arg, const float *m, int placed, fl
             }
             while (*line) {
                 const unsigned char *before = line;
+                while (*at == '\r') at++;
                 int cp = eng_utf8(&line);
                 float x = eng_pen(t->font, &pen, &prev, cp);
                 if (cp == ' ') {
                     if (o.blanks) put(&o, cp, x + dx, y, at - text);
                     if (gap) dx = floorf(pen + dx + gap) - pen;   /* a stretched blank ends on a whole pixel */
-                    continue;
-                }
-                while (eng_is_blank(*at)) at++;
-                put(&o, cp, x + dx, y, at - text);
+                } else put(&o, cp, x + dx, y, at - text);
                 at += line - before;
             }
         }

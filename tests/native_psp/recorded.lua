@@ -3,7 +3,7 @@
 -- call log on both.
 return {
     "origin", "reset_stack", "translate", "scale", "rotate", "shear",
-    "tex_filter", "draw", "polygon", "line", "circle", "ellipse", "arc", "rectangle", "line_width", "line_join", "points", "point_size", "draw_mesh", "prep_draw", "begin_frame", "clear",
+    "tex_filter", "tex_wrap", "font_filter", "color_mask", "stencil", "set_stencil_test", "draw", "polygon", "line", "circle", "ellipse", "arc", "rectangle", "line_width", "line_join", "points", "point_size", "draw_mesh", "prep_draw", "begin_frame", "clear",
     "end_frame", "scissor", "blend", "font_draw", "font_printf", "cpu", "exit", "tex_mem", "palette", "canvas_set", "suppress",
     "set_color", "canvas_new", "image_load", "screen_rgba", "png_encode", "font_load", "hash",
     "audio_new", "audio_play", "deflate", "file_write",

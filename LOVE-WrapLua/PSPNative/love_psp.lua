@@ -60,14 +60,25 @@ love._backend = lv1lua.core.capabilities("PSPNative")
 
 -- ------------------------------------------------------------------ filesystem
 -- love.filesystem is the shared module (LOVE-WrapLua/filesystem.lua) over these hooks: one stat answers existence,
--- kind, size and date, and the game folder is listed from the build manifest, which keeps the real file-name case
--- (the emulator host FS reports 8.3 names in upper case).
+-- kind, size and date, and the game folder is listed from the build manifest, which keeps the real file-name case.
+-- The PSP lists a name of 8.3 letters in upper case whatever case it was made with: such a name comes back as the game
+-- wrote it, or in lower case when an earlier run did.
 lv1lua.mode = lv1lua.mode or "PSPNative"
 lv1lua.loveconf = lv1lua.loveconf or { identity = CFG.identity or "love" }
 local manifest
 do local f = loadfile("manifest.lua"); if f then manifest = f() end end
+local written = {}
+local function note_case(path) written[path:lower()] = path:match("[^/]*$") end
+local function listed(dir)
+    local names = N.listdir(dir)
+    for i, name in ipairs(names or {}) do
+        if #name <= 12 and name == name:upper() then names[i] = written[(dir:gsub("/*$", "/", 1) .. name):lower()] or name:lower() end
+    end
+    return names
+end
 lv1lua.fileio = {
     open = function(path, mode)
+        if mode ~= "rb" then note_case(path) end
         local f, err = io.open(path, mode)
         -- the emulator host FS cannot append to a missing file
         if not f and mode == "ab" then f, err = io.open(path, "wb") end
@@ -80,9 +91,9 @@ lv1lua.fileio = {
     list = function(dir)
         local rel = manifest and dir:match("^" .. GAME .. "(.*)$")
         if rel then return manifest[(rel:gsub("/+$", ""))] or {} end
-        return N.listdir(dir)
+        return listed(dir)
     end,
-    mkdir = function(path) N.mkdir(path); return N.stat(path) == "directory" end,
+    mkdir = function(path) note_case(path); N.mkdir(path); return N.stat(path) == "directory" end,
     remove = function(path) return N.stat(path) ~= nil and N.remove(path) or false end,
     saveDirectory = function() return SAVE end,
 }
@@ -98,6 +109,7 @@ for _, name in ipairs({ "open", "loadfile", "stat", "exists", "isDir", "list", "
 end
 lv1lua.fileio.write = function(path, data)
     if type(data) ~= "string" or not love.thread._inThread() or love.thread._waiting then return nil end
+    note_case(path)
     writing = writing + 1
     local started = N.file_write(path, data)
     while started == false do
@@ -157,10 +169,12 @@ do
     function timer.getDelta() return delta end
     function timer.getAverageDelta() return avg end
     function timer.getFPS() return fps end
-    -- inside a love.thread coroutine, sleeping hands control back to the main loop (threads are cooperative)
-function timer.sleep(s)
-    if love.thread._inThread() then coroutine.yield() else N.sleep(s) end
-end
+    -- inside a love.thread coroutine, sleeping hands control back to the main loop until the time is over
+    function timer.sleep(s)
+        if not love.thread._inThread() then return N.sleep(s) end
+        local start = N.time()
+        repeat coroutine.yield() until N.time() - start >= s
+    end
 end
 
 -- ----------------------------------------------------------------------- system
@@ -168,10 +182,13 @@ love.system = {
     getOS = function() return CFG.os or "PSP" end,
     getProcessorCount = function() return 1 end,
     openURL = function() return false end,
-    getClipboardText = function() return "" end,
-    setClipboardText = function() end,
-    getPowerInfo = function() return "unknown", nil, nil end,
+    getPowerInfo = N.power,
 }
+do
+    local clipboard = ""   -- the PSP has none: the text lasts as long as the game
+    function love.system.getClipboardText() return clipboard end
+    function love.system.setClipboardText(text) clipboard = tostring(text) end
+end
 love.arg = { parseGameArguments = function() return {} end }
 love.data = {
     compress = function(_, _, data, level) return N.deflate(data, level) end,
@@ -187,23 +204,19 @@ love.window = {
     getDisplayCount = function() return 1 end,
     toPixels = function(...) return ... end, fromPixels = function(...) return ... end,
     getDPIScale = function() return 1 end, getPixelScale = function() return 1 end,
-    isOpen = function() return true end, getTitle = function() return CFG.title or "LOVE" end, setTitle = function() end,
+    isOpen = function() return true end, getTitle = function() return CFG.title or "LOVE" end, setTitle = function(title) CFG.title = title end,
     showMessageBox = function() return true end, setFullscreen = function() return true end,
     getFullscreen = function() return true end, setVSync = function() end, getVSync = function() return 1 end,
     hasFocus = function() return true end, getSafeArea = function() return 0, 0, W, H end,
-    isVisible = function() return true end, setIcon = function() return true end,
+    isVisible = function() return true end,
 }
 local noop = function() end
-love.mouse = {
-    setVisible = noop, isVisible = function() return false end, setGrabbed = noop, isGrabbed = function() return false end,
-    setRelativeMode = noop, getRelativeMode = function() return false end,
-    getPosition = function() return 0, 0 end, getX = function() return 0 end, getY = function() return 0 end,
-    isDown = function() return false end, setPosition = noop, newCursor = function() return {} end, setCursor = noop,
-}
+love.mouse = {}   -- core/kept.lua
 love.touch = { getTouches = function() return {} end, getPosition = function() return 0, 0 end }
+local key_repeat = false
 love.keyboard = {
-    isDown = function() return false end, isScancodeDown = function() return false end, setKeyRepeat = noop,
-    hasKeyRepeat = function() return false end, setTextInput = noop, hasTextInput = function() return false end,
+    isDown = function() return false end, isScancodeDown = function() return false end, setKeyRepeat = function(on) key_repeat = on and true or false end,
+    hasKeyRepeat = function() return key_repeat end, setTextInput = noop, hasTextInput = function() return false end,
     hasKeyboard = function() return false end,
 }
 
@@ -212,7 +225,16 @@ local g = {}
 love.graphics = g
 local bg = { 0, 0, 0, 1 }
 local linew = 1
-local default_linear = false
+local default_filter = { "linear", "linear", 1 }
+local FILTERS = { linear = true, nearest = true }
+-- the filter LÖVE's setFilter functions take: min, mag (as min without it) and anisotropy, which the GPU does not have
+local function filter_args(min, mag, anisotropy)
+    if mag == nil then mag = min end
+    for _, name in ipairs({ min, mag }) do
+        if not FILTERS[name] then error("Invalid filter mode '" .. tostring(name) .. "', expected one of: 'none', 'linear', 'nearest'", 3) end
+    end
+    return min, mag, anisotropy or 1
+end
 local cur_font
 
 local Image = {}; Image.__index = Image
@@ -232,8 +254,8 @@ function g.isGammaCorrect() return false end
 function g.getSystemLimits() return love._backend.limits end
 function g.getRendererInfo() return "PSP", "GE", "Sony", "1.0" end
 function g.getSupported() return love._backend.supported end
-function g.setDefaultFilter(min, mag) default_linear = (min == "linear" or mag == "linear") end
-function g.getDefaultFilter() return default_linear and "linear" or "nearest", default_linear and "linear" or "nearest" end
+function g.setDefaultFilter(...) default_filter = { filter_args(...) } end
+function g.getDefaultFilter() return unpack(default_filter) end
 function g.setLineStyle() end
 function g.setLineJoin() end
 function g.setLineWidth(w) linew = w; N.line_width(w) end
@@ -271,26 +293,25 @@ g.shear = N.shear
 g.transformPoint, g.inverseTransformPoint = N.transform_point, N.inverse_transform_point
 g.applyTransform, g.replaceTransform = N.apply_transform, N.replace_transform
 function g.reset()
-    g.origin(); g.setColor(1, 1, 1, 1); g.setBackgroundColor(0, 0, 0, 1)
-    g.setBlendMode("alpha"); g.setScissor(); g.setLineWidth(1)
+    g.setCanvas(); g.origin(); g.setColor(1, 1, 1, 1); g.setBackgroundColor(0, 0, 0, 1)
+    g.setBlendMode("alpha"); g.setScissor(); g.setLineWidth(1); g.setFont(nil); g.setShader(); g.setDefaultFilter("linear", "linear")
 end
 
 -- images
 local ImageData = {}; ImageData.__index = ImageData
+local function filtered(object) object:setFilter(unpack(default_filter)); return object end
 function g.newImage(path)
     if type(path) == "table" and getmetatable(path) == ImageData then  -- from love.image.newImageData (shares the texture)
         local d = path
         local tex = d._tex or N.pixels_texture(d)
         if not tex then error("Could not create the texture (out of memory)", 2) end
-        N.tex_filter(tex, default_linear)
-        return setmetatable({ _tex = tex, w = d.w, h = d.h, linear = default_linear }, Image)
+        return filtered(setmetatable({ _tex = tex, w = d.w, h = d.h }, Image))
     end
     local p = type(path) == "string" and (love.filesystem.getInfo(path) and (resolve(path))) or nil
     if not p then error("Could not open file " .. tostring(path), 2) end
     local tex, w, h = N.image_load(p)
     if not tex then error("Could not load image " .. p .. ": " .. tostring(w), 2) end
-    N.tex_filter(tex, default_linear)
-    return setmetatable({ _tex = tex, w = w, h = h, linear = default_linear }, Image)
+    return filtered(setmetatable({ _tex = tex, w = w, h = h }, Image))
 end
 function ImageData:getWidth() return self.w end
 function ImageData:getHeight() return self.h end
@@ -328,21 +349,54 @@ function Image:getHeight() return self.h end
 function Image:getDimensions() return self.w, self.h end
 Image.getPixelWidth = Image.getWidth; Image.getPixelHeight = Image.getHeight; Image.getPixelDimensions = Image.getDimensions
 function Image:getDPIScale() return 1 end
-function Image:setFilter(min, mag) self.linear = (min == "linear" or mag == "linear"); if self._tex then N.tex_filter(self._tex, self.linear) end end
-function Image:getFilter() return self.linear and "linear" or "nearest", self.linear and "linear" or "nearest" end
-function Image:setWrap() end
+function Image:setFilter(...)
+    self.min, self.mag, self.anisotropy = filter_args(...)
+    if self._tex then N.tex_filter(self._tex, self.min == "linear", self.mag == "linear") end
+end
+function Image:getFilter() return self.min, self.mag, self.anisotropy end
+-- What a quad shows beyond the edge of its image.
+local WRAPS = { clamp = 0, ["repeat"] = 1, mirroredrepeat = 2, clampzero = 3 }
+function Image:setWrap(across, down, depth)
+    down = down or across; depth = depth or across
+    for _, name in ipairs({ across, down, depth }) do
+        if not WRAPS[name] then error("Invalid wrap mode '" .. tostring(name) .. "', expected one of: 'clamp', 'clampzero', 'repeat', 'mirroredrepeat'", 2) end
+    end
+    self.wrap = { across, down, depth }
+    if self._tex then N.tex_wrap(self._tex, WRAPS[across], WRAPS[down]) end
+    return true
+end
+function Image:getWrap()
+    local wrap = rawget(self, "wrap")   -- the class answers any missing name
+    if wrap then return unpack(wrap) end
+    return "clamp", "clamp", "clamp"
+end
 function Image:type() return "Image" end
 function Image:typeOf(t) return t == "Image" or t == "Texture" or t == "Drawable" end
 function Image:release() end
 
-function g.newQuad(x, y, w, h, sw, sh) return setmetatable({ x = x, y = y, w = w, h = h }, Quad) end
+-- (x, y, w, h, [layer,] then the size of the texture or the texture)
+function g.newQuad(x, y, w, h, a, b, c)
+    local layer
+    if type(a) == "table" then a, b = a:getDimensions()
+    elseif type(b) == "table" then layer = a; a, b = b:getDimensions()
+    elseif c ~= nil then layer, a, b = a, b, c end
+    return setmetatable({ x = x, y = y, w = w, h = h, sw = a, sh = b, layer = layer }, Quad)
+end
 function Quad:getViewport() return self.x, self.y, self.w, self.h end
-function Quad:setViewport(x, y, w, h) self.x, self.y, self.w, self.h = x, y, w, h end
+function Quad:setViewport(x, y, w, h, sw, sh)
+    self.x, self.y, self.w, self.h = x, y, w, h
+    if sw ~= nil then self.sw, self.sh = sw, sh end
+end
+function Quad:getTextureDimensions() return self.sw, self.sh end
+function Quad:getLayer() return rawget(self, "layer") or 1 end   -- the class answers any missing name
+function Quad:setLayer(layer) self.layer = layer end
 function Quad:type() return "Quad" end
 function Quad:release() return true end
 function Quad:typeOf(t) return t == "Quad" or t == "Object" end
 
 -- stubs for features the PSP lacks: shaders, canvas, video
+function Stub:type() return self._type or "Object" end
+function Stub:typeOf(name) return name == "Object" or name == self:type() end
 function Stub:send() end
 function Stub:sendColor() end
 function Stub:hasUniform() return false end
@@ -364,8 +418,9 @@ function Stub:tell() return 0 end
 function Stub:setLooping() end
 function Stub:newImageData() return {} end
 function Stub:getWarnings() return "" end
-g.newShader = function() return setmetatable({ _stub = true }, Stub) end
-g.newVideo = function() return setmetatable({ _stub = true }, Stub) end
+local function stub(name) return function() return setmetatable({ _stub = true, _type = name }, Stub) end end
+g.newShader = stub("Shader")
+g.newVideo = stub("Video")
 g.setShader = noop
 g.getShader = function() return nil end
 -- Canvas: render-to-texture in spare VRAM (native.canvas_*). Two 512x<=256 RGBA targets fit next to the screen buffers;
@@ -374,18 +429,37 @@ g.getShader = function() return nil end
 local Canvas = setmetatable({}, { __index = Image }); Canvas.__index = Canvas
 g._Canvas = Canvas
 local current_canvas = nil
+local next_collection = 0
 function g.newCanvas(w, h)
     if type(w) ~= "number" then w, h = 480, 272 end
     h = type(h) == "number" and h or w
     local tex = N.canvas_new(w, h)
-    if tex then N.tex_filter(tex, default_linear) end
-    return setmetatable({ _tex = tex, w = w, h = h, linear = default_linear, _null = tex == nil }, Canvas)
+    if not tex and w <= 512 and h <= 512 and N.time() >= next_collection then
+        next_collection = N.time() + 1   -- a game may ask in every frame
+        collectgarbage()                 -- canvases nobody holds any more keep their video memory until then
+        tex = N.canvas_new(w, h)
+    end
+    return filtered(setmetatable({ _tex = tex, w = w, h = h, _null = tex == nil }, Canvas))
 end
 function Canvas:type() return "Canvas" end
+function Canvas:release()
+    if self._tex == nil or self == current_canvas then return self._tex ~= nil end   -- LÖVE keeps a canvas that is drawn to
+    N.canvas_free(self._tex)
+    self._tex, self._null = nil, true
+    return true
+end
 function Canvas:typeOf(t) return t == "Canvas" or t == "Texture" or t == "Drawable" or t == "Object" end
 function Canvas:getMSAA() return 0 end
 function Canvas:getFormat() return "normal" end
-function Canvas:newImageData() return setmetatable({ w = self.w, h = self.h }, ImageData) end   -- CPU readback: not supported
+-- (slice, mipmap, x, y, width, height), the first two for kinds of canvas that are not here
+function Canvas:newImageData(_, _, x, y, w, h)
+    if x == nil then x, y, w, h = 0, 0, self.w, self.h end
+    if x < 0 or y < 0 or w <= 0 or h <= 0 or x + w > self.w or y + h > self.h then error("Invalid rectangle dimensions.", 2) end
+    if current_canvas == self then error("Canvas:newImageData cannot be called while that Canvas is currently active.", 2) end
+    local d = setmetatable({ w = w, h = h }, ImageData)
+    if self._tex then N.pixels_canvas(d, self._tex, x, y) end
+    return d
+end
 function Canvas:renderTo(fn) local prev = current_canvas; g.setCanvas(self); fn(); g.setCanvas(prev) end
 function g.setCanvas(c, ...)
     if type(c) == "table" and getmetatable(c) ~= Canvas then c = c[1] end   -- {canvas, stencil = true}
@@ -412,7 +486,7 @@ function g.newFont(path, size)
     if not p then error("Could not open font " .. tostring(path), 2) end
     local nf, asc, desc, lh = N.font_load(p, size)
     if not nf then error("font load failed: " .. tostring(asc), 2) end
-    return setmetatable({ _f = nf, size = size, asc = asc, desc = desc, lh = lh, lineheight = 1 }, Font)
+    return filtered(setmetatable({ _f = nf, size = size, asc = asc, desc = desc, lh = lh, lineheight = 1 }, Font))
 end
 function g.setFont(f) cur_font = f; N.print_font(f and f._f) end
 function g.setNewFont(path, size) g.setFont(g.newFont(path, size)); return cur_font end
@@ -434,12 +508,9 @@ function g.newImageFont(src, glyphs, extra)
     if type(src) == "string" or getmetatable(src) == ImageData then img = g.newImage(src)
     elseif getmetatable(src) == Image then img = src
     else error("newImageFont: expected a filename, an Image or an ImageData", 2) end
-    local font, found, wanted = N.font_image(img._tex, glyphs, extra or 0)
-    if not font then
-        error(("Number of glyphs in the ImageFont image (%d) does not match the glyph string (%d)"):format(found, wanted), 2)
-    end
+    local font = N.font_image(img._tex, glyphs, extra or 0)
     local h = img.h
-    return setmetatable({ _f = font, _img = img, size = h, asc = h, desc = 0, lh = h, lineheight = 1 }, Font)
+    return filtered(setmetatable({ _f = font, _img = img, size = h, asc = h, desc = 0, lh = h, lineheight = 1 }, Font))
 end
 -- The engine measures strings and numbers itself (native/src/text.c).
 Font.getWidth = N.font_width_method(function(self, text) return N.font_width(self._f, plain(text)) end)
@@ -452,8 +523,14 @@ function Font:setLineHeight(h) self.lineheight = h; N.font_line_height(self._f, 
 function Font:hasGlyphs(text)
     return N.font_has(self._f, plain(text))
 end
-function Font:setFilter() end
-function Font:getFilter() return "linear", "linear" end
+-- Text is made of glyphs of the size it is drawn at, so the filter shows where it is turned or stretched, and "nearest" where it is
+-- drawn larger than the font.
+function Font:setFilter(...)
+    self.min, self.mag, self.anisotropy = filter_args(...)
+    if self._img then N.tex_filter(self._img._tex, self.min == "linear", self.mag == "linear")
+    else N.font_filter(self._f, self.mag == "linear") end
+end
+function Font:getFilter() return self.min, self.mag, self.anisotropy end
 function Font:getDPIScale() return 1 end
 function Font:setFallbacks() end
 -- the space a pair of characters gets beyond their widths; characters may be numbers, as in LÖVE
@@ -601,33 +678,40 @@ end
 love.audio = {}
 local NOAUDIO = loadfile("noaudio.flag") ~= nil   -- noaudio.flag next to the EBOOT: every source is silent (A/B runs)
 function love.audio.newSource(path, kind)
-    if NOAUDIO then return setmetatable({ _stub = true }, Stub) end
+    local silent = stub("Source")
+    if NOAUDIO then return silent() end
     if type(path) ~= "string" then
         PSP_LOG("audio: newSource needs a file name, got " .. type(path) .. "; silent source")
-        return setmetatable({ _stub = true }, Stub)
+        return silent()
     end
     local sibling = path:gsub("%.[oO][gG][gG]$", ".mp3")
     sibling = sibling:gsub("%.[wW][aA][vV]$", ".mp3")
     local p = resolve(sibling) or resolve(path)
     if not p then
         PSP_LOG("audio: " .. path .. " not found; silent source")
-        return setmetatable({ _stub = true }, Stub)
+        return silent()
     end
     local h, err = N.audio_new(p, kind == "stream")
     if not h then
         PSP_LOG("audio: " .. path .. ": " .. tostring(err) .. "; silent source")
-        return setmetatable({ _stub = true }, Stub)
+        return silent()
     end
     return wrap_source(h, kind or "static")
 end
+-- true when every call answers true
 local function each(list, fn, ...)
     if #list == 1 and type(list[1]) == "table" and not getmetatable(list[1]) then list = list[1] end
-    for i = 1, #list do local s = list[i]; if s and s[fn] then s[fn](s, ...) end end
+    local all = true
+    for i = 1, #list do local s = list[i]; if s and s[fn] and not s[fn](s, ...) then all = false end end
+    return all
 end
-function love.audio.play(...) each({ ... }, "play") end
+function love.audio.play(...) return each({ ... }, "play") end
+-- with no source: pauses what plays and returns it
 function love.audio.pause(...)
-    if select("#", ...) == 0 then for s in pairs(all_sources) do if s:isPlaying() then s:pause() end end
-    else each({ ... }, "pause") end
+    if select("#", ...) > 0 then each({ ... }, "pause") return end
+    local paused = {}
+    for s in pairs(all_sources) do if s:isPlaying() then s:pause(); paused[#paused + 1] = s end end
+    return paused
 end
 function love.audio.stop(...)
     if select("#", ...) == 0 then for s in pairs(all_sources) do s:stop() end
@@ -637,16 +721,6 @@ function love.audio.resume(...) each({ ... }, "play") end
 function love.audio.setVolume(v) N.audio_master(v) end
 function love.audio.getVolume() return N.audio_master() end
 function love.audio.getActiveSourceCount() return N.audio_count() end
-love.audio.setPosition = noop
-love.audio.getPosition = function() return 0, 0, 0 end
-love.audio.setOrientation = noop
-love.audio.setVelocity = noop
-love.audio.setDistanceModel = noop
-love.audio.getDistanceModel = function() return "inverseclamped" end
-love.audio.setDopplerScale = noop
-love.audio.getMaxSourceEffects = function() return 0 end
-love.audio.isEffectsSupported = function() return false end
-love.audio.getRecordingDevices = function() return {} end
 
 function Source:play() return N.audio_play(self._h) end
 function Source:pause() N.audio_pause(self._h) end
@@ -676,7 +750,7 @@ function Source:getChannelCount() local _, ch = N.audio_info(self._h); return ch
 function Source:getType() return self._kind end
 function Source:clone()
     local h = N.audio_clone(self._h)
-    if not h then return setmetatable({ _stub = true }, Stub) end
+    if not h then return stub("Source")() end
     local c = wrap_source(h, self._kind)
     c:setVolume(self._vol); c:setPitch(self._pitch); c:setLooping(self._loop)
     return c
@@ -687,13 +761,13 @@ function Source:typeOf(t) return t == "Source" or t == "Object" end
 lv1lua.loadOnce("LOVE-WrapLua/core/sourceplace.lua")
 lv1lua.core.placeSources(Source)
 
-love.sound = { newSoundData = function() return setmetatable({ _stub = true }, Stub) end }
+love.sound = { newSoundData = stub("SoundData") }
 function Stub:setVolume() end
 function Stub:setPitch() end
 function Stub:stop() end
 function Stub:setPosition() end
 function Stub:isLooping() return false end
-function Stub:clone() return setmetatable({ _stub = true }, Stub) end
+function Stub:clone() return stub(self._type)() end
 -- audio is silent: queueable sources never ask for data (0 free buffers), sound data is empty
 function Stub:getFreeBufferCount() return 0 end
 function Stub:queue() return true end
@@ -729,8 +803,11 @@ lv1lua.threadHooks = {
     accept = function(code) return not (code and code:find("https", 1, true)) end,
     started = function(co, t)
         if PSP_MEMWATCH then debug.sethook(co, PSP_MEMWATCH, "", 20000) end
+        if N.thread_slice and not PSP_MEMWATCH and not PSP_HOOK then N.thread_slice(co) end
         if PSP_HOOK then debug.sethook(co, function() PSP_LOG("[thread " .. t.name:sub(1, 40) .. "]"); PSP_HOOK() end, "", 30000000) end
     end,
+    -- a thread gets 8 ms of a frame; while the main thread waits, all it needs
+    resuming = N.slice_start and function() N.slice_start(not love.thread._waiting and 0.008 or nil) end,
     failed = function(t, err) PSP_LOG("thread error (" .. t.name:sub(1, 40) .. "): " .. tostring(err)) end,
 }
 
@@ -827,7 +904,7 @@ function J:getID() return 1, 1 end
 function J:isConnected() return true end
 -- Games pick their button pictures by the name in the mapping: this one makes them show cross, circle, square and triangle.
 local PAD_MAPPING = ",PlayStation Portable,a:b0,b:b1,x:b2,y:b3,back:b4,start:b5,leftshoulder:b6,rightshoulder:b7,dpup:h0.1,dpright:h0.2,dpdown:h0.4,dpleft:h0.8,leftx:a0,lefty:a1,"
-function J:getGamepadMappingString() return "0" .. PAD_MAPPING end
+function J:getGamepadMappingString() return self:getGUID() .. PAD_MAPPING end
 function J:isGamepadDown(...)
     for i = 1, select("#", ...) do if gp.down[(select(i, ...))] then return true end end
     return false
@@ -936,16 +1013,16 @@ end
 -- ----------------------------------------------------------------------- extra API (third-party games)
 do
     local g, noop = love.graphics, function() end
-    g.stencil, g.setStencilTest, g.getStencilTest = noop, noop, function() return "always", 0 end   -- no stencil buffer: everything draws
+    g.stencil, g.setStencilTest, g.getStencilTest = N.stencil, N.set_stencil_test, N.get_stencil_test
     g.flushBatch = noop
     -- an inert fallback for a host that does not load extras.lua; extras.lua replaces it with the shared ParticleSystem
     g.newParticleSystem = function() return setmetatable({ _stub = true }, { __index = function() return noop end }) end
     -- the ffi shim (psp_ffi.lua) takes a Lua string as a pointer
     local newFileData = love.filesystem.newFileData
     love.filesystem.newFileData = function(...)
-        local fd = newFileData(...)
-        fd.getPointer = fd.getString
-        return fd
+        local fd, err = newFileData(...)
+        if fd then fd.getPointer = fd.getString end
+        return fd, err
     end
     love.image = love.image or {}
     love.image.newImageData = function(a, h)
@@ -959,15 +1036,13 @@ do
         return setmetatable({ w = a, h = h }, love.graphics._ImageData)      -- blank: size only
     end
     love.window.minimize = noop
-    love.mouse.isCursorSupported = function() return false end
     love.keyboard.getKeyFromScancode = function(sc) return sc end
     love.keyboard.getScancodeFromKey = function(k) return k end
     -- the PSP pad is always a known gamepad: report a mapping so games skip their "unsupported device" setup
-    love.joystick.getGamepadMappingString = function(guid) return tostring(guid) .. PAD_MAPPING end
+    love.joystick.getGamepadMappingString = function(guid) if guid == love.joystick.getJoysticks()[1]:getGUID() then return guid .. PAD_MAPPING end end
     love.joystick.setGamepadMapping = function() return true end
-    love.joystick.loadGamepadMappings = noop
     love.joystick.saveGamepadMappings = function() return "" end
-    love.audio.newQueueableSource = function() return setmetatable({ _stub = true }, Stub) end
+    love.audio.newQueueableSource = stub("Source")
     -- love.data.encode/decode: base64 and hex
     love.data.encode = function(_, fmt, data) if fmt == "hex" then return (data:gsub(".", function(c) return ("%02x"):format(c:byte()) end)) end return N.b64encode(data) end
     love.data.decode = function(_, fmt, data) if fmt == "hex" then return (data:gsub("%x%x", function(h) return string.char(tonumber(h, 16)) end)) end return N.b64decode(data) end

@@ -1,123 +1,104 @@
--- love.math.noise: Perlin gradient noise, pure Lua.
---
--- Loads after math/random.lua, whose generator is used to shuffle the
--- permutation table. That matters twice over: it keeps the shuffle off the
--- global RNG, so loading this file never reseeds the game's random stream, and
--- it makes the table identical on every Lua version, since Lua's own
--- math.random algorithm is not.
+-- love.math.noise with LÖVE's values: simplex noise in one and two dimensions, Perlin noise in three and four, after Stefan
+-- Gustavson's noise1234 (public domain), which LÖVE uses. A world made from noise looks the same here as on a PC.
 
-local PERM_SIZE = 256
-
-local _perm = {}
-do
-    -- Fixed seed: the permutation must be the same on every run and platform.
-    local rng = love.math.newRandomGenerator(12345, 67890)
-    local p = {}
-    for i = 0, PERM_SIZE - 1 do p[i] = i end
-    -- Fisher-Yates.
-    for i = PERM_SIZE - 1, 1, -1 do
-        local j = rng:random(i + 1) - 1
-        p[i], p[j] = p[j], p[i]
-    end
-    -- Doubled, so the lookups below can index up to 511 without wrapping.
-    for i = 0, (PERM_SIZE * 2) - 1 do _perm[i] = p[i % PERM_SIZE] end
-end
+local PERM = {
+    151,160,137,91,90,15,131,13,201,95,96,53,194,233,7,225,140,36,103,30,69,142,8,99,37,240,21,10,23,190,6,148,247,120,234,75,0,26,
+    197,62,94,252,219,203,117,35,11,32,57,177,33,88,237,149,56,87,174,20,125,136,171,168,68,175,74,165,71,134,139,48,27,166,77,146,
+    158,231,83,111,229,122,60,211,133,230,220,105,92,41,55,46,245,40,244,102,143,54,65,25,63,161,1,216,80,73,209,76,132,187,208,89,
+    18,169,200,196,135,130,116,188,159,86,164,100,109,198,173,186,3,64,52,217,226,250,124,123,5,202,38,147,118,126,255,82,85,212,
+    207,206,59,227,47,16,58,17,182,189,28,42,223,183,170,213,119,248,152,2,44,154,163,70,221,153,101,155,167,43,172,9,129,22,39,253,
+    19,98,108,110,79,113,224,232,178,185,112,104,218,246,97,228,251,34,242,193,238,210,144,12,191,179,162,241,81,51,145,235,249,14,
+    239,107,49,192,214,31,181,199,106,157,184,84,204,176,115,121,50,45,127,4,150,254,138,236,205,93,222,114,67,29,24,72,243,141,128,
+    195,78,66,215,61,156,180,
+}
+local perm = {}
+-- From 0 and twice over, so that a sum of two places needs no wrapping.
+for i = 0, 511 do perm[i] = PERM[i % 256 + 1] end
 -- A backend may compute the noise natively over the same table.
-lv1lua.noisePermutation = _perm
+lv1lua.noisePermutation = perm
 
-local function _fade(t) return t * t * t * (t * (t * 6 - 15) + 10) end
-local function _lerp(t, a, b) return a + t * (b - a) end
+local floor = math.floor
+local function fade(t) return t * t * t * (t * (t * 6 - 15) + 10) end
+local function lerp(t, a, b) return a + t * (b - a) end
 
-local function _grad3(h, x, y, z)
+local function corner1(h, x)
+    local t = 1 - x * x
+    t = t * t
+    h = h % 16
+    return t * t * (h < 8 and 1 + h or 7 - h) * x
+end
+local function noise1(x)
+    local i = floor(x)
+    x = x - i
+    return 0.395 * (corner1(perm[i % 256], x) + corner1(perm[(i + 1) % 256], x - 1))
+end
+
+local function corner2(h, x, y)
+    local t = 0.5 - x * x - y * y
+    if t < 0 then return 0 end
+    t = t * t
+    h = h % 8
+    if h >= 4 then x, y = y, x end
+    return t * t * ((h % 2 == 0 and x or -x) + (h % 4 < 2 and 2 * y or -2 * y))
+end
+local F2, G2 = 0.366025403, 0.211324865
+local function noise2(x, y)
+    local s = (x + y) * F2
+    local i, j = floor(x + s), floor(y + s)
+    local t = (i + j) * G2
+    x, y = x - (i - t), y - (j - t)
+    local di, dj = 0, 1
+    if x > y then di, dj = 1, 0 end
+    i, j = i % 256, j % 256
+    return 45.23 * (corner2(perm[i + perm[j]], x, y) + corner2(perm[i + di + perm[j + dj]], x - di + G2, y - dj + G2)
+        + corner2(perm[i + 1 + perm[j + 1]], x - 1 + 2 * G2, y - 1 + 2 * G2))
+end
+
+local function grad3(h, x, y, z)
     h = h % 16
     local u = h < 8 and x or y
     local v = h < 4 and y or (h == 12 or h == 14) and x or z
-    return ((h % 2 == 0) and u or -u) + ((h < 16 and h % 4 < 2) and v or -v)
+    return (h % 2 == 0 and u or -u) + (h % 4 < 2 and v or -v)
+end
+local function noise3(x, y, z)
+    local i, j, k = floor(x), floor(y), floor(z)
+    x, y, z = x - i, y - j, z - k
+    i, j, k = i % 256, j % 256, k % 256
+    local r, t = fade(z), fade(y)
+    local k0, k1 = perm[k], perm[k + 1]
+    local a, b, c, d = perm[j + k0], perm[j + k1], perm[j + 1 + k0], perm[j + 1 + k1]
+    local function side(at, fx)
+        return lerp(t, lerp(r, grad3(perm[at + a], fx, y, z), grad3(perm[at + b], fx, y, z - 1)),
+            lerp(r, grad3(perm[at + c], fx, y - 1, z), grad3(perm[at + d], fx, y - 1, z - 1)))
+    end
+    return 0.936 * lerp(fade(x), side(i, x), side(i + 1, x - 1))
 end
 
--- Perlin's 32 four-dimensional gradients: every vector with one zero component
--- and three of +/-1.
-local GRAD4 = {
-    { 0, 1, 1, 1}, { 0, 1, 1,-1}, { 0, 1,-1, 1}, { 0, 1,-1,-1},
-    { 0,-1, 1, 1}, { 0,-1, 1,-1}, { 0,-1,-1, 1}, { 0,-1,-1,-1},
-    { 1, 0, 1, 1}, { 1, 0, 1,-1}, { 1, 0,-1, 1}, { 1, 0,-1,-1},
-    {-1, 0, 1, 1}, {-1, 0, 1,-1}, {-1, 0,-1, 1}, {-1, 0,-1,-1},
-    { 1, 1, 0, 1}, { 1, 1, 0,-1}, { 1,-1, 0, 1}, { 1,-1, 0,-1},
-    {-1, 1, 0, 1}, {-1, 1, 0,-1}, {-1,-1, 0, 1}, {-1,-1, 0,-1},
-    { 1, 1, 1, 0}, { 1, 1,-1, 0}, { 1,-1, 1, 0}, { 1,-1,-1, 0},
-    {-1, 1, 1, 0}, {-1, 1,-1, 0}, {-1,-1, 1, 0}, {-1,-1,-1, 0},
-}
-
-local function _grad4(h, x, y, z, w)
-    local g = GRAD4[(h % 32) + 1]
-    return g[1]*x + g[2]*y + g[3]*z + g[4]*w
+local function grad4(h, x, y, z, w)
+    h = h % 32
+    local u = h < 24 and x or y
+    local v = h < 16 and y or z
+    local q = h < 8 and z or w
+    return (h % 2 == 0 and u or -u) + (h % 4 < 2 and v or -v) + (h % 8 < 4 and q or -q)
+end
+local function noise4(x, y, z, w)
+    local i, j, k, l = floor(x), floor(y), floor(z), floor(w)
+    x, y, z, w = x - i, y - j, z - k, w - l
+    i, j, k, l = i % 256, j % 256, k % 256, l % 256
+    local q, r, t = fade(w), fade(z), fade(y)
+    local function alongW(di, dj, dk)
+        local fx, fy, fz = x - di, y - dj, z - dk
+        return lerp(q, grad4(perm[i + di + perm[j + dj + perm[k + dk + perm[l]]]], fx, fy, fz, w),
+            grad4(perm[i + di + perm[j + dj + perm[k + dk + perm[l + 1]]]], fx, fy, fz, w - 1))
+    end
+    local function alongZ(di, dj) return lerp(r, alongW(di, dj, 0), alongW(di, dj, 1)) end
+    local function alongY(di) return lerp(t, alongZ(di, 0), alongZ(di, 1)) end
+    return 0.87 * lerp(fade(x), alongY(0), alongY(1))
 end
 
-local function _noise3(x, y, z)
-    local X = math.floor(x) % PERM_SIZE
-    local Y = math.floor(y) % PERM_SIZE
-    local Z = math.floor(z) % PERM_SIZE
-    x = x - math.floor(x)
-    y = y - math.floor(y)
-    z = z - math.floor(z)
-    local u, v, t_ = _fade(x), _fade(y), _fade(z)
-    local A  = _perm[X]   + Y
-    local AA = _perm[A]   + Z
-    local AB = _perm[A+1] + Z
-    local B  = _perm[X+1] + Y
-    local BA = _perm[B]   + Z
-    local BB = _perm[B+1] + Z
-    return _lerp(t_,
-        _lerp(v,
-            _lerp(u, _grad3(_perm[AA],   x,   y,   z),
-                     _grad3(_perm[BA],   x-1, y,   z)),
-            _lerp(u, _grad3(_perm[AB],   x,   y-1, z),
-                     _grad3(_perm[BB],   x-1, y-1, z))),
-        _lerp(v,
-            _lerp(u, _grad3(_perm[AA+1], x,   y,   z-1),
-                     _grad3(_perm[BA+1], x-1, y,   z-1)),
-            _lerp(u, _grad3(_perm[AB+1], x,   y-1, z-1),
-                     _grad3(_perm[BB+1], x-1, y-1, z-1))))
-end
-
--- Four-dimensional Perlin: interpolate the 16 lattice corners. Written as a
--- loop over the corners rather than 15 nested lerps, which on a PSP is both
--- readable and no slower than the unrolled form.
-local function _noise4(x, y, z, w)
-    local X = math.floor(x) % PERM_SIZE
-    local Y = math.floor(y) % PERM_SIZE
-    local Z = math.floor(z) % PERM_SIZE
-    local W = math.floor(w) % PERM_SIZE
-    local fx = x - math.floor(x)
-    local fy = y - math.floor(y)
-    local fz = z - math.floor(z)
-    local fw = w - math.floor(w)
-    local u, v, s, t = _fade(fx), _fade(fy), _fade(fz), _fade(fw)
-
-    -- Gradient contribution of one corner of the unit hypercube.
-    local function corner(dx, dy, dz, dw)
-        local h = _perm[(_perm[(_perm[(_perm[(X+dx) % PERM_SIZE]
-                   + Y+dy) % PERM_SIZE] + Z+dz) % PERM_SIZE] + W+dw) % PERM_SIZE]
-        return _grad4(h, fx-dx, fy-dy, fz-dz, fw-dw)
-    end
-
-    -- Collapse w, then z, then y, then x.
-    local function alongW(dx, dy, dz)
-        return _lerp(t, corner(dx,dy,dz,0), corner(dx,dy,dz,1))
-    end
-    local function alongZ(dx, dy)
-        return _lerp(s, alongW(dx,dy,0), alongW(dx,dy,1))
-    end
-    local function alongY(dx)
-        return _lerp(v, alongZ(dx,0), alongZ(dx,1))
-    end
-    return _lerp(u, alongY(0), alongY(1))
-end
-
--- LOVE accepts 1 to 4 dimensions and returns 0..1.
+-- One to four coordinates; the result is around 0 to 1.
 function love.math.noise(x, y, z, w)
-    if w ~= nil then
-        return (_noise4(x, y or 0, z or 0, w) + 1) * 0.5
-    end
-    return (_noise3(x, y or 0, z or 0) + 1) * 0.5
+    local n
+    if y == nil then n = noise1(x) elseif z == nil then n = noise2(x, y) elseif w == nil then n = noise3(x, y, z) else n = noise4(x, y, z, w) end
+    return n * 0.5 + 0.5
 end

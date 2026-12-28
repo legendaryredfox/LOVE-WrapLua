@@ -129,7 +129,7 @@ function M.clear(r, g, b, a)
     return rec("clear", r, g, b, a)
 end
 function M.end_frame(...) screen = drawing; return rec("end_frame", ...) end
-for _, n in ipairs({ "tex_filter", "draw", "line_width", "line_join", "point_size", "draw_mesh", "prep_draw", "begin_frame", "font_draw", "font_printf", "cpu", "exit", "tex_mem", "palette", "canvas_set", "suppress" }) do
+for _, n in ipairs({ "tex_filter", "tex_wrap", "font_filter", "color_mask", "draw", "line_width", "line_join", "point_size", "draw_mesh", "prep_draw", "begin_frame", "font_draw", "font_printf", "cpu", "exit", "tex_mem", "palette", "canvas_set", "suppress" }) do
     M[n] = function(...) return rec(n, ...) end
 end
 -- native/src/shapes.c. The mock checks the arguments and records them; it draws nothing.
@@ -244,6 +244,13 @@ function M.canvas_new(w, h)
     if w > 512 or h > 512 or ncanvas >= 2 then return nil, "out of VRAM" end   -- like the 2 x 512x240 VRAM pool
     ncanvas = ncanvas + 1; return { canvas = true }
 end
+local compare, compare_value = "always", 0
+function M.stencil(fn, action, value, keep) assert(type(fn) == "function"); rec("stencil", action or "replace", value or 1, keep); fn() end
+function M.set_stencil_test(mode, value) compare, compare_value = mode or "always", mode and assert(tonumber(value)) or 0; rec("set_stencil_test", mode, value) end
+function M.get_stencil_test() return compare, compare_value end
+function M.mesh_cull(side) assert(side == 0 or side == 1 or side == -1, "mesh_cull(-1, 0 or 1)") end
+function M.stats(t) for _, name in ipairs({ "drawcalls", "canvasswitches", "images", "canvases", "fonts", "texturememory" }) do t[name] = 0 end return t end
+function M.canvas_free(tex) assert(tex.canvas, "canvas_free(canvas)"); ncanvas = ncanvas - 1 end
 -- Per-file CPU pixels: M.pixels[basename] = { w, h, fn(x, y) -> r, g, b, a (0-255) }; any other file is 32x16 and transparent.
 M.pixels = {}
 local function base(p) return p:match("[^/]+$") end
@@ -331,6 +338,7 @@ function M.pixels_load(d, str)
     for i = 0, d.w * d.h - 1 do px[i] = { str:byte(i * 4 + 1, i * 4 + 4) } end
     d._px, d._tex = px, nil
 end
+function M.pixels_canvas(d) writable(image_data(d)) end
 function M.pixels_texture(d) writable(image_data(d)); return M.image_from_rgba(d.w, d.h, M.pixels_string(d)) end
 function M.font_load(p, size) rec("font_load", p, size); return { font = p }, size * 0.8, -size * 0.2, size end
 -- An image font: the glyphs are the columns between those of the colour at the top left. Any other font is 6 pixels a character.
@@ -348,7 +356,6 @@ function M.font_image(tex, glyphs, extra)
     end
     local f, n = { font = tex, adv = {} }, 0
     for ch in glyphs:gmatch(CHAR) do n = n + 1; f.adv[ch] = (ranges[n] or 0) + extra end
-    if n ~= #ranges then return nil, #ranges, n end
     return f
 end
 function M.font_line_height(f, factor) assert(f.font and type(factor) == "number", "font_line_height(font, number)") end
@@ -389,19 +396,17 @@ function M.noise(perm)
     local lua = love.math.noise
     return function(x, ...) assert(type(x) == "number", "number expected"); return lua(x, ...) end
 end
+local wrap_text
+do
+    local outer = rawget(_G, "lv1lua")
+    lv1lua = {}
+    dofile(os.getenv("TESTDIR") .. "/../../LOVE-WrapLua/core/textwrap.lua")
+    wrap_text, lv1lua = lv1lua.core.wrapText, outer
+end
 function M.font_wrap(f, s, limit)
     assert(type(s) == "string" and type(limit) == "number", "font_wrap(font, string, number)")
-    local lines, best = {}, 0
-    for para in (s .. "\n"):gmatch("([^\n]*)\n") do
-        local line
-        for word in para:gmatch("%S+") do
-            if line and M.font_width(f, line .. " " .. word) > limit then lines[#lines + 1] = line; line = nil end
-            line = line and line .. " " .. word or word
-        end
-        lines[#lines + 1] = line or ""
-    end
-    for _, line in ipairs(lines) do best = math.max(best, M.font_width(f, line)) end
-    return best, lines
+    local lines, widths = wrap_text(s, limit, function(part) return M.font_width(f, part) end)
+    return math.max(unpack(widths)), lines
 end
 -- native/src/text.c: every item of a Text, or the whole of a text_print, is recorded as one "font_draw" with its plain string.
 local function flat(text)
@@ -432,6 +437,8 @@ end
 function M.text_draw(t, ...) for _, it in ipairs(t.items) do rec("font_draw", t.font, it[1], ...) end end
 function M.text_print(f, text, limit, align, lh, ...) assert(f.font, "text_print(font, ...)"); rec("font_draw", f, flat(text), ...) end
 M.now = 0
+function M.power() return "battery", 80, 7200 end
+function M.display_sleep(on) M.sleeps = on end
 function M.time() M.now = M.now + 1 / 60; return M.now end
 function M.sleep() end
 function M.pad() return M.mask or 0, M.lx or 0, M.ly or 0 end
@@ -451,7 +458,7 @@ function M.listdir(p)
     return t
 end
 function M.mkdir(p) return os.execute("mkdir '" .. p .. "' 2>/dev/null") == 0 end
-function M.remove(p) return os.execute("rm -r '" .. p .. "' 2>/dev/null") == 0 end
+function M.remove(p) return os.remove(p) ~= nil end
 function M.inflate(d) return d end
 function M.deflate(d, level, format) rec("deflate", d, level, format); return d end
 -- native/src/filejob.c. A job is on disk after the second poll, or at once for whoever waits.

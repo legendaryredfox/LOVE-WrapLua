@@ -59,12 +59,13 @@ native/               C engine for the native PSP backend (src/, Makefile, Lua 5
                       src/filejob.c: background file write for love.thread code, and the channel table copy.
                       src/sprite.c: love.graphics.draw for images, canvases and quads, and SpriteBatch storage.
                       src/shapes.c: rectangle, circle, ellipse, arc, polygon, line, points; segments and line joins as in LÖVE.
-                      src/gstate.c: scissor and blend mode, kept from frame to frame.
+                      src/gstate.c: scissor, blend mode and stencil, kept from frame to frame.
+                      src/random.c: LÖVE's random numbers. src/slice.c: time slices for threads that compute for long.
                       src/luaalloc.c: Lua's allocator, free lists for blocks up to 256 bytes.
                       src/numstr.c: numbers to text, called by the patched Lua (tostring, .., "%.Nf").
                       src/idlegc.c: garbage collection while a frame waits for the vertical sync.
                       src/text.c: print, printf, Text objects and coloured text, glyphs placed once and drawn many times.
-                      src/pixels.c: the pixels of an ImageData. src/noise.c: love.math.noise. src/mathobj.c: hot methods of Transform and RandomGenerator. src/luafield.h: table fields without the API.
+                      src/pixels.c: the pixels of an ImageData. src/noise.c: love.math.noise. src/mathobj.c: hot methods of Transform. src/luafield.h: table fields without the API.
                       src/particles.c: the particles of a ParticleSystem (settings stay in core/particles.lua).
                       src/zip.c: love.data.compress and decompress, all four formats.
                       src/physics/: the LÖVE core that LÖVE 11.5's physics module needs (love.h, love.cpp). The module and Box2D are
@@ -81,6 +82,7 @@ LOVE-WrapLua/
                       polyfill (even-odd fill), texinset, objects (Canvas/Shader/SpriteBatch/Text),
                       particles, mesh (data only; the native PSP backend draws it), audio (over lv1lua.audio.hooks), sourceplace, capabilities,
                       input (key edges/repeat/joystick), timestep (fixed step, stats, clock),
+                      kept (settings nothing on a console uses, for their getters),
                       runtime (platform detect, screen size, love namespace), config (conf.lua,
                       lv1luaconf, buttons), modules (loads backend + shared), require (into game/),
                       callbacks (key-to-gamepad bridge).
@@ -245,7 +247,8 @@ both (no mock-only values such as its font metric or exact doubles: the default 
 
 `tests/native_psp/particle_cases.lua` and `object_cases.lua` hold cases that also pass on desktop LÖVE 11.5; `particles_test.lua` and
 `object_methods_test.lua` run them on every Lua backend, `cases.lua` on the native one. `physics_cases.lua` does it for `love.physics` and runs in
-`device.lua` only, since the mock has no Box2D. Check a new case with desktop LÖVE first.
+`device.lua` only, since the mock has no Box2D. `state_cases.lua`, `file_cases.lua`, `math_cases.lua` and `picture_cases.lua` (pixels, engine only) also hold
+on the desktop, as do `kept_cases.lua`, which `kept_test.lua` runs on every Lua backend, and `coroutine_cases.lua`. Check a new case with desktop LÖVE first.
 
 `lua tests/native_psp/bench.lua [EBOOT.PBP] [game_dir]` runs `tests/games/bench` in PPSSPP and prints what each kind of drawing
 costs in plain LÖVE code (sprites, tile maps, particles, text, shapes), in 13 seconds: the cases are split over `BENCH_JOBS` emulators. Judge engine work with it. `tests/games/sprites` draws one
@@ -304,7 +307,7 @@ assertions run on PUC Lua only: LuaJIT counts trace memory in `collectgarbage("c
 
 | Feature | Status |
 |---|---|
-| Canvas | Stub: `renderTo(fn)` draws to the screen, drawing the Canvas does nothing (`canvas=false`) |
+| Canvas | Real on the native PSP backend, without a stencil. Elsewhere a stub: `renderTo(fn)` draws to the screen, drawing the Canvas does nothing (`canvas=false`) |
 | love.physics | Native PSP backend only, as LÖVE 11.5 has it; `nil` elsewhere |
 | Shader / Mesh | Shader is a stub everywhere. Mesh keeps its data everywhere and is drawn only on the native PSP backend, through `native.draw_mesh` (position, texture coordinates, colour; single-tile textures) |
 | Rotation in the stack | Turns what is drawn, not later positions |
@@ -315,7 +318,7 @@ assertions run on PUC Lua only: LuaJIT counts trace memory in `collectgarbage("c
 | 3DS text | Printed after the GPU pass, always on top; lines starting off screen are skipped |
 | love.audio | Positions and pitch timed in software; `seek` moves the reported position only |
 | Blend modes | All of LÖVE 11 on the native PSP backend; real on OneLua's PSP (`add` / `subtract`, whole images) and PS3 (all eight); tracked on both Vita backends and the 3DS |
-| love.thread | Cooperative coroutines resumed once per frame; `demand`/`supply` block only inside a thread |
+| love.thread | Coroutines resumed once per frame; `demand`, `supply` and `wait` on the main thread run the threads meanwhile. Only the native PSP backend stops a thread that computes for long |
 
 Per-function detail lives in `Implemented.md`.
 

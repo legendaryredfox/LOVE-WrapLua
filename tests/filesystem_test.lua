@@ -103,10 +103,9 @@ T.describe("love.filesystem.lines", function()
         T.eq(it(), "b")
     end)
 
-    T.it("returns empty iterator for missing file", function()
-        local count = 0
-        for _ in love.filesystem.lines("missing_lines.txt") do count = count + 1 end
-        T.eq(count, 0)
+    T.it("raises for a missing file", function()
+        local ok, err = pcall(love.filesystem.lines, "missing_lines.txt")
+        T.nok(ok); T.ok(tostring(err):find("Could not open file missing_lines.txt. Does not exist.", 1, true))
     end)
 end)
 
@@ -629,8 +628,10 @@ T.describe("love.filesystem over fileio hooks", function()
         local fd = fs.newFileData("sub/x.lua")
         T.eq(fd:getString(), "return 7"); T.eq(fd:getFilename(), "sub/x.lua")
         T.eq(fd:type(), "FileData"); T.ok(fd:typeOf("Data"))
-        T.nok(pcall(fs.newFileData, "missing.bin"))
+        T.nok(fs.newFileData("missing.bin"))
     end)
+
+    dofile("tests/native_psp/file_cases.lua")(T.it)
 
     T.it("File: modes, lines, EOF, errors", function()
         local f = fs.newFile("note.txt", "w")

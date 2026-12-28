@@ -278,7 +278,8 @@ A practical checklist, roughly in the order things bite:
 7. **Keep threads cooperative.** `love.thread` runs each thread on a coroutine
    the main loop resumes once per frame. `Channel:demand` and `Channel:supply`
    yield inside a thread, but a loop that never calls them (or
-   `love.timer.sleep` on the native PSP backend) hangs the app.
+   `love.timer.sleep` on the native PSP backend) hangs the app everywhere but on
+   the native PSP backend.
 8. **Watch file sizes and load times.** Consoles have slow storage and small RAM.
    `love.data.compress` works but the pure-Lua deflate is slow on device, so cache
    results rather than compressing every frame.
@@ -371,7 +372,7 @@ Run the full suite on every interpreter you support before committing.
 Honest current state. These are platform or design limits, not regressions.
 Per-function detail is in [`Implemented.md`](Implemented.md).
 
-- **Canvas** is a stub on every backend (`getSupported().canvas == false`).
+- **Canvas** is a stub on the Lua backends (`getSupported().canvas == false`); the native PSP backend has it.
   `renderTo(fn)` runs `fn()` but draws to the screen, not to an offscreen target,
   and drawing the Canvas afterwards does nothing.
   Native paths exist and are not wired yet: lpp-vita/vita2d has rendertarget
@@ -390,7 +391,8 @@ Per-function detail is in [`Implemented.md`](Implemented.md).
   look on real hardware, not on an emulator.
 - **love.thread** threads are coroutines the main loop resumes once per frame (no
   real parallelism). Inside a thread `Channel:demand` and `Channel:supply` yield
-  until they can finish; a thread body that loops without yielding hangs the app.
+  until they can finish; a thread body that loops without yielding hangs the app,
+  except on the native PSP backend, which gives each thread 8 ms of a frame.
 - **Transforms** are one shared software stack on every backend
   (translate/scale/rotate/push/pop), folded into images, shapes and text alike.
   The stack keeps an offset, a scale, a shear and an angle per level, so `rotate`

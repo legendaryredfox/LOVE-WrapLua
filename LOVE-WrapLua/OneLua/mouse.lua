@@ -18,14 +18,6 @@ function love.mouse.isDown(button)
     return love.touch.getPressure(1) == 1
 end
 
-function love.mouse.isVisible()     return false end
-function love.mouse.setVisible()    end
-function love.mouse.setPosition()   end
-function love.mouse.isGrabbed()     return false end
-function love.mouse.setGrabbed()    end
-function love.mouse.getRelativeMode() return false end
-function love.mouse.setRelativeMode()  end
-
 -- Called by the frame loop after the touch panel has been read.
 function love.mouse.__updateMouse()
     if love.touch._count > 0 then

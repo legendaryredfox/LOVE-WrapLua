@@ -192,13 +192,24 @@ local function listNative(dir)
     return nil
 end
 
-function love.filesystem.read(file, size)
+local function missing(file) return "Could not open file " .. file .. ". Does not exist." end
+
+local function oneOf(what, value, names)
+    for i = 1, #names do if names[i] == value then return end end
+    error(("Invalid %s '%s', expected one of: '%s'"):format(what, tostring(value), table.concat(names, "', '")), 3)
+end
+
+-- read(name, size) or read(container, name, size), where the container "data" asks for a FileData.
+function love.filesystem.read(file, size, containerSize)
+    local container
+    if type(size) == "string" then container, file, size = file, size, containerSize end
     local path = resolve(file)
-    if not path then return nil, "File not found: "..file end
+    if not path then return nil, missing(file) end
     local f = open(path, "rb")
-    if not f then return nil, "Cannot open "..path end
+    if not f then return nil, "Could not open file " .. file end
     local contents = size and f:read(size) or f:read("*a")
     f:close()
+    if container == "data" and contents then return love.filesystem.newFileData(contents, file), #contents end
     return contents, contents and #contents or 0
 end
 
@@ -246,24 +257,40 @@ end
 -- LOVE's getInfo. `size` is the real byte count for a file; `modtime` is the
 -- date a fileio.stat hook reports, else 0: most SDKs here expose no file date,
 -- and inventing one would break the "newer than" comparisons games use it for.
-function love.filesystem.getInfo(file, filtertype)
+-- A table given last, after the filter or without one, is filled and returned.
+function love.filesystem.getInfo(file, filtertype, info)
+    if type(filtertype) == "table" then filtertype, info = nil, filtertype end
+    if filtertype then oneOf("file type", filtertype, { "file", "directory", "symlink", "other" }) end
     local path, inSave = resolve(file)
     if not path then return nil end
 
     local ftype = isDirPath(path, inSave) and "directory" or "file"
     if filtertype and filtertype ~= ftype then return nil end
 
-    return { type    = ftype,
-             size    = ftype == "file" and (fileSize(path, inSave) or 0) or 0,
-             modtime = meta(path, inSave).modtime or 0 }
+    info = info or {}
+    info.type    = ftype
+    info.size    = ftype == "file" and (fileSize(path, inSave) or 0) or 0
+    info.modtime = meta(path, inSave).modtime or 0
+    return info
 end
 
 function love.filesystem.load(file)
-    return (fileio().loadfile or loadfile)(resolve(file) or gamePath(file))
+    local path = resolve(file)
+    if not path then return nil, missing(file) end
+    local chunk, err = (fileio().loadfile or loadfile)(path)
+    if not chunk then error("Syntax error: " .. tostring(err), 2) end
+    return chunk
 end
 
 function love.filesystem.remove(file)
     file = clean(file)
+    local path = savePath(file)
+    if not meta(path, true).exists then return false end
+    if isDirPath(path, true) then
+        for _, name in ipairs(listNative(path) or {}) do
+            if name ~= "." and name ~= ".." then return false end
+        end
+    end
     dropSaveCache()
     if lv1lua.mode == "OneLua" then
         return files.delete(lv1lua.saveloc..file)
@@ -368,8 +395,8 @@ end
 -- LOVE yields each line without its terminator ("\n" or "\r\n") and no empty
 -- line after a final newline.
 function love.filesystem.lines(file)
-    local content = love.filesystem.read(file)
-    if not content then return function() end end
+    local content, err = love.filesystem.read(file)
+    if not content then error(err, 2) end
     if content:sub(-1) ~= "\n" then content = content .. "\n" end
     local lines = {}
     for line in content:gmatch("([^\n]*)\n") do
@@ -397,17 +424,20 @@ local function openFor(name, mode)
 end
 
 function File:open(mode)
-    if self._handle then return false, "File is already open" end
-    if mode ~= "r" and mode ~= "w" and mode ~= "a" then error("Invalid file mode: " .. tostring(mode), 2) end
+    oneOf("file open mode", mode, { "c", "r", "w", "a" })
+    if mode == "c" then return true end
+    if self._handle then return false end
     local handle = openFor(self._name, mode)
-    if not handle then return false, "Could not open file " .. self._name end
+    if not handle then return nil, mode == "r" and missing(self._name) or "Could not open file " .. self._name end
+    if self._buffer and handle.setvbuf then handle:setvbuf(self._buffer == "none" and "no" or self._buffer, self._bufferSize) end
     self._handle, self._mode, self._writes = handle, mode, mode ~= "r"
     _openFiles[self] = true
     return true
 end
 
 function File:close()
-    if self._handle then self._handle:close(); self._handle = nil end
+    if not self._handle then return false end
+    self._handle:close(); self._handle = nil
     if self._writes then dropSaveCache() end
     self._mode, self._writes = "c", false
     _openFiles[self] = nil
@@ -430,9 +460,16 @@ function File:getSize()
     return size
 end
 
--- read(bytes) or LOVE 11's read(container, bytes); returns the data and its size.
+-- read(bytes) or LOVE 11's read(container, bytes); returns the data and its size. A closed file is opened for the call.
 function File:read(a, b)
-    if not self._handle or self._mode ~= "r" then return nil, "File is not opened for reading" end
+    if not self._handle then
+        local ok, err = self:open("r")
+        if not ok then return nil, err end
+        local data, size = self:read(a, b)
+        self:close()
+        return data, size
+    end
+    if self._mode ~= "r" then return nil, "File is not opened for reading." end
     if type(a) == "string" and a ~= "all" then a = b end
     local data
     if a == nil or a == "all" then data = self._handle:read("*a") else data = self._handle:read(a) end
@@ -441,7 +478,7 @@ function File:read(a, b)
 end
 
 function File:write(data, size)
-    if not self._handle or self._mode == "r" then return false, "File is not opened for writing" end
+    if not self._handle or self._mode == "r" then return nil, "File is not opened for writing." end
     if type(data) ~= "string" then data = data:getString() end
     if size then data = data:sub(1, size) end
     dropSaveCache()
@@ -451,8 +488,12 @@ end
 
 -- Reads the rest of the file once and splits it: the 3DS file adapter has no line reads.
 function File:lines()
-    if not self._handle then return function() end end
-    local rest = self._handle:read("*a") or ""
+    local rest
+    if self._handle then rest = self._handle:read("*a") or "" else
+        local err
+        rest, err = self:read()
+        if not rest then error(err, 2) end
+    end
     local pos = 1
     return function()
         if pos > #rest then return nil end
@@ -468,7 +509,10 @@ function File:seek(pos)
     return self._handle:seek("set", pos) ~= nil
 end
 
-function File:tell() return self._handle and self._handle:seek() or -1 end
+function File:tell()
+    if not self._handle then return nil, "Invalid position." end
+    return self._handle:seek()
+end
 
 function File:isEOF()
     if not self._handle then return true end
@@ -479,12 +523,20 @@ function File:isEOF()
 end
 
 function File:flush()
-    if self._handle and self._handle.flush then self._handle:flush() end
+    if not self._handle or self._mode == "r" then return nil, "File is not opened for writing." end
+    if self._handle.flush then self._handle:flush() end
     return true
 end
 
-function File:setBuffer() return true end
-function File:getBuffer() return "none", 0 end
+-- The mode counts from the next open on.
+function File:setBuffer(mode, size)
+    oneOf("file buffer mode", mode, { "none", "line", "full" })
+    size = size or 0
+    if size < 0 then return false end
+    self._buffer, self._bufferSize = mode, size
+    return true
+end
+function File:getBuffer() return self._buffer or "none", self._bufferSize or 0 end
 function File:release() self:close(); return true end
 
 -- LOVE opens the file straight away when a mode is given and returns nil and the error when it cannot.
@@ -511,8 +563,8 @@ FileData.getFFIPointer = FileData.getPointer
 -- newFileData(contents, name) or newFileData(path), which reads the file.
 function love.filesystem.newFileData(contents, name)
     if name == nil and type(contents) == "string" then
-        local data = love.filesystem.read(contents)
-        if not data then error("Could not open file " .. contents, 2) end
+        local data, err = love.filesystem.read(contents)
+        if not data then return nil, err end
         contents, name = data, contents
     elseif type(contents) ~= "string" and contents and contents.getString then
         contents = contents:getString()

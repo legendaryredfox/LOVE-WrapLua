@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+### 2026-12-28, LÖVE's own test suite
+
+LÖVE's test suite (the `testing` folder of LÖVE 12) runs on desktop LÖVE 11.5 and on the native PSP engine, and what passed only on the
+desktop was fixed, but for what needs shaders, sound decoding, array images or a real window.
+
+- **The default filter is linear on the native PSP backend, as in LÖVE.** A game that wants hard pixels in scaled pictures calls
+  `setDefaultFilter("nearest")`, as on the desktop. A picture drawn texel on pixel stays exact. `min` and `mag` are kept apart, and fonts have a filter.
+- Native PSP backend: stencil on the screen (`stencil`, `setStencilTest`, every action and compare mode), `setColorMask`, wrap modes for quads that
+  leave their image, `setMeshCullMode`, and `getStats` with real numbers. A canvas has no stencil: its alpha is in the same bits.
+- Native PSP backend: canvases keep real alpha, `Canvas:newImageData` reads one, `Canvas:release` gives its memory back, and a new canvas is
+  transparent instead of holding old pictures. `love.graphics.reset` restores everything LÖVE restores.
+- `printf` and `Font:getWrap` break lines where LÖVE breaks them (blanks at the end of a line, words longer than the line, tabs), on every backend.
+- Native PSP backend: `love.math.random`, `randomNormal` and `RandomGenerator` are LÖVE's generator (`native/src/random.c`), so a seed gives the numbers it
+  gives on a PC. States have LÖVE's format; one saved by an earlier build is refused.
+- `love.math.noise` gives LÖVE's values, on every backend: simplex noise for one and two numbers, Perlin noise for three and four. **A world made
+  from noise looks different from before**, and the same as on a PC. `triangulate` and `isConvex` follow LÖVE's rules and raise its errors.
+- `love.filesystem`: `load` raises for a file that is not Lua, `lines` for one that is not there, and other functions return `nil` and LÖVE's message;
+  `remove` leaves a folder that is not empty; `read("data", name)`; `getInfo` fills a table; a closed `File` reads itself; `File:setBuffer`.
+- Native PSP backend: removing a folder works (it answered `true` and left it), file dates are right (they were 1900 years ahead), and
+  `getDirectoryItems` gives short names in the case the game wrote them with (the PSP lists them in upper case).
+- `love.mouse`, `love.window` and `love.audio` keep what a game sets although a console has nothing for it (`core/kept.lua`), on every backend:
+  cursor, visibility, relative mode, icon, listener position, orientation, velocity, distance model, Doppler scale. New: `love.isVersionCompatible`,
+  `hasDeprecationOutput`, `setDeprecationOutput`. `audio.pause()` returns the sources it paused.
+- Native PSP backend: `love.system.getPowerInfo` reads the battery, the screen stays lit unless `setDisplaySleepEnabled(true)`, `love.run` exists before
+  `main.lua` runs, and the title comes from `conf.lua`.
+- Native PSP backend: a coroutine can yield inside `pcall` and `xpcall`, as in LuaJIT. A tree with the older Lua patch has to delete
+  `native/third_party/lua-5.1.5` once; the build says so.
+- `love.thread`: `Channel:demand`, `Channel:supply` and `Thread:wait` wait on the main thread too, while the threads run. A thread started by another
+  thread is no longer lost. On the native PSP backend a thread that computes for long gets 8 ms of each frame instead of stopping the game
+  (`native/src/slice.c`), and `love.timer.sleep` in a thread lasts as long as asked.
+- In the bench a sprite costs 3.8 us instead of 3.6 and a kept `SpriteBatch` of 558 tiles 0.96 ms instead of 0.86, for the choice of the filter.
+
 ### 2026-12-23, first runs on a real PSP
 
 Balatro on the native backend boots and plays a hand on a PSP-3000. Results and figures: `docs/HARDWARE_PLAN.md`.

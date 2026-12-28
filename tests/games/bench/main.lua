@@ -154,6 +154,32 @@ case("newImage from ImageData, 32x32", 1, image, function() g.newImage(pixels) e
 local pad = love.joystick.getJoysticks()[1]
 if pad then case("Joystick:isGamepadDown", 100, nil, function() for _ = 1, 100 do pad:isGamepadDown("a") end end) end
 local canvas
+-- ── love.physics ─────────────────────────────────────────────────
+if love.physics then
+    local world, bodies, total
+    -- a pile that rests on the floor between two walls and never sleeps: every contact is solved in every step
+    local function pile(count, shape, callback)
+        return function()
+            world, bodies = love.physics.newWorld(0, 600, false), {}
+            local ground = love.physics.newBody(world, 0, 0)
+            for _, e in ipairs({ { 0, 260, 480, 260 }, { 100, 0, 100, 260 }, { 380, 0, 380, 260 } }) do love.physics.newFixture(ground, love.physics.newEdgeShape(unpack(e))) end
+            for i = 0, count - 1 do
+                bodies[i + 1] = love.physics.newBody(world, 120 + i % 12 * 20, 250 - floor(i / 12) * 17, "dynamic")
+                love.physics.newFixture(bodies[i + 1], shape(), 1)
+            end
+            for _ = 1, 30 do world:update(1 / 60) end
+            if callback then world:setCallbacks(nil, nil, callback) end
+        end
+    end
+    local function box() return love.physics.newRectangleShape(16, 16) end
+    local function ball() return love.physics.newCircleShape(8) end
+    local function step() world:update(1 / 60) end
+    case("physics, 60 boxes in a pile, update", 60, pile(60, box), function() end, step)
+    case("physics, 60 balls in a pile, update", 60, pile(60, ball), function() end, step)
+    case("physics, 60 boxes, preSolve callback", 60, pile(60, box, function(a, b, contact) contact:isTouching() end), function() end, step)
+    case("physics, read position and angle", 60, pile(60, box), function() for i = 1, #bodies do local b = bodies[i]; local x, y = b:getPosition(); total = x + y + b:getAngle() end end)
+end
+
 case("canvas, set and draw", 10, function() canvas = g.newCanvas(64, 64) end, function()
     for i = 1, 10 do g.setCanvas(canvas); g.rectangle("fill", i, i, 9, 9); g.setCanvas(); g.draw(canvas, i * 20, 0) end
 end)

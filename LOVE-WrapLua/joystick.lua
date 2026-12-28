@@ -1,3 +1,4 @@
+lv1lua.loadOnce("LOVE-WrapLua/core/util.lua")
 love.joystick = {}
 
 -- lv1lua.joystickState must be filled each frame by platform's updatecontrols:
@@ -24,13 +25,15 @@ local gamepadToBtn = {
     dpleft       = 14, dpright    = 15,
 }
 
-local Joystick = {}
-Joystick.__index = Joystick
+local Joystick = lv1lua.util.class("Joystick")
 
 function Joystick:isConnected()   return true  end
 function Joystick:isGamepad()     return true  end
 function Joystick:getName()       return love._console_name .. " Controller" end
 function Joystick:getID()         return 1, "controller_0" end
+function Joystick:getConnectedIndex() return 1 end
+function Joystick:getGUID()       return "00000000000000000000000000000000" end
+function Joystick:getDeviceInfo() return 0, 0, 0 end   -- USB vendor, product and version, which a console's own pad has not
 function Joystick:getAxisCount()  return 6  end
 function Joystick:getButtonCount() return 15 end
 function Joystick:getHatCount()   return 1  end

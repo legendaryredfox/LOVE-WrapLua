@@ -214,13 +214,9 @@ function Source:clone()
     return copy
 end
 
--- Single-channel console audio: LOVE's spatial API has nothing to drive.
 function Source:getChannelCount()  return 1 end
-function Source:setPosition()      end
-function Source:getPosition()      return 0, 0, 0 end
-function Source:setAttenuationDistances() end
-function Source:setRelative()      end
-function Source:isRelative()       return true end
+lv1lua.loadOnce("LOVE-WrapLua/core/sourceplace.lua")
+lv1lua.core.placeSources(Source)
 
 lv1lua.audio.Source = Source
 

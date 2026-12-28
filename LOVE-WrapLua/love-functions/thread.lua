@@ -36,8 +36,8 @@ local function copy(v, seen)
     return c
 end
 
-local Channel = {}
-Channel.__index = Channel
+lv1lua.loadOnce("LOVE-WrapLua/core/util.lua")
+local Channel = lv1lua.util.class("Channel")
 
 local function createChannel()
     return setmetatable({ q = {}, first = 1, last = 0 }, Channel)
@@ -166,8 +166,7 @@ local function compile(self, env)
     return setEnv(fn, env)
 end
 
-local Thread = {}
-Thread.__index = Thread
+local Thread = lv1lua.util.class("Thread")
 
 local function fail(self, err)
     self.running = false

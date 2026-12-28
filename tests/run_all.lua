@@ -19,6 +19,7 @@ local test_files = {
     "tests/draw_fast_test.lua",
     "tests/batch_compact_test.lua",
     "tests/particles_test.lua",
+    "tests/object_methods_test.lua",
     "tests/keyboard_3ds_test.lua",
     "tests/vibration_test.lua",
     "tests/screenshot_test.lua",

@@ -316,6 +316,9 @@ function ImageData:encode(format, filename)
     if filename then love.filesystem.write(filename, png) end
     return love.filesystem.newFileData(png, filename or "image.png")
 end
+ImageData.getPointer = noop   -- no FFI: the ffi shim reads what it needs from the string
+ImageData.getFFIPointer = noop
+function ImageData:getSize() return self.w * self.h * 4 end
 function ImageData:release() return true end            -- an unmodified file ImageData shares its texture with the Image
 function ImageData:type() return "ImageData" end
 function ImageData:typeOf(t) return t == "ImageData" or t == "Data" or t == "Object" end
@@ -453,6 +456,13 @@ function Font:setFilter() end
 function Font:getFilter() return "linear", "linear" end
 function Font:getDPIScale() return 1 end
 function Font:setFallbacks() end
+-- the space a pair of characters gets beyond their widths; characters may be numbers, as in LÖVE
+function Font:getKerning(a, b)
+    if type(a) == "number" then a = love.utf8.char(a) end
+    if type(b) == "number" then b = love.utf8.char(b) end
+    return self:getWidth(a .. b) - self:getWidth(a) - self:getWidth(b)
+end
+function Font:release() return true end
 function Font:type() return "Font" end
 function Font:typeOf(t) return t == "Font" or t == "Object" end
 function Font:getWrap(text, limit)
@@ -674,18 +684,8 @@ end
 function Source:release() N.audio_stop(self._h); return true end
 function Source:type() return "Source" end
 function Source:typeOf(t) return t == "Source" or t == "Object" end
-Source.setPosition = noop
-function Source:getPosition() return 0, 0, 0 end
-Source.setVelocity = noop
-Source.setDirection = noop
-Source.setCone = noop
-Source.setRelative = noop
-Source.setAttenuationDistances = noop
-Source.setRolloff = noop
-Source.setAirAbsorption = noop
-Source.setEffect = noop
-Source.setFilter = noop
-function Source:getEffect() return false end
+lv1lua.loadOnce("LOVE-WrapLua/core/sourceplace.lua")
+lv1lua.core.placeSources(Source)
 
 love.sound = { newSoundData = function() return setmetatable({ _stub = true }, Stub) end }
 function Stub:setVolume() end

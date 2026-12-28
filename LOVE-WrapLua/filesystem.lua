@@ -1,3 +1,4 @@
+lv1lua.loadOnce("LOVE-WrapLua/core/util.lua")
 lv1lua.core = lv1lua.core or {}
 -- Files go through the core/fileio.lua seam (lpp-3ds has no io.open).
 local function fileio() return lv1lua.fileio or {} end
@@ -382,8 +383,7 @@ function love.filesystem.lines(file)
 end
 
 -- ── File ─────────────────────────────────────────────────────────
-local File = {}
-File.__index = File
+local File = lv1lua.util.class("File")
 
 local function openFor(name, mode)
     if mode == "r" then
@@ -417,6 +417,7 @@ end
 function File:isOpen() return self._handle ~= nil end
 function File:getMode() return self._mode end
 function File:getFilename() return self._name end
+function File:getExtension() return self._name:match("%.([^%./]+)$") or "" end
 
 function File:getSize()
     if not self._handle then
@@ -485,8 +486,6 @@ end
 function File:setBuffer() return true end
 function File:getBuffer() return "none", 0 end
 function File:release() self:close(); return true end
-function File:type() return "File" end
-function File:typeOf(t) return t == "File" or t == "Object" end
 
 -- LOVE opens the file straight away when a mode is given and returns nil and the error when it cannot.
 function love.filesystem.newFile(filename, mode)
@@ -499,16 +498,15 @@ function love.filesystem.newFile(filename, mode)
 end
 
 -- ── FileData ─────────────────────────────────────────────────────
-local FileData = {}
-FileData.__index = FileData
+local FileData = lv1lua.util.class("FileData", "Data")
 
 function FileData:getString() return self._contents end
 function FileData:getSize() return #self._contents end
 function FileData:getFilename() return self._name end
 function FileData:getExtension() return self._name and self._name:match("%.([^%./]+)$") or "" end
-function FileData:release() return true end
-function FileData:type() return "FileData" end
-function FileData:typeOf(t) return t == "FileData" or t == "Data" or t == "Object" end
+function FileData:clone() return setmetatable({ _contents = self._contents, _name = self._name }, FileData) end
+function FileData:getPointer() return nil end   -- no FFI on consoles
+FileData.getFFIPointer = FileData.getPointer
 
 -- newFileData(contents, name) or newFileData(path), which reads the file.
 function love.filesystem.newFileData(contents, name)

@@ -321,16 +321,7 @@ local function load_image(from)
     return tex, w, h
 end
 local function filtered(object) object:setFilter(unpack(default_filter)); return object end
-function g.newImage(path)
-    if type(path) == "table" and getmetatable(path) == ImageData then  -- from love.image.newImageData (shares the texture)
-        local d = path
-        local tex = d._tex or N.pixels_texture(d)
-        if not tex then error("Could not create the texture (out of memory)", 2) end
-        return filtered(setmetatable({ _tex = tex, w = d.w, h = d.h }, Image))
-    end
-    local tex, w, h = load_image(path)
-    return filtered(setmetatable({ _tex = tex, w = w, h = h }, Image))
-end
+g._file_source, g._filtered = file_source, filtered   -- for images.lua, which has newImage
 function ImageData:getWidth() return self.w end
 function ImageData:getHeight() return self.h end
 function ImageData:getDimensions() return self.w, self.h end
@@ -362,10 +353,7 @@ function ImageData:release() return true end            -- an unmodified file Im
 function ImageData:type() return "ImageData" end
 function ImageData:typeOf(t) return t == "ImageData" or t == "Data" or t == "Object" end
 g._ImageData = ImageData
-function Image:getWidth() return self.w end
-function Image:getHeight() return self.h end
-function Image:getDimensions() return self.w, self.h end
-Image.getPixelWidth = Image.getWidth; Image.getPixelHeight = Image.getHeight; Image.getPixelDimensions = Image.getDimensions
+g._Image = Image
 function Image:getDPIScale() return 1 end
 function Image:setFilter(...)
     self.min, self.mag, self.anisotropy = filter_args(...)
@@ -391,21 +379,8 @@ end
 function Image:getTextureType() return "2d" end
 function Image:getLayerCount() return 1 end
 function Image:getDepth() return 1 end
-function Image:getMipmapCount() return 1 end
--- replacePixels(imageData [, slice, mipmap, x, y]). There are no mipmaps, so what is meant for one is ignored.
-function Image:replacePixels(data, slice, mipmap, x, y)
-    if slice ~= nil and slice ~= 1 then error("Invalid image slice index " .. slice .. ".", 2) end
-    if mipmap ~= nil and mipmap ~= 1 then return end
-    x, y = x or 0, y or 0
-    if x < 0 or y < 0 or x + data.w > self.w or y + data.h > self.h then
-        error(("Invalid rectangle dimensions (x=%d, y=%d, w=%d, h=%d) for %dx%d Image."):format(x, y, data.w, data.h, self.w, self.h), 2)
-    end
-    self._tex = N.tex_write(self._tex, data, x, y, rawget(self, "_written")) or error("out of memory", 2)
-    self._written = true   -- its texture is its own now, no longer the one of the ImageData it was made from
-end
 function Image:type() return "Image" end
 function Image:typeOf(t) return t == "Image" or t == "Texture" or t == "Drawable" end
-function Image:release() end
 
 -- (x, y, w, h, [layer,] then the size of the texture or the texture)
 function g.newQuad(x, y, w, h, a, b, c)

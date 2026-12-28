@@ -1,6 +1,7 @@
 -- API the native backend gains from the wrapper's shared modules and from small additions of its own, loaded
 -- after love_psp.lua and shared.lua:
 --   SpriteBatch, ParticleSystem    shared core/spritebatch.lua, core/particles.lua
+--   newImage, compressed images, mipmaps  images.lua
 --   BMFont files, love.font        fonts.lua
 --   line style, line join, point size, colour mask, depth mode, wireframe and friends, push("all"),
 --   getStackDepth, getStats
@@ -66,6 +67,7 @@ if N.batch_new then
     end
 end
 
+dofile("images.lua")
 dofile("fonts.lua")
 
 -- ── ParticleSystem ───────────────────────────────────────────────
@@ -158,7 +160,6 @@ function g.getFrontFaceWinding() return st.winding end
 function g.discard() end
 function g.validateShader() return true, "" end
 function g.getCanvasFormats() return { normal = true } end
-function g.getImageFormats() return { normal = true } end
 function g.getTextureTypes() return { ["2d"] = true, volume = false, array = true, cube = false } end
 
 function g.getStackDepth() return N.stack_depth and N.stack_depth() or 0 end
@@ -191,10 +192,6 @@ if N.physics then
 end
 
 -- ── graphics and image functions with one answer here ────────────
-local mipmapFilter, mipmapSharpness = "linear", 0
-function g.setDefaultMipmapFilter(filter, sharpness) mipmapFilter, mipmapSharpness = filter, sharpness or 0 end
-function g.getDefaultMipmapFilter() return mipmapFilter, mipmapSharpness end
-function love.image.isCompressed() return false end
 
 -- ── stubs a game may probe ───────────────────────────────────────
 local w = love.window

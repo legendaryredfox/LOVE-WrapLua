@@ -1218,6 +1218,38 @@ describe("image layers and pixels", function()
     end)
 end)
 
+describe("compressed images and mipmaps", function()
+    local g = love.graphics
+    texture_cases(it, N.PICTURES)
+    if not N.PICTURES then return end
+    local function blocks(color) return ("\255"):rep(8) .. string.char(color % 256, math.floor(color / 256)) .. ("\0"):rep(6) end
+    it("images nobody holds are collected before memory runs out, by a stopped collector too", function()
+        local bytes, wide = blocks(0xF800):rep(128 * 128), nil
+        collectgarbage(); collectgarbage("stop")
+        local before = g.getStats().texturememory
+        for i = 1, 200 do   -- 50 MB
+            wide = N.tex_blocks(5, 512, 512, bytes, 0) or error("no memory for image " .. i)
+        end
+        local left = g.getStats().texturememory - before
+        ok(left < 8 * 1024 * 1024, "still held: " .. left)
+        local count = collectgarbage("count")
+        for _ = 1, 2000 do local _ = { 1, 2, 3, 4 } end
+        ok(collectgarbage("count") > count + 50, "the collector is still stopped")
+        collectgarbage("restart"); wide = nil; collectgarbage()
+        eq(g.getStats().texturememory <= before, true)
+    end)
+    it("an image that was drawn and dropped in the same frame was still drawn", function()
+        local canvas = g.newCanvas(8, 4)
+        g.setCanvas(canvas); g.clear(0, 0, 0, 1)
+        g.draw(setmetatable({ _tex = N.tex_blocks(5, 512, 512, blocks(0xF800):rep(128 * 128), 0), w = 512, h = 512 }, g._Image))
+        collectgarbage()
+        local other = N.tex_blocks(5, 512, 512, blocks(0x07E0):rep(128 * 128), 0)
+        g.setCanvas()
+        local r, gg = canvas:newImageData():getPixel(3, 3)
+        ok(other and r > 0.9 and gg < 0.1, "the first image")
+    end)
+end)
+
 describe("ParticleSystem", function()
     local g = love.graphics
     local env = { it = it, pixels = N.PICTURES }

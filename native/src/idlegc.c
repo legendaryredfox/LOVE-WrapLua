@@ -24,3 +24,11 @@ void idle_collect(lua_State *L, unsigned vcount) {
         g->GCthreshold = g->totalbytes + left;
     }
 }
+
+/* A whole collection. A collector the game has stopped stays stopped. */
+void collect_now(lua_State *L) {
+    global_State *g = G(L);
+    int stopped = g->GCthreshold == MAX_LUMEM;
+    luaC_fullgc(L);
+    if (stopped) g->GCthreshold = MAX_LUMEM;
+}

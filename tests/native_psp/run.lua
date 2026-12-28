@@ -27,6 +27,7 @@ sound_cases = dofile(os.getenv("TESTDIR") .. "/sound_cases.lua")
 kept_cases = dofile(os.getenv("TESTDIR") .. "/kept_cases.lua")
 file_cases = dofile(os.getenv("TESTDIR") .. "/file_cases.lua")
 loading_cases = dofile(os.getenv("TESTDIR") .. "/loading_cases.lua")
+image_cases = dofile(os.getenv("TESTDIR") .. "/image_cases.lua")
 state_cases = dofile(os.getenv("TESTDIR") .. "/state_cases.lua")
 particle_draws = dofile(os.getenv("TESTDIR") .. "/particle_draws.lua")
 for _, f in ipairs({ "cases.lua" }) do dofile(os.getenv("TESTDIR") .. "/" .. f) end

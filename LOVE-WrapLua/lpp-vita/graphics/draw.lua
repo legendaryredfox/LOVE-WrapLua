@@ -75,7 +75,7 @@ function love.graphics.draw(drawable, xOrQuad, y, r, sx, sy, ox, oy, kx, ky)
         drawable = drawable._tex
     elseif isDrawObject(drawable) then
         -- SpriteBatch / Text draw themselves.
-        drawable:_draw(xOrQuad, y, r, sx, sy, ox, oy)
+        drawable:_draw(xOrQuad, y, r, sx, sy, ox, oy, kx)
         return
     end
 

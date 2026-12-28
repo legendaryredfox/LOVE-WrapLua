@@ -80,7 +80,7 @@ LOVE-WrapLua/
                       transform (software stack), transformapi (love.graphics transform + scissor),
                       textwrap, font (face cache over gfx.fontHooks), text (printf), image,
                       savestate (what push("all") saves), state (colour/line/blend/filter/stencil), primitives (over 4 prim hooks),
-                      polyfill (even-odd fill), texinset, objects (Canvas/Shader/SpriteBatch/Text),
+                      polyfill (even-odd fill), texinset, arrayimage (layers, drawLayer), objects (Canvas/Shader/SpriteBatch/Text),
                       particles, mesh (data only; the native PSP backend draws it), audio (over lv1lua.audio.hooks), sourceplace, capabilities,
                       input (key edges/repeat/joystick), timestep (fixed step, stats, clock),
                       kept (settings nothing on a console uses, for their getters), archive (zip files for love.filesystem.mount),

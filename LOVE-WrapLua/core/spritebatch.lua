@@ -3,7 +3,9 @@
 
 local unpack = unpack or table.unpack
 lv1lua.loadOnce("LOVE-WrapLua/core/drawobject.lua")
+lv1lua.loadOnce("LOVE-WrapLua/core/arrayimage.lua")
 local withDrawTransform = lv1lua.core.withDrawTransform
+local isArrayImage, imageLayer, quadLayer = lv1lua.core.isArrayImage, lv1lua.core.imageLayer, lv1lua.core.quadLayer
 
 -- ── SpriteBatch ──────────────────────────────────────────────────
 -- There is no GPU batching to hook into, so a batch is a list of queued draws
@@ -18,6 +20,7 @@ function love.graphics.newSpriteBatch(image, maxsprites, usage)
     local count = 0
     local qs, xs, ys, rs, sxs, sys, oxs, oys = {}, {}, {}, {}, {}, {}, {}, {}
     local cs, colored = {}, false          -- the colour setColor had when each sprite was added, or false
+    local layers = isArrayImage(image) and {} or nil   -- of an array image, the layer each sprite shows
     local sb = {
         _image      = image,
         _maxsprites = maxsprites or 1000,
@@ -34,6 +37,7 @@ function love.graphics.newSpriteBatch(image, maxsprites, usage)
         end
     end
     function sb:add(quad_or_x, x, y, r, sx, sy, ox, oy, kx, ky)
+        if layers then return self:addLayer(quadLayer(quad_or_x), quad_or_x, x, y, r, sx, sy, ox, oy) end
         local i = count + 1
         count = i
         put(i, quad_or_x, x, y, r, sx, sy, ox, oy)
@@ -41,7 +45,25 @@ function love.graphics.newSpriteBatch(image, maxsprites, usage)
     end
     function sb:set(id, quad_or_x, x, y, r, sx, sy, ox, oy, kx, ky)
         if type(id) ~= "number" or id < 1 or id > count then return end
+        if layers then layers[id] = quadLayer(quad_or_x) end
         put(id, quad_or_x, x, y, r, sx, sy, ox, oy)
+    end
+    local function checkLayer(name, layer)
+        if not layers then error(name .. " can only be called on a SpriteBatch that uses an Array Texture!", 3) end
+        imageLayer(image, layer)
+    end
+    function sb:addLayer(layer, ...)
+        checkLayer("addLayer", layer)
+        count = count + 1
+        layers[count] = layer
+        put(count, ...)
+        return count
+    end
+    function sb:setLayer(id, layer, ...)
+        checkLayer("setLayer", layer)
+        if type(id) ~= "number" or id < 1 or id > count then return end
+        layers[id] = layer
+        put(id, ...)
     end
     function sb:clear()    count = 0; colored = false end
     function sb:flush()    end
@@ -53,7 +75,12 @@ function love.graphics.newSpriteBatch(image, maxsprites, usage)
     function sb:getColor() if self._color then return unpack(self._color, 1, 4) end end
     function sb:attachAttribute() end
     function sb:getTexture() return image end
-    function sb:setTexture(texture) image = texture; self._image = texture end
+    function sb:setTexture(texture)
+        if isArrayImage(texture) ~= (layers ~= nil) then
+            error("Texture must have the same texture type as the SpriteBatch's previous texture.", 2)
+        end
+        image = texture; self._image = texture
+    end
     function sb:getBufferSize() return self._maxsprites end
     -- draws only `n` sprites from the one with this index on; without arguments, all of them
     function sb:setDrawRange(first, n)
@@ -78,6 +105,8 @@ function love.graphics.newSpriteBatch(image, maxsprites, usage)
                 if c then lg.setColor(br * c[1], bg * c[2], bb * c[3], ba * c[4]) else lg.setColor(br, bg, bb, ba) end
             end
             local quad = qs[i]
+            local image = image
+            if layers then image = imageLayer(image, layers[i]) end
             if quad then
                 draw(image, quad, xs[i] or 0, ys[i] or 0, rs[i], sxs[i], sys[i], oxs[i], oys[i])
             else

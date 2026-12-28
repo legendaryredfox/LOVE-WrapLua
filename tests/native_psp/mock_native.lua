@@ -192,6 +192,8 @@ function M.batch_new() return { batch = true } end
 function M.batch_add(sb, ...) local b = batch(sb); b[#b + 1] = entry(b, ...); return #b end
 function M.batch_set(sb, i, ...) local b = batch(sb); if type(i) == "number" and i >= 1 and i <= #b then b[math.floor(i)] = entry(b, ...) end end
 function M.batch_clear(sb) local b = batch(sb); for i = #b, 1, -1 do b[i] = nil end end
+function M.batch_add_layer(sb, layer, ...) local i = M.batch_add(sb, ...); batch(sb)[i].layer = assert(tonumber(layer)); return i end
+function M.batch_set_layer(sb, i, layer, ...) M.batch_set(sb, i, ...); if batch(sb)[i] then batch(sb)[i].layer = assert(tonumber(layer)) end end
 M.batch_release = M.batch_clear
 function M.batch_count(sb) return #batch(sb) end
 function M.batch_color(sb, r, g, b, a)
@@ -206,8 +208,9 @@ function M.batch_draw(sb)
     if b.first and b.first > 0 then first = b.first; last = math.min(last, first + b.count - 1) end
     for i = first, last do
         local s = b[i]
-        local r = s.rect or { 0, 0, image.w, image.h }
-        sprite(image._tex, r[1], r[2], r[3], r[4], s[1], s[2], s[3], s[4], s[5], s[6], s[7])
+        local from = s.layer and image._layers[s.layer] or image
+        local r = s.rect or { 0, 0, from.w, from.h }
+        sprite(from._tex, r[1], r[2], r[3], r[4], s[1], s[2], s[3], s[4], s[5], s[6], s[7])
         local c = s.color or { 1, 1, 1, 1 }
         M.calls[#M.calls].color = { cr * c[1], cg * c[2], cb * c[3], ca * c[4] }
     end
@@ -354,6 +357,17 @@ function M.pixels_load(d, str)
 end
 function M.pixels_canvas(d) writable(image_data(d)) end
 function M.pixels_texture(d) writable(image_data(d)); return M.image_from_rgba(d.w, d.h, M.pixels_string(d)) end
+function M.tex_write(tex, d, x, y, own)
+    assert(type(tex) == "table" and type(x) == "number" and type(y) == "number", "tex_write(texture, ImageData, x, y, own)")
+    writable(image_data(d))
+    local w, h = tex.w or 32, tex.data and #tex.data / 4 / tex.w or 16
+    local copy = { w = w, h = h, _tex = tex }
+    M.pixels_paste(copy, d, x, y)
+    local new = M.image_from_rgba(w, h, M.pixels_string(copy))
+    if not own then return new end
+    tex.data, tex.w = new.data, w
+    return tex
+end
 function M.font_load(p, size, bytes)
     rec("font_load", p, size, bytes)
     if bytes == "junk" then return nil, "bad font" end

@@ -31,7 +31,7 @@ end
 
 function love.graphics.draw(drawable, xOrQuad, y, r, sx, sy, ox, oy, kx, ky)
     if util.isDrawObject(drawable) then
-        drawable:_draw(xOrQuad, y, r, sx, sy, ox, oy)
+        drawable:_draw(xOrQuad, y, r, sx, sy, ox, oy, kx)
         return
     end
     if not drawable or not gfx.canDraw() then return end

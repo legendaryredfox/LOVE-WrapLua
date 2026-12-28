@@ -27,6 +27,9 @@
 
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG
+#define STBI_ONLY_JPEG
+#define STBI_ONLY_BMP
+#define STBI_ONLY_TGA
 #define STBI_NO_STDIO
 #include "stb_image.h"
 #define STB_TRUETYPE_IMPLEMENTATION
@@ -845,20 +848,62 @@ static int l_canvas_pixel(lua_State *L) {
     lua_pushinteger(L, c & 255); lua_pushinteger(L, c >> 8 & 255); lua_pushinteger(L, c >> 16 & 255); lua_pushinteger(L, c >> 24);
     return 4;
 }
-/* The GE draws in the background: end its list and wait before the CPU reads what it drew, then go on with a new list. The GE keeps its state, but
-   sceGuStart points it at the screen. */
-int eng_canvas_read(const Tex *t, int x, int y, int w, int h, uint32_t *to) {
-    if (!t->vram_off) return 0;
+/* The GE draws in the background: end its list and wait before the CPU touches what it draws or reads, then go on with a new list. The GE keeps its
+   state, but sceGuStart points it at the screen. */
+static void gpu_wait(void) {
     flush_batch();
     sceGuFinish();
     sceGuSync(0, 0);
-    const volatile uint32_t *from = (const volatile uint32_t *)(0x44000000u + t->vram_off);
-    int stride = t->tiles[0].pw;
-    for (int j = 0; j < h; j++) for (int i = 0; i < w; i++) *to++ = from[(y + j) * stride + x + i];
+}
+static void gpu_go_on(void) {
     sceGuStart(GU_DIRECT, gu_list);
     target_apply();
     batch_reset();
+}
+int eng_canvas_read(const Tex *t, int x, int y, int w, int h, uint32_t *to) {
+    if (!t->vram_off) return 0;
+    gpu_wait();
+    const volatile uint32_t *from = (const volatile uint32_t *)(0x44000000u + t->vram_off);
+    int stride = t->tiles[0].pw;
+    for (int j = 0; j < h; j++) for (int i = 0; i < w; i++) *to++ = from[(y + j) * stride + x + i];
+    gpu_go_on();
     return 1;
+}
+/* A copy of an image's texture that can be written to, on the stack: 4 bytes per pixel, no palette. 0 and nothing without memory. */
+int eng_tex_unpack(lua_State *L, const Tex *t) {
+    uint32_t *px = malloc((size_t)t->w * t->h * 4);
+    if (!px) return 0;
+    for (int y = 0; y < t->h; y++) for (int x = 0; x < t->w; x++) px[y * t->w + x] = eng_tex_at(t, x, y);
+    int palette = use_palette;
+    use_palette = 0;
+    int ok = tex_from_rgba(L, (unsigned char *)px, t->w, t->h);
+    use_palette = palette;
+    free(px);
+    if (!ok) return 0;
+    Tex *copy = lua_touserdata(L, -1);
+    copy->sampler = t->sampler;
+    memcpy(copy->wrap, t->wrap, sizeof copy->wrap);
+    return 1;
+}
+/* Writes w x h pixels into such a texture from (x, y) on. */
+void eng_tex_write(Tex *t, int x, int y, int w, int h, const uint32_t *from) {
+    gpu_wait();
+    for (int i = 0; i < t->ntx * t->nty; i++) {
+        const Tile *k = &t->tiles[i];
+        int x0 = x > k->x0 ? x : k->x0, y0 = y > k->y0 ? y : k->y0;
+        int x1 = x + w < k->x0 + k->w ? x + w : k->x0 + k->w, y1 = y + h < k->y0 + k->h ? y + h : k->y0 + k->h;
+        if (x0 >= x1 || y0 >= y1 || k->fmt) continue;
+        size_t rb = tile_row_bytes(k);
+        for (int j = y0; j < y1; j++) {
+            unsigned char *row = (unsigned char *)k->px + SWZ_ROW(rb, j - k->y0);
+            const uint32_t *src = from + (size_t)(j - y) * w - x;
+            for (int n = x0; n < x1; n++) memcpy(row + SWZ_X((n - k->x0) * 4), &src[n], 4);
+        }
+        repeat_edge(k);
+        sceKernelDcacheWritebackRange(k->px, rb * k->ph);
+    }
+    bound_px = NULL;
+    gpu_go_on();
 }
 static int l_suppress(lua_State *L) { flush_batch(); no_target = lua_toboolean(L, 1); suppress_draw = no_target || no_area; return 0; }
 

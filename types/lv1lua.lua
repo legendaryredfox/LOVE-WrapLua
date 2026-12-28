@@ -27,6 +27,9 @@ lv1luaconf = {}
 ---@field findModule fun(name: string): function|nil, string|nil The chunk of a module, or nil and the places it was looked for in.
 ---@field openArchive fun(read: fun(high: integer|nil, low: integer|nil, count: integer): string|nil): table|nil A zip archive, or nil when it is none.
 ---@field stringFile fun(bytes: string): table The bytes as an open file.
+---@field isArrayImage fun(texture: any): boolean
+---@field imageLayer fun(texture: table, layer: integer): table The image of one layer of an array image; raises LÖVE's error when there is none.
+---@field quadLayer fun(quad: any): integer The layer a quad shows, 1 for anything else.
 ---@field dropFilesystemCache fun() Forgets every cached save-folder answer.
 ---@field saveGraphics fun(): table The love.graphics state push("all") saves (core/savestate.lua).
 ---@field restoreGraphics fun(saved: table)

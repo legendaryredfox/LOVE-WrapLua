@@ -70,6 +70,15 @@ local function checkIndex(self, i)
     return floor(i)
 end
 
+-- drawInstanced(mesh, count, x, y, r, sx, sy, ox, oy): what tells the instances apart is a vertex shader, which no backend here runs,
+-- so they all lie on one another.
+function love.graphics.drawInstanced(mesh, count, ...)
+    if type(mesh) ~= "table" or not mesh.typeOf or not mesh:typeOf("Mesh") then
+        error("bad argument #1 to 'drawInstanced' (Mesh expected)", 2)
+    end
+    for _ = 1, count do love.graphics.draw(mesh, ...) end
+end
+
 -- newMesh([format,] vertices or count [, mode [, usage]])
 function love.graphics.newMesh(a, b, c)
     local format, vertices, mode = DEFAULT_FORMAT, a, b

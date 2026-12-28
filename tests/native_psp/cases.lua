@@ -1205,6 +1205,17 @@ describe("objects", function()
     end)
 end)
 
+describe("image layers and pixels", function()
+    image_cases(it, function(w, h, r, gg, b, source)
+        local d = love.image.newImageData(w, h)
+        d:mapPixel(function() return r, gg, b, 1 end)
+        return source and d or love.graphics.newImage(d)
+    end, N.PICTURES, function(fn) N.draw_calls(); fn(); return N.draw_calls() end)
+    it("volume and cube images are refused", function()
+        ok(not pcall(love.graphics.newVolumeImage, {})); ok(not pcall(love.graphics.newCubeImage, {})); eq(love.graphics.getTextureTypes().array, true)
+    end)
+end)
+
 describe("ParticleSystem", function()
     local g = love.graphics
     local env = { it = it, pixels = N.PICTURES }

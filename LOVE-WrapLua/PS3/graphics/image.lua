@@ -37,7 +37,7 @@ end
 function love.graphics.draw(drawable, xOrQuad, y, r, sx, sy, ox, oy, kx)
     if drawable == nil then return end
     if lv1lua.util.isDrawObject(drawable) then
-        return drawable:_draw(xOrQuad, y, r, sx, sy, ox, oy)
+        return drawable:_draw(xOrQuad, y, r, sx, sy, ox, oy, kx)
     end
     local g = rawget(_G, "gfx")
     if not (g and g.SetPolygon and drawable._tex) then return end

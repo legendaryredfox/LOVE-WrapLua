@@ -130,7 +130,7 @@ local CAPS = {
     ["PSPNative"] = {
         renderer  = "PSP native (GU)",
         tier      = 2,
-        limits    = { pointsize = 64, texturesize = 512, multicanvas = 1, canvasmsaa = 0, potonly = false, texturelayers = 1,
+        limits    = { pointsize = 64, texturesize = 512, multicanvas = 1, canvasmsaa = 0, potonly = false, texturelayers = 256,
                       volumetexturesize = 1, cubetexturesize = 1, anisotropy = 1 },
         supported = supported({ canvas = true, lighten = true, clampzero = true }),
         features  = { transform = true, quaddraw = true, polygonfill = true, primitives = true, scissor = true,

@@ -388,6 +388,21 @@ function Image:getWrap()
     if wrap then return unpack(wrap) end
     return "clamp", "clamp", "clamp"
 end
+function Image:getTextureType() return "2d" end
+function Image:getLayerCount() return 1 end
+function Image:getDepth() return 1 end
+function Image:getMipmapCount() return 1 end
+-- replacePixels(imageData [, slice, mipmap, x, y]). There are no mipmaps, so what is meant for one is ignored.
+function Image:replacePixels(data, slice, mipmap, x, y)
+    if slice ~= nil and slice ~= 1 then error("Invalid image slice index " .. slice .. ".", 2) end
+    if mipmap ~= nil and mipmap ~= 1 then return end
+    x, y = x or 0, y or 0
+    if x < 0 or y < 0 or x + data.w > self.w or y + data.h > self.h then
+        error(("Invalid rectangle dimensions (x=%d, y=%d, w=%d, h=%d) for %dx%d Image."):format(x, y, data.w, data.h, self.w, self.h), 2)
+    end
+    self._tex = N.tex_write(self._tex, data, x, y, rawget(self, "_written")) or error("out of memory", 2)
+    self._written = true   -- its texture is its own now, no longer the one of the ImageData it was made from
+end
 function Image:type() return "Image" end
 function Image:typeOf(t) return t == "Image" or t == "Texture" or t == "Drawable" end
 function Image:release() end

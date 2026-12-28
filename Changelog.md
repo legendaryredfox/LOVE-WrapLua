@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### 2026-12-28, array images and image pixels
+
+- Array images on every backend: `newArrayImage`, `drawLayer`, `SpriteBatch:addLayer` and `setLayer`, layers of a Quad. Each layer is a
+  texture of its own. `newVolumeImage` and `newCubeImage` raise LÖVE's error for a system without them.
+- `drawInstanced` draws a mesh as often as asked. Without vertex shaders the instances lie on one another.
+- Native PSP backend: `Image:replacePixels` works, whole or in part; it did nothing. After the first call it writes into the texture in
+  place. JPEG, BMP and TGA files load; only PNG did.
+
 ### 2026-12-28, zip archives and data in memory
 
 - `love.filesystem.mount` takes zip archives (stored and deflated files), by name or as a Data, on every backend. Reading, listing,

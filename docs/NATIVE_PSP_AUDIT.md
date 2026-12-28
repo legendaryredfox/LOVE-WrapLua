@@ -55,7 +55,7 @@ documents itself as `tier 2`.
 | SpriteBatch, Transform | **done 2026-11-17** (shared Lua over the C draw; `love.math` Transform from the shared module) | present |
 | ParticleSystem, Text | **ParticleSystem done 2026-11-17** (shared, with curves; it was an inert stub); Text present | basic emitter with curves; Text with replay |
 | Stencil | partial | stub |
-| Blend modes | alpha, add, multiply (subtract and screen fall back to alpha) | add and subtract on PSP |
+| Blend modes | all of LÖVE 11, both alpha modes (2026-12-28) | add and subtract on PSP |
 | Threads | cooperative coroutines | cooperative coroutines |
 | Joystick, keyboard, window, system | joystick: shared `joystick.lua` (2026-11-29); the rest basic | full surface, capability table |
 | Scissor | GPU | GPU |
@@ -483,7 +483,39 @@ corners of a circle or a rectangle need no square root. A picture with every joi
 
 Balatro, choosing cards: draw 11.5 to 11.1 ms, update the same.
 
-Dearest cases left: `print` (13 us a line of 19 characters), a `Transform` set, applied and drawn with (11 us), `setScissor` (4 us).
+### Printed text kept, scissor and blend mode in C, 2026-12-28
+
+Measured the same way, not confirmed on the console.
+
+| Case | Before | Now |
+|---|---|---|
+| `print`, the same line of 19 characters | 12.6 us | 4.8 us |
+| `print`, another number each time | 10.5 us | 11.1 us |
+| `printf`, a wrapped paragraph of 270 characters | 204 us | 43 us |
+| `Text`, 19 characters | 10.1 us | 4.0 us |
+| image font, `print` of 19 characters | 13.4 us | 5.5 us |
+| image font, `printf` of the paragraph | 397 us | 56 us |
+| `setScissor` | 4.3 us | 2.0 us |
+| `setBlendMode` | 2.0 us | 1.1 us |
+| sprite, whole image | 4.4 us | 3.6 us |
+| sprite, quad | 5.0 us | 4.2 us |
+| `push`, `Transform` set and applied, a sprite, `pop` | 10.6 us | 8.5 us |
+
+An upright text at one scale is a list of stamps: place in the glyph page, size, and whole pixels from the origin of the text. Drawing it is an
+addition for each glyph. `print` and `printf` keep up to 128 texts (96 KB, 1024 characters each) from the second time they see one, found by the
+hash Lua has for the string and compared. A text of the last two frames is never pushed out, so more texts than places cost what they did before. A text that is
+new every time pays 0.6 us for the look. Turned text, and text drawn at a scale that changes, takes the old way.
+
+For this the origin of an upright text goes to a whole pixel before its glyphs are placed. Glyphs were rounded one by one, so the letters of a
+moving line shifted against each other. Texts at a fraction of a pixel can stand one pixel away from where they did.
+
+`native/src/gstate.c` holds the scissor and the blend mode. Rules and messages were checked against desktop LÖVE 11.5: what `setScissor` and
+`setBlendMode` refuse, what `push("all")` and `reset` touch, that the state outlives the frame, and where aligned lines of an image font start. The colours of
+every mode are a contract case on the real engine, against LÖVE's formulas.
+
+Balatro, choosing cards: draw 11.1 to 11.0 ms, update the same.
+
+Dearest cases left: `push`, a `Transform` set and applied, a sprite and `pop` (8.5 us), `print` of a new text (11 us), `ImageData:getPixel` and `setPixel` (2.4 and 2.8 us).
 
 ## 5. Risks and open items
 

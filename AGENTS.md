@@ -59,10 +59,11 @@ native/               C engine for the native PSP backend (src/, Makefile, Lua 5
                       src/filejob.c: background file write for love.thread code, and the channel table copy.
                       src/sprite.c: love.graphics.draw for images, canvases and quads, and SpriteBatch storage.
                       src/shapes.c: rectangle, circle, ellipse, arc, polygon, line, points; segments and line joins as in LÖVE.
+                      src/gstate.c: scissor and blend mode, kept from frame to frame.
                       src/luaalloc.c: Lua's allocator, free lists for blocks up to 256 bytes.
                       src/numstr.c: numbers to text, called by the patched Lua (tostring, .., "%.Nf").
                       src/idlegc.c: garbage collection while a frame waits for the vertical sync.
-                      src/text.c: Text objects and coloured text, glyphs placed once and drawn many times.
+                      src/text.c: print, printf, Text objects and coloured text, glyphs placed once and drawn many times.
                       src/pixels.c: the pixels of an ImageData. src/noise.c: love.math.noise. src/mathobj.c: hot methods of Transform and RandomGenerator. src/luafield.h: table fields without the API.
                       src/particles.c: the particles of a ParticleSystem (settings stay in core/particles.lua).
 tools/lovepsp.lua     Dev steps in Lua: build the EBOOT, package a game, print a directory manifest, diff two screenshots.
@@ -73,7 +74,7 @@ LOVE-WrapLua/
                       util (rounding, 0-1 to 0-255, UTF-8, warnings, draw-object registry),
                       transform (software stack), transformapi (love.graphics transform + scissor),
                       textwrap, font (face cache over gfx.fontHooks), text (printf), image,
-                      state (colour/line/blend/filter/stencil), primitives (over 4 prim hooks),
+                      savestate (what push("all") saves), state (colour/line/blend/filter/stencil), primitives (over 4 prim hooks),
                       polyfill (even-odd fill), texinset, objects (Canvas/Shader/SpriteBatch/Text),
                       particles, mesh (stub), audio (over lv1lua.audio.hooks), capabilities,
                       input (key edges/repeat/joystick), timestep (fixed step, stats, clock),
@@ -305,7 +306,7 @@ assertions run on PUC Lua only: LuaJIT counts trace memory in `collectgarbage("c
 | PS3 | Draws through tiny3D; unverifiable in RPCS3; no timer (frame clock), one stream voice |
 | 3DS text | Printed after the GPU pass, always on top; lines starting off screen are skipped |
 | love.audio | Positions and pitch timed in software; `seek` moves the reported position only |
-| Blend modes | Real on the PSP (`add` / `subtract`, whole images) and PS3 (all eight); tracked on both Vita backends and the 3DS |
+| Blend modes | All of LÖVE 11 on the native PSP backend; real on OneLua's PSP (`add` / `subtract`, whole images) and PS3 (all eight); tracked on both Vita backends and the 3DS |
 | love.thread | Cooperative coroutines resumed once per frame; `demand`/`supply` block only inside a thread |
 
 Per-function detail lives in `Implemented.md`.

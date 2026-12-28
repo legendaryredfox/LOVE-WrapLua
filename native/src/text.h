@@ -17,5 +17,13 @@ const unsigned char *eng_wrap_line(struct Font *f, const unsigned char **s, floa
 int eng_draws_blanks(const struct Font *f);                                 /* its blanks may have a picture */
 /* draws n glyphs; *size is the raster size their g belongs to, and both change when m asks for another. -1 at first. */
 void eng_draw_glyphs(struct Font *f, GlyphAt *a, int n, int *size, const float *m, unsigned color);
-void text_forget(const struct Font *f);                                      /* the font is about to go */
+/* one or more lines, "\n" between them, with their top left at (left, down) under m */
+void eng_draw_text(struct Font *f, const unsigned char *s, const float *m, float left, float down, unsigned color);
+/* upright glyphs at one scale, placed in whole pixels from the origin of the text; xy counts from (x0, y0) */
+typedef struct { unsigned uv, size, xy; int page; } Stamp;
+typedef struct { Stamp *at; int n, cap, x0, y0, x1, y1; float sx, sy; } Stamps;
+int eng_stamps_new(struct Font *f, GlyphAt *a, int n, int *size, const float *m, Stamps *s);   /* 0: not possible under m */
+int eng_stamps_draw(struct Font *f, const Stamps *s, const float *m, unsigned color);          /* 0: they do not fit m */
+unsigned eng_frame(void);                                                                      /* the number of the frame */
+void text_forget(const struct Font *f);                                                        /* what is kept of its texts is void */
 #endif

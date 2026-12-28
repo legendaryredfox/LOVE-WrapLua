@@ -22,6 +22,7 @@
 #include "sprite.h"
 #include "shapes.h"
 #include "text.h"
+#include "gstate.h"
 
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG
@@ -88,7 +89,9 @@ static void vram_free(unsigned off) {
 }
 static Tex *cur_target = NULL;     /* canvas being drawn to (NULL = screen) */
 static unsigned screen_draw_off = 0;   /* offset of the screen buffer currently drawn to (toggles on swap) */
-static int suppress_draw = 0;      /* a canvas that could not get VRAM: drop draws instead of corrupting the screen */
+static int suppress_draw = 0;      /* nothing is drawn: one of the two below */
+static int no_target = 0;          /* a canvas that could not get VRAM: drop draws instead of corrupting the screen */
+static int no_area = 0;            /* the scissor is empty */
 
 static void tex_free(Tex *t) {
     if (!t || !t->tiles) return;
@@ -275,7 +278,7 @@ static void bind_tile(const Tile *k, int linear) {
 static VertT *bt = NULL; static int nbt = 0, bt_cap = 0;    /* textured: draw start, count, free verts from start */
 static VertC *bc = NULL; static int nbc = 0, bc_cap = 0;    /* untextured */
 /* Upright glyphs go out as GU_SPRITES, two corners each: they sit on whole pixels, one texel to a pixel. */
-typedef struct { uint16_t u, v; uint32_t color; int16_t x, y, z, pad; } VertG;
+typedef struct { uint32_t uv, color, xy, z; } VertG;   /* 16 bit pairs, u and x in the low half: the list is uncached, a word is one store */
 #define GLYPH_CHUNK 1024
 static VertG *bg = NULL; static int nbg = 0, bg_cap = 0;
 static Tile bg_tile;
@@ -357,7 +360,8 @@ static void getm(lua_State *L, int i, float *m) { for (int k = 0; k < 6; k++) m[
 
 /* ---------------------------------------------------------- graphics state (matrix stack, colour) */
 static float M[6] = {1, 0, 0, 1, 0, 0};
-static float stk[64][6]; static int sp = 0;
+#define STACK_MAX 128   /* as in LÖVE */
+static float stk[STACK_MAX][6]; static int sp = 0;
 static float cur_r = 1, cur_g = 1, cur_b = 1, cur_a = 1;
 
 static unsigned pack4(float r, float g, float b, float a) {
@@ -379,8 +383,34 @@ static int l_get_color(lua_State *L) {
     lua_pushnumber(L, cur_r); lua_pushnumber(L, cur_g); lua_pushnumber(L, cur_b); lua_pushnumber(L, cur_a);
     return 4;
 }
-static int l_push(lua_State *L) { (void)L; if (sp < 64) memcpy(stk[sp++], M, sizeof M); return 0; }
-static int l_pop(lua_State *L) { (void)L; if (sp > 0) memcpy(M, stk[--sp], sizeof M); return 0; }
+/* native.stack_methods(save, restore) returns love.graphics.push and pop. push("all") calls save(depth) and the pop that ends it
+   restore(depth): the state outside this file is kept there. */
+static unsigned char stk_all[STACK_MAX];
+static int push_any(lua_State *L) {
+    int all = 0;
+    if (!lua_isnoneornil(L, 1)) {
+        const char *kind = luaL_checkstring(L, 1);
+        all = !strcmp(kind, "all");
+        if (!all && strcmp(kind, "transform")) return luaL_error(L, "Invalid graphics stack type '%s', expected one of: 'all', 'transform'", kind);
+    }
+    if (sp == STACK_MAX) return luaL_error(L, "Maximum stack depth reached (more pushes than pops?)");
+    if (all) { lua_pushvalue(L, lua_upvalueindex(1)); lua_pushinteger(L, sp + 1); lua_call(L, 1, 0); }
+    stk_all[sp] = all;
+    memcpy(stk[sp++], M, sizeof M);
+    return 0;
+}
+static int pop_any(lua_State *L) {
+    if (!sp) return luaL_error(L, "Minimum stack depth reached (more pops than pushes?)");
+    memcpy(M, stk[--sp], sizeof M);
+    if (stk_all[sp]) { lua_pushvalue(L, lua_upvalueindex(1)); lua_pushinteger(L, sp + 1); lua_call(L, 1, 0); }
+    return 0;
+}
+static int l_stack_methods(lua_State *L) {
+    luaL_checktype(L, 1, LUA_TFUNCTION); luaL_checktype(L, 2, LUA_TFUNCTION);
+    lua_pushvalue(L, 1); lua_pushcclosure(L, push_any, 1);
+    lua_pushvalue(L, 2); lua_pushcclosure(L, pop_any, 1);
+    return 2;
+}
 static int l_stack_depth(lua_State *L) { lua_pushinteger(L, sp); return 1; }
 static int l_origin(lua_State *L) { (void)L; M[0] = 1; M[1] = 0; M[2] = 0; M[3] = 1; M[4] = 0; M[5] = 0; return 0; }
 static int l_reset_stack(lua_State *L) { sp = 0; return l_origin(L); }
@@ -437,7 +467,7 @@ static int l_inverse_transform_point(lua_State *L) {
 /* native.prep_draw(S, tx, ty, r, ox, oy, sc): push; scale(S); translate(tx,ty); rotate(r) if r~=0; translate(ox,oy); scale(sc).
    Balatro's prep_draw in one call. */
 void eng_prep_draw(float S, float tx, float ty, float r, float ox, float oy, float sc) {
-    if (sp < 64) memcpy(stk[sp++], M, sizeof M);
+    if (sp < STACK_MAX) { stk_all[sp] = 0; memcpy(stk[sp++], M, sizeof M); }
     M[0] *= S; M[1] *= S; M[2] *= S; M[3] *= S;
     M[4] += M[0] * tx + M[2] * ty; M[5] += M[1] * tx + M[3] * ty;
     if (r != 0) {
@@ -459,28 +489,6 @@ void eng_translate_container(float a, float b, float r, float c, float d) {
     float m0 = M[0], m1 = M[1], m2 = M[2], m3 = M[3];
     M[0] = m0 * cr + m2 * sr; M[1] = m1 * cr + m3 * sr; M[2] = -m0 * sr + m2 * cr; M[3] = -m1 * sr + m3 * cr;
     M[4] += M[0] * c + M[2] * d; M[5] += M[1] * c + M[3] * d;
-}
-/* o = B * T(x,y) R(r) S(sx,sy) T(-ox,-oy) */
-static void compose(const float *B, float x, float y, float r, float sx, float sy, float ox, float oy, float *o) {
-    float la, lb, lc, ld;
-    if (r != 0) { float c = vfpu_cosf(r), s = vfpu_sinf(r); la = c * sx; lb = s * sx; lc = -s * sy; ld = c * sy; }
-    else { la = sx; lb = 0; lc = 0; ld = sy; }
-    float le = x - (la * ox + lc * oy), lf = y - (lb * ox + ld * oy);
-    o[0] = B[0] * la + B[2] * lb; o[1] = B[1] * la + B[3] * lb;
-    o[2] = B[0] * lc + B[2] * ld; o[3] = B[1] * lc + B[3] * ld;
-    o[4] = B[0] * le + B[2] * lf + B[4]; o[5] = B[1] * le + B[3] * lf + B[5];
-}
-static void compose_under(lua_State *L, int i, const float *B, float *o) {
-    float x = luaL_optnumber(L, i, 0), y = luaL_optnumber(L, i + 1, 0), r = luaL_optnumber(L, i + 2, 0);
-    float sx = luaL_optnumber(L, i + 3, 1), sy = luaL_optnumber(L, i + 4, sx);
-    float ox = luaL_optnumber(L, i + 5, 0), oy = luaL_optnumber(L, i + 6, 0);
-    compose(B, x, y, r, sx, sy, ox, oy, o);
-}
-static void compose_args(lua_State *L, int i, float *o) { compose_under(L, i, M, o); }
-void eng_place(lua_State *L, int i, float *o) { compose_under(L, i, M, o); }
-void eng_local(lua_State *L, int i, float *o) {
-    static const float identity[6] = {1, 0, 0, 1, 0, 0};
-    compose_under(L, i, identity, o);
 }
 unsigned eng_color(float r, float g, float b, float a) { return pack4(cur_r * r, cur_g * g, cur_b * b, cur_a * a); }
 void eng_tex_size(const Tex *t, float *w, float *h) { *w = t->w; *h = t->h; }
@@ -504,7 +512,7 @@ static int l_draw(lua_State *L) {
     Tex *t = luaL_checkudata(L, 1, "balatro.tex");
     float rect[4], m[6];
     for (int i = 0; i < 4; i++) rect[i] = luaL_checknumber(L, 2 + i);
-    compose_args(L, 6, m);
+    eng_place(L, 6, m);
     eng_draw_region(t, rect, m, eng_color(1, 1, 1, 1));
     return 0;
 }
@@ -582,15 +590,40 @@ static void trace(const char *what) {
     fprintf(f, "%d %s %llu\n", frame_no, what, (unsigned long long)sceKernelGetSystemTimeWide());
     fclose(f);
 }
+/* ---- for gstate.c: the scissor and the blend mode stay from frame to frame and from canvas to canvas, as in LÖVE */
+static int scissor_on = 0, scissor_box[4];
+static EngBlend blend = { GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0 };
+static void scissor_apply(void) {
+    int right = cur_target ? cur_target->w : SCR_W, bottom = cur_target ? cur_target->h : SCR_H, left = 0, top = 0;
+    if (scissor_on) {
+        const int *b = scissor_box;
+        if (b[0] > left) left = b[0];
+        if (b[1] > top) top = b[1];
+        if (b[0] < right - b[2]) right = b[0] + b[2];
+        if (b[1] < bottom - b[3]) bottom = b[1] + b[3];
+    }
+    no_area = right <= left || bottom <= top;
+    suppress_draw = no_target || no_area;
+    if (!no_area) sceGuScissor(left, top, right - left, bottom - top);
+}
+static void state_apply(void) { scissor_apply(); sceGuBlendFunc(blend.op, blend.src, blend.dst, blend.src_fix, blend.dst_fix); }
+void eng_scissor(const int *box) {
+    flush_batch();
+    scissor_on = box != NULL;
+    if (box) memcpy(scissor_box, box, sizeof scissor_box);
+    scissor_apply();
+}
+void eng_blend(const EngBlend *b) { flush_batch(); blend = *b; sceGuBlendFunc(b->op, b->src, b->dst, b->src_fix, b->dst_fix); }
+
 static int l_begin(lua_State *L) {
     (void)L;
     trace("begin");
     sceGuStart(GU_DIRECT, gu_list);
     batch_reset();
-    cur_target = NULL; suppress_draw = 0;
+    cur_target = NULL; no_target = 0;
     bound_px = NULL; bound_clut = NULL; bound_linear = -1; tex_mode_on = 0;
     sceGuDisable(GU_TEXTURE_2D);   /* the GPU keeps the enable bit across frames: make it match tex_mode_on */
-    sceGuScissor(0, 0, SCR_W, SCR_H);
+    state_apply();
     return 0;
 }
 /* native.canvas_new(w,h) -> tex | nil (no VRAM). RGBA8888, stride 512, usable as a texture with native.draw. */
@@ -609,9 +642,6 @@ static int l_canvas_new(lua_State *L) {
     k->w = w; k->h = h; k->pw = CANVAS_STRIDE; k->ph = ph; k->px = (uint32_t *)(VRAM_BASE + off);
     return 1;
 }
-static void target_scissor(void) {
-    if (cur_target) sceGuScissor(0, 0, cur_target->w, cur_target->h); else sceGuScissor(0, 0, SCR_W, SCR_H);
-}
 /* native.canvas_set(tex|nil): redirect drawing to a canvas, or back to the screen */
 static int l_canvas_set(lua_State *L) {
     flush_batch();
@@ -620,7 +650,7 @@ static int l_canvas_set(lua_State *L) {
     cur_target = t;
     if (t) sceGuDrawBufferList(GU_PSM_8888, (void *)(uintptr_t)t->vram_off, CANVAS_STRIDE);
     else sceGuDrawBufferList(GU_PSM_8888, (void *)(uintptr_t)screen_draw_off, 512);
-    target_scissor();
+    scissor_apply();
     bound_px = NULL;                      /* the canvas just rendered must be re-flushed in the texture cache */
     return 0;
 }
@@ -634,11 +664,12 @@ static int l_canvas_pixel(lua_State *L) {
     lua_pushinteger(L, c & 255); lua_pushinteger(L, c >> 8 & 255); lua_pushinteger(L, c >> 16 & 255); lua_pushinteger(L, c >> 24);
     return 4;
 }
-static int l_suppress(lua_State *L) { flush_batch(); suppress_draw = lua_toboolean(L, 1); return 0; }
+static int l_suppress(lua_State *L) { flush_batch(); no_target = lua_toboolean(L, 1); suppress_draw = no_target || no_area; return 0; }
 
 void idle_collect(lua_State *L, unsigned vcount);   /* idlegc.c */
 static int l_clear(lua_State *L) { trace("clear");
     flush_batch();
+    if (no_area) return 0;
     if (cur_target) {   /* sceGuClear always clears 480x272: overwrite the canvas with a no-blend rect instead */
         unsigned col = pack_color(L, 1);
         VertC *v = sceGuGetMemory(4 * sizeof(VertC));
@@ -661,7 +692,7 @@ static int l_clear(lua_State *L) { trace("clear");
 static int l_end(lua_State *L) {
     trace("finish");
     flush_batch();
-    if (cur_target) { cur_target = NULL; sceGuDrawBufferList(GU_PSM_8888, (void *)(uintptr_t)screen_draw_off, 512); target_scissor(); }
+    if (cur_target) { cur_target = NULL; sceGuDrawBufferList(GU_PSM_8888, (void *)(uintptr_t)screen_draw_off, 512); }
     sceGuFinish(); trace("sync");
     sceGuSync(0, 0);
     trace("vblank");
@@ -689,24 +720,6 @@ static int l_screen_rgba(lua_State *L) {
     luaL_pushresult(&b);
     return 1;
 }
-static int l_scissor(lua_State *L) { trace("scissor");
-    flush_batch();
-    if (lua_isnoneornil(L, 1)) { target_scissor(); return 0; }
-    int x = (int)luaL_checknumber(L, 1), y = (int)luaL_checknumber(L, 2), w = (int)luaL_checknumber(L, 3), h = (int)luaL_checknumber(L, 4);
-    if (x < 0) { w += x; x = 0; } if (y < 0) { h += y; y = 0; }
-    if (w < 0) w = 0; if (h < 0) h = 0;
-    sceGuScissor(x, y, w, h);
-    return 0;
-}
-static int l_blend(lua_State *L) { trace("blend");
-    flush_batch();
-    int m = (int)luaL_checkinteger(L, 1);
-    if (m == 1) sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_FIX, 0, 0xFFFFFFFF);
-    else if (m == 2) sceGuBlendFunc(GU_ADD, GU_DST_COLOR, GU_FIX, 0, 0);
-    else sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
-    return 0;
-}
-
 /* -------------------------------------------------------------------- fonts */
 #define GLYPH_HASH 8192   /* of a font file; an image font has as many places as it needs */
 #define GLYPH_MAX 40   /* largest size glyphs are rasterized at; larger text is stretched from it */
@@ -919,11 +932,13 @@ static int l_font_image(lua_State *L) {
 static int l_font_line_height(lua_State *L) {
     Font *f = luaL_checkudata(L, 1, "balatro.font");
     f->lineh = f->line1 * (float)luaL_checknumber(L, 2);
+    text_forget(f);
     return 0;
 }
 /* How glyphs go to the screen under a matrix. They are rasterized at the size they are drawn at. Upright text then maps one texel
    to one pixel, on whole pixels; turned, stretched or very large text is filtered. */
-typedef struct { float m[6]; unsigned color; int size, crisp, tw, th; float k; } Pen;
+typedef struct { float m[6]; unsigned color; int size, crisp, tw, th, left, top; float k; } Pen;   /* left, top: m[4], m[5] in whole pixels */
+static inline int whole(float v) { int i = (int)v; return i - (v < i); }   /* floor */
 static void pen_set(Pen *p, const Font *f, const float *m, unsigned color) {
     p->tw = cur_target ? cur_target->w : SCR_W; p->th = cur_target ? cur_target->h : SCR_H;
     if (f->image) {
@@ -936,20 +951,26 @@ static void pen_set(Pen *p, const Font *f, const float *m, unsigned color) {
     memcpy(p->m, m, sizeof p->m); p->color = color; p->size = q; p->k = f->size / q;
     p->crisp = m[0] > 0 && m[3] > 0 && fabsf(m[1]) < 0.02f * sx && fabsf(m[2]) < 0.02f * sy
         && fabsf(sx - sy) < 0.06f * sy && fabsf(px - q) <= 0.06f * px + 0.5f;
+    if (p->crisp) {   /* the origin of a text goes to a whole pixel, so its glyphs keep their distances wherever it is */
+        if (fabsf(m[4]) < 8192 && fabsf(m[5]) < 8192) { p->left = whole(m[4] + 0.5f); p->top = whole(m[5] + 0.5f); }
+        else p->left = p->top = 32000;
+    }
 }
-/* the glyph's corners at v, or 0: it is off the target or has no picture */
+/* where an upright glyph goes, or 0: it is off the target or has no picture */
 static inline int crisp_at(const Pen *p, const Glyph *g, float pen, float base, int *left, int *top) {
-    float fx = p->m[0] * pen + p->m[2] * base + p->m[4] + 0.5f, fy = p->m[1] * pen + p->m[3] * base + p->m[5] + 0.5f;
-    if (g->page < 0 || !(fx > -1024 && fx < 1024 && fy > -1024 && fy < 1024)) return 0;
-    int x = (int)fx, y = (int)fy;   /* floor: whole pixels */
-    x += g->xoff - (fx < x); y += g->yoff - (fy < y);
+    float fx = p->m[0] * pen + p->m[2] * base + 0.5f, fy = p->m[1] * pen + p->m[3] * base + 0.5f;
+    if (g->page < 0 || !(fx > -16384 && fx < 16384 && fy > -16384 && fy < 16384)) return 0;
+    int x = whole(fx) + p->left + g->xoff, y = whole(fy) + p->top + g->yoff;
     *left = x; *top = y;
     return x < p->tw && y < p->th && x + g->w > 0 && y + g->h > 0;
 }
-static inline void crisp_put(VertG *v, const Glyph *g, unsigned color, int x, int y) {
-    int u0 = g->u, v0 = g->v, w = g->w, h = g->h;
-    v[0].u = u0; v[0].v = v0; v[0].color = color; v[0].x = x; v[0].y = y; v[0].z = 0;
-    v[1].u = u0 + w; v[1].v = v0 + h; v[1].color = color; v[1].x = x + w; v[1].y = y + h; v[1].z = 0;
+#define PAIR(low, high) (((uint32_t)(low) & 0xFFFF) | (uint32_t)(high) << 16)
+static inline void corners(VertG *v, uint32_t uv, uint32_t size, uint32_t color, int x, int y, int w, int h) {
+    v[0].uv = uv; v[0].color = color; v[0].xy = PAIR(x, y); v[0].z = 0;
+    v[1].uv = uv + size; v[1].color = color; v[1].xy = PAIR(x + w, y + h); v[1].z = 0;
+}
+static inline void crisp_put(VertG *v, const Glyph *g, unsigned color, int x, int y, int u0) {
+    corners(v, PAIR(g->u - u0, g->v), PAIR(g->w, g->h), color, x, y, g->w, g->h);
 }
 /* Glyphs in the vertices the batch has room for; at the end nbg takes them in. */
 typedef struct { VertG *v, *end; int page; } Row;
@@ -961,7 +982,7 @@ static inline void row_put(Row *r, const Pen *p, const Font *f, const Glyph *g, 
         r->v = glyph_reserve(&f->pages[g->page].tile);
         r->end = bg + (bg_cap & ~1); r->page = g->page;
     }
-    crisp_put(r->v, g, p->color, x, y);
+    crisp_put(r->v, g, p->color, x, y, 0);
     r->v += 2;
 }
 static inline void row_end(const Row *r) { if (r->v) nbg = r->v - bg; }
@@ -981,8 +1002,7 @@ static void put_image(const Pen *p, const Font *f, const Glyph *g, float pen, fl
         if (x == fx && y == fy) {
             const Tile *k = &t->tiles[g->page];
             VertG *v = glyph_reserve(k);
-            crisp_put(v, g, p->color, x, y);
-            v[0].u -= k->x0; v[1].u -= k->x0;
+            crisp_put(v, g, p->color, x, y, k->x0);
             nbg += 2;
             return;
         }
@@ -992,16 +1012,17 @@ static void put_image(const Pen *p, const Font *f, const Glyph *g, float pen, fl
     m[4] += m[0] * pen + m[2] * top; m[5] += m[1] * pen + m[3] * top;
     eng_draw_region(t, rect, m, p->color);
 }
-/* one or more lines of text; m places the top left of the first */
-static void draw_text(Font *f, const unsigned char *s, const float *m, unsigned col) {
-    float pen = 0, base = f->ascent; int prev = 0;
+/* one or more lines of text with their top left at (left, down) under m */
+void eng_draw_text(Font *f, const unsigned char *s, const float *m, float left, float down, unsigned col) {
+    if (suppress_draw) return;
+    float pen = 0, base = f->ascent + down; int prev = 0, line = 0;
     Pen p; pen_set(&p, f, m, col);
     if (f->image) {
         while (*s) {
             int cp = utf8_next(&s);
-            if (cp == '\n') { pen = 0; base += f->lineh; continue; }
+            if (cp == '\n') { pen = 0; base = f->ascent + down + ++line * f->lineh; continue; }
             Glyph *g = font_glyph(f, cp, 0); if (!g) continue;
-            put_image(&p, f, g, pen, base);
+            put_image(&p, f, g, pen + left, base);
             pen += g->adv;
         }
         return;
@@ -1010,10 +1031,10 @@ static void draw_text(Font *f, const unsigned char *s, const float *m, unsigned 
         const Pen c = p; Row r = { NULL, NULL, -1 };
         while (*s) {
             int cp = utf8_next(&s);
-            if (cp == '\n') { pen = 0; base += f->lineh; prev = 0; continue; }
+            if (cp == '\n') { pen = 0; base = f->ascent + down + ++line * f->lineh; prev = 0; continue; }
             Glyph *g = font_glyph(f, cp, c.size); if (!g) continue;
             pen += kern_adv(f, prev, cp); prev = cp;
-            row_put(&r, &c, f, g, pen, base);
+            row_put(&r, &c, f, g, pen + left, base);
             pen += g->adv;
         }
         row_end(&r);
@@ -1021,10 +1042,10 @@ static void draw_text(Font *f, const unsigned char *s, const float *m, unsigned 
     }
     while (*s) {
         int cp = utf8_next(&s);
-        if (cp == '\n') { pen = 0; base += f->lineh; prev = 0; continue; }
+        if (cp == '\n') { pen = 0; base = f->ascent + down + ++line * f->lineh; prev = 0; continue; }
         Glyph *g = font_glyph(f, cp, p.size); if (!g) continue;
         pen += kern_adv(f, prev, cp); prev = cp;
-        put_filtered(&p, f, g, pen, base);
+        put_filtered(&p, f, g, pen + left, base);
         pen += g->adv;
     }
 }
@@ -1054,6 +1075,83 @@ void eng_draw_glyphs(Font *f, GlyphAt *a, int n, int *size, const float *m, unsi
         row_end(&r);
     } else for (int i = 0; i < n; i++) if (a[i].g) put_filtered(&p, f, a[i].g, a[i].x, a[i].y);
 }
+/* ---- stamps: upright glyphs with their places in whole pixels from the origin of the text, for one scale. Drawing them again is
+   an addition for each. */
+int eng_stamps_new(Font *f, GlyphAt *a, int n, int *size, const float *m, Stamps *s) {
+    if (m[1] != 0 || m[2] != 0) return 0;
+    Pen p; pen_set(&p, f, m, 0);
+    if (!p.crisp) return 0;
+    if (*size != p.size) {
+        for (int i = 0; i < n; i++) a[i].g = font_glyph(f, a[i].cp, p.size);
+        *size = p.size;
+    }
+    if (n > s->cap) {
+        Stamp *grown = realloc(s->at, (size_t)n * sizeof(Stamp));
+        if (!grown) return 0;
+        s->at = grown; s->cap = n;
+    }
+    const Tex *t = f->image;
+    int x0 = 32767, y0 = 32767, x1 = -32768, y1 = -32768, used = 0;
+    for (int pass = 0; pass < 2; pass++)   /* the bounds, then the places in them */
+        for (int i = 0; i < n; i++) {
+            const Glyph *g = a[i].g;
+            if (!g || g->page < 0) continue;
+            float fx, fy; int x, y, u = g->u;
+            if (t) {
+                fx = a[i].x; fy = a[i].y - g->h;
+                if (g->page == GLYPH_SPLIT || !t->tiles || !(fabsf(fx) < 4096 && fabsf(fy) < 4096)) return 0;
+                x = (int)fx; y = (int)fy; u -= t->tiles[g->page].x0;
+                if (x != fx || y != fy) return 0;
+            } else {
+                fx = p.m[0] * a[i].x + 0.5f; fy = p.m[3] * a[i].y + 0.5f;
+                if (!(fabsf(fx) < 4096 && fabsf(fy) < 4096)) return 0;
+                x = whole(fx) + g->xoff; y = whole(fy) + g->yoff;
+            }
+            if (!pass) {
+                if (x < x0) x0 = x;
+                if (y < y0) y0 = y;
+                if (x + g->w > x1) x1 = x + g->w;
+                if (y + g->h > y1) y1 = y + g->h;
+                continue;
+            }
+            Stamp *q = &s->at[used++];
+            q->uv = PAIR(u, g->v); q->size = PAIR(g->w, g->h); q->xy = PAIR(x - x0, y - y0); q->page = g->page;
+        }
+    s->n = used; s->x0 = x0; s->y0 = y0; s->x1 = x1; s->y1 = y1; s->sx = m[0]; s->sy = m[3];
+    return 1;
+}
+int eng_stamps_draw(Font *f, const Stamps *s, const float *m, unsigned color) {
+    if (m[1] != 0 || m[2] != 0 || m[0] != s->sx || m[3] != s->sy) return 0;
+    if (suppress_draw || !s->n) return 1;
+    if (!(fabsf(m[4]) < 8192 && fabsf(m[5]) < 8192)) return 1;
+    int left = whole(m[4] + 0.5f), top = whole(m[5] + 0.5f), tw = SCR_W, th = SCR_H;
+    const Tex *t = f->image;
+    if (t && (left != m[4] || top != m[5] || !t->tiles)) return 0;   /* an image font off the pixels is filtered */
+    if (cur_target) { tw = cur_target->w; th = cur_target->h; }
+    left += s->x0; top += s->y0;
+    int right = left + s->x1 - s->x0, bottom = top + s->y1 - s->y0;
+    if (left >= tw || top >= th || right <= 0 || bottom <= 0) return 1;
+    int inside = left >= 0 && top >= 0 && right <= tw && bottom <= th;
+    uint32_t origin = PAIR(left, top);
+    const Stamp *q = s->at, *last = q + s->n;
+    while (q < last) {
+        int page = q->page;
+        VertG *v = glyph_reserve(t ? &t->tiles[page] : &f->pages[page].tile), *end = bg + (bg_cap & ~1);
+        if (inside) for (; q < last && q->page == page && v < end; q++, v += 2) {
+            uint32_t uv = q->uv, size = q->size, xy = origin + q->xy;   /* no part is negative, so the halves do not mix */
+            v[0].uv = uv; v[0].color = color; v[0].xy = xy; v[0].z = 0;
+            v[1].uv = uv + size; v[1].color = color; v[1].xy = xy + size; v[1].z = 0;
+        } else for (; q < last && q->page == page && v < end; q++) {
+            int x = left + (int)(q->xy & 0xFFFF), y = top + (int)(q->xy >> 16), w = q->size & 0xFFFF, h = q->size >> 16;
+            if (x >= tw || y >= th || x + w <= 0 || y + h <= 0) continue;
+            corners(v, q->uv, q->size, color, x, y, w, h);
+            v += 2;
+        }
+        nbg = v - bg;
+    }
+    return 1;
+}
+unsigned eng_frame(void) { return (unsigned)frame_no; }
 /* native.font_draw(font, str, x,y,r,sx,sy,ox,oy, lx,ly, [cr,cg,cb,ca]) ; origin = top-left of the text line.
    lx,ly offset the pen in local space; cr..ca multiply the current colour (coloured text). */
 static int l_font_draw(lua_State *L) {
@@ -1061,40 +1159,10 @@ static int l_font_draw(lua_State *L) {
     trace("fdraw");
     Font *f = luaL_checkudata(L, 1, "balatro.font");
     const unsigned char *s = (const unsigned char *)luaL_checkstring(L, 2);
-    float m[6]; compose_args(L, 3, m);
+    float m[6]; eng_place(L, 3, m);
     float lx = luaL_optnumber(L, 10, 0), ly = luaL_optnumber(L, 11, 0);
-    m[4] += m[0] * lx + m[2] * ly; m[5] += m[1] * lx + m[3] * ly;
-    draw_text(f, s, m, pack4(cur_r * luaL_optnumber(L, 12, 1), cur_g * luaL_optnumber(L, 13, 1), cur_b * luaL_optnumber(L, 14, 1), cur_a * luaL_optnumber(L, 15, 1)));
+    eng_draw_text(f, s, m, lx, ly, pack4(cur_r * luaL_optnumber(L, 12, 1), cur_g * luaL_optnumber(L, 13, 1), cur_b * luaL_optnumber(L, 14, 1), cur_a * luaL_optnumber(L, 15, 1)));
     return 0;
-}
-
-/* native.print_object(other) returns love.graphics.print: a string or a number in the font given to native.print_font goes
-   straight to the glyphs; other(...) prints anything else, and everything while there is no such font. */
-static Font *print_font = NULL; static int print_ref = LUA_NOREF;
-static int l_print_font(lua_State *L) {
-    Font *f = lua_isnoneornil(L, 1) ? NULL : luaL_checkudata(L, 1, "balatro.font");
-    luaL_unref(L, LUA_REGISTRYINDEX, print_ref); print_ref = LUA_NOREF;
-    if (f) { lua_pushvalue(L, 1); print_ref = luaL_ref(L, LUA_REGISTRYINDEX); }
-    print_font = f;
-    return 0;
-}
-static int print_any(lua_State *L) {
-    if (!print_font || !lua_isstring(L, 1)) {
-        int n = lua_gettop(L);
-        lua_pushvalue(L, lua_upvalueindex(1)); lua_insert(L, 1);
-        lua_call(L, n, 0);
-        return 0;
-    }
-    if (suppress_draw) return 0;
-    float m[6]; compose_args(L, 2, m);
-    draw_text(print_font, (const unsigned char *)lua_tostring(L, 1), m, pack4(cur_r, cur_g, cur_b, cur_a));
-    return 0;
-}
-static int l_print_object(lua_State *L) {
-    luaL_checktype(L, 1, LUA_TFUNCTION);
-    lua_settop(L, 1);
-    lua_pushcclosure(L, print_any, 1);
-    return 1;
 }
 
 /* ---- word wrap. Words are joined by one space; a word wider than the limit keeps a line of its own. */
@@ -1150,24 +1218,6 @@ static int l_font_wrap(lua_State *L) {
     lua_pushnumber(L, best); lua_insert(L, -2);
     return 2;
 }
-/* native.font_printf(font, text, limit, align, line height, x,y,r,sx,sy,ox,oy): align "center", "right", or anything else for left */
-static int l_font_printf(lua_State *L) {
-    if (suppress_draw) return 0;
-    Font *f = luaL_checkudata(L, 1, "balatro.font");
-    const unsigned char *s = wrap_begin(L, 2);
-    float limit = luaL_checknumber(L, 3), lh = luaL_checknumber(L, 5), w;
-    const char *align = luaL_optstring(L, 4, "left");
-    float m[6]; compose_args(L, 6, m);
-    unsigned col = pack4(cur_r, cur_g, cur_b, cur_a);
-    for (int n = 0; s; n++) {
-        s = wrap_line(f, s, limit, &w);
-        float dx = !strcmp(align, "center") ? (limit - w) / 2 : !strcmp(align, "right") ? limit - w : 0, dy = n * lh;
-        float at[6] = {m[0], m[1], m[2], m[3], m[4] + m[0] * dx + m[2] * dy, m[5] + m[1] * dx + m[3] * dy};
-        draw_text(f, (const unsigned char *)line_buf, at, col);
-    }
-    return 0;
-}
-
 /* base64 / hex (LÖVE love.data.encode/decode); done in C: Lua gsub-based codecs need ~8x the input in garbage */
 static const char B64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 static int l_b64encode(lua_State *L) {
@@ -1347,11 +1397,11 @@ void engine_gu_init(void) {
 }
 
 static const luaL_Reg funcs[] = {
-    {"image_load", l_image_load}, {"image_from_rgba", l_image_from_rgba}, {"tex_filter", l_tex_filter}, {"tex_pixel", l_tex_pixel}, {"draw", l_draw}, {"draw_mesh", l_draw_mesh}, {"b64encode", l_b64encode}, {"b64decode", l_b64decode}, {"set_color", l_set_color}, {"get_color", l_get_color}, {"push", l_push}, {"pop", l_pop},
+    {"image_load", l_image_load}, {"image_from_rgba", l_image_from_rgba}, {"tex_filter", l_tex_filter}, {"tex_pixel", l_tex_pixel}, {"draw", l_draw}, {"draw_mesh", l_draw_mesh}, {"b64encode", l_b64encode}, {"b64decode", l_b64decode}, {"set_color", l_set_color}, {"get_color", l_get_color}, {"stack_methods", l_stack_methods},
     {"prep_draw", l_prep_draw}, {"origin", l_origin}, {"reset_stack", l_reset_stack}, {"translate", l_translate}, {"scale", l_scale}, {"rotate", l_rotate},
     {"stack_depth", l_stack_depth}, {"shear", l_shear}, {"get_matrix", l_get_matrix}, {"set_matrix", l_set_matrix}, {"mul_matrix", l_mul_matrix}, {"transform_point", l_transform_point}, {"inverse_transform_point", l_inverse_transform_point},
-    {"begin_frame", l_begin}, {"clear", l_clear}, {"end_frame", l_end}, {"scissor", l_scissor}, {"blend", l_blend},
-    {"font_load", l_font_load}, {"font_image", l_font_image}, {"font_line_height", l_font_line_height}, {"font_width", l_font_width}, {"font_has", l_font_has}, {"font_draw", l_font_draw}, {"print_object", l_print_object}, {"print_font", l_print_font}, {"font_wrap", l_font_wrap}, {"font_printf", l_font_printf},
+    {"begin_frame", l_begin}, {"clear", l_clear}, {"end_frame", l_end},
+    {"font_load", l_font_load}, {"font_image", l_font_image}, {"font_line_height", l_font_line_height}, {"font_width", l_font_width}, {"font_has", l_font_has}, {"font_draw", l_font_draw}, {"font_wrap", l_font_wrap},
     {"pad", l_pad}, {"time", l_time}, {"sleep", l_sleep}, {"mem", l_mem}, {"heap", l_heap}, {"tex_mem", l_texmem}, {"canvas_new", l_canvas_new}, {"canvas_set", l_canvas_set}, {"suppress", l_suppress}, {"canvas_pixel", l_canvas_pixel}, {"palette", l_palette}, {"cpu", l_cpu}, {"fpu_traps", l_fpu_traps}, {"exit", l_exit},
     {"listdir", l_listdir}, {"stat", l_stat}, {"mkdir", l_mkdir}, {"remove", l_remove},
     {"png_encode", l_png_encode}, {"screen_rgba", l_screen_rgba}, {"exit_wanted", l_exit_wanted}, {"deflate", l_deflate}, {"inflate", l_inflate}, {NULL, NULL}
@@ -1366,6 +1416,7 @@ void text_register(lua_State *L);
 void pixels_register(lua_State *L);
 void noise_register(lua_State *L);
 void mathobj_register(lua_State *L);
+void gstate_register(lua_State *L);
 #ifdef GAME_BALATRO
 int balatro_open(lua_State *L);
 #endif
@@ -1383,6 +1434,7 @@ int luaopen_native(lua_State *L) {
     pixels_register(L);
     noise_register(L);
     mathobj_register(L);
+    gstate_register(L);
 #ifdef GAME_BALATRO
     balatro_open(L);
 #endif

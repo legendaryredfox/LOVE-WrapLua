@@ -14,8 +14,20 @@ function M.reset() M.calls = {} end
 -- A real matrix stack (the C engine's 2x3 affine: x' = a*x + c*y + e, y' = b*x + d*y + f), so the Lua wrappers
 -- that read it back are tested against geometry and not against recorded calls.
 local m, stk = { 1, 0, 0, 1, 0, 0 }, {}
-function M.push() stk[#stk + 1] = { unpack(m) } end
-function M.pop() if #stk > 0 then m = table.remove(stk) end end
+-- love.graphics.push and pop; save(depth) and restore(depth) belong to push("all")
+function M.stack_methods(save, restore)
+    assert(type(save) == "function" and type(restore) == "function", "stack_methods(save, restore)")
+    return function(kind)
+        assert(kind == nil or kind == "all" or kind == "transform", "Invalid graphics stack type")
+        assert(#stk < 128, "Maximum stack depth reached (more pushes than pops?)")
+        if kind == "all" then save(#stk + 1) end
+        stk[#stk + 1] = { all = kind == "all", unpack(m) }
+    end, function()
+        assert(#stk > 0, "Minimum stack depth reached (more pops than pushes?)")
+        m = table.remove(stk)
+        if m.all then restore(#stk + 1) end
+    end
+end
 function M.origin() m = { 1, 0, 0, 1, 0, 0 } end
 function M.reset_stack() stk = {}; M.origin() end
 function M.translate(x, y) m[5] = m[5] + m[1] * x + m[3] * y; m[6] = m[6] + m[2] * x + m[4] * y end
@@ -30,7 +42,7 @@ function M.shear(kx, ky)
     local a, b, c, d = m[1], m[2], m[3], m[4]
     m[1], m[2], m[3], m[4] = a + c * ky, b + d * ky, a * kx + c, b * kx + d
 end
-for _, n in ipairs({ "push", "pop", "origin", "reset_stack", "translate", "scale", "rotate", "shear" }) do
+for _, n in ipairs({ "origin", "reset_stack", "translate", "scale", "rotate", "shear" }) do
     local real = M[n]
     M[n] = function(...) rec(n, ...); return real(...) end
 end
@@ -52,6 +64,48 @@ end
 -- the `_m` of a love.math Transform, on top of the current matrix or in its place
 function M.apply_transform(t) local v = t._m; M.mul_matrix(v[1], v[2], v[4], v[5], v[7], v[8]) end
 function M.replace_transform(t) local v = t._m; M.set_matrix(v[1], v[2], v[4], v[5], v[7], v[8]) end
+-- the placement arguments of a draw, or a Transform
+function M.place(x, y, r, sx, sy, ox, oy, kx, ky)
+    if type(x) == "table" then return M.apply_transform(x) end
+    r, sx, ox, oy, kx, ky = r or 0, sx or 1, ox or 0, oy or 0, kx or 0, ky or 0
+    sy = sy or sx
+    local c, s = math.cos(r), math.sin(r)
+    local a, b, cc, d = c * sx - ky * s * sy, s * sx + ky * c * sy, kx * c * sx - s * sy, kx * s * sx + c * sy
+    M.mul_matrix(a, b, cc, d, (x or 0) - ox * a - oy * cc, (y or 0) - ox * b - oy * d)
+end
+-- native/src/gstate.c
+local box
+local function box_of(...)
+    local b = { ... }
+    for i = 1, 4 do assert(tonumber(b[i]), "number expected"); b[i] = b[i] < 0 and math.ceil(b[i]) or math.floor(b[i]) end
+    assert(b[3] >= 0 and b[4] >= 0, "Can't set scissor with negative width and/or height.")
+    return b
+end
+function M.scissor(...)
+    if select("#", ...) == 0 or select("#", ...) == 4 and not (... or select(2, ...) or select(3, ...) or select(4, ...)) then box = nil
+    else box = box_of(...) end
+    return rec("scissor", ...)
+end
+function M.get_scissor() if box then return box[1], box[2], box[3], box[4] end end
+function M.intersect_scissor(...)
+    local b = box_of(...)
+    if box then for i = 1, 2 do
+        local last = math.min(b[i] + b[i + 2], box[i] + box[i + 2])
+        b[i] = math.max(b[i], box[i]); b[i + 2] = math.max(0, last - b[i])
+    end end
+    box = b
+end
+local MODES = { alpha = 0, add = 0, subtract = 0, screen = 0, replace = 0, none = 0, multiply = 1, lighten = 1, darken = 1 }   -- 1: premultiplied only
+local blend, blend_alpha = "alpha", "alphamultiply"
+function M.blend(mode, alpha)
+    alpha = alpha or "alphamultiply"
+    if not MODES[mode] then error("Invalid blend mode '" .. tostring(mode) .. "'") end
+    if alpha ~= "alphamultiply" and alpha ~= "premultiplied" then error("Invalid blend alpha mode '" .. tostring(alpha) .. "'") end
+    if MODES[mode] == 1 and alpha ~= "premultiplied" then error("The '" .. mode .. "' blend mode must be used with premultiplied alpha.") end
+    blend, blend_alpha = mode, alpha
+    return rec("blend", mode, alpha)
+end
+function M.get_blend() return blend, blend_alpha end
 -- points(x1, y1, ...), points({ x1, y1, ... }) or points({ { x, y [, r, g, b [, a]] }, ... })
 function M.points(...)
     local list = ...
@@ -75,7 +129,7 @@ function M.clear(r, g, b, a)
     return rec("clear", r, g, b, a)
 end
 function M.end_frame(...) screen = drawing; return rec("end_frame", ...) end
-for _, n in ipairs({ "tex_filter", "draw", "line_width", "line_join", "point_size", "draw_mesh", "prep_draw", "begin_frame", "scissor", "blend", "font_draw", "font_printf", "cpu", "exit", "tex_mem", "palette", "canvas_set", "suppress" }) do
+for _, n in ipairs({ "tex_filter", "draw", "line_width", "line_join", "point_size", "draw_mesh", "prep_draw", "begin_frame", "font_draw", "font_printf", "cpu", "exit", "tex_mem", "palette", "canvas_set", "suppress" }) do
     M[n] = function(...) return rec(n, ...) end
 end
 -- native/src/shapes.c. The mock checks the arguments and records them; it draws nothing.
@@ -107,7 +161,13 @@ local cr, cg, cb, ca = 1, 1, 1, 1
 -- native/src/sprite.c. Every sprite is recorded as a "draw" with the arguments of native.draw; a batch places its sprites inside
 -- the transform of the draw and multiplies its colours into the current one.
 local sprites = 0
-local function sprite(...) sprites = sprites + 1; rec("draw", ...) end
+-- x, y, r, sx, sy, ox, oy, kx, ky, each a number or nil, or a Transform
+local function placed(x, ...)
+    if type(x) == "table" then assert(type(x._m) == "table", "Transform expected"); return end
+    assert(x == nil or tonumber(x), "number expected, got " .. type(x))
+    for i = 1, select("#", ...) do local v = select(i, ...); assert(v == nil or tonumber(v), "number expected, got " .. type(v)) end
+end
+local function sprite(...) placed(select(6, ...)); sprites = sprites + 1; rec("draw", ...) end
 function M.draw_calls() local n = sprites; sprites = 0; return n end
 function M.draw_object(Image, Canvas, Quad, other, Text)
     assert(type(Text) == "table", "draw_object(Image, Canvas, Quad, other, Text)")
@@ -122,7 +182,7 @@ function M.draw_object(Image, Canvas, Quad, other, Text)
 end
 local function batch(sb) assert(type(sb) == "table" and type(sb._batch) == "table" and sb._batch.batch, "SpriteBatch expected"); return sb._batch end
 local function entry(b, q, ...)
-    if type(q) == "table" then
+    if type(q) == "table" and not q._m then
         assert(type(q.x) == "number" and type(q.y) == "number" and type(q.w) == "number" and type(q.h) == "number", "a quad without a numeric viewport")
         return { rect = { q.x, q.y, q.w, q.h }, color = b.color, ... }
     end
@@ -311,6 +371,7 @@ local print_font
 function M.print_font(f) assert(f == nil or f.font, "print_font(font or nil)"); print_font = f end
 function M.print_object(other)
     return function(text, ...)
+        placed(...)
         if print_font and (type(text) == "string" or type(text) == "number") then rec("font_draw", print_font, tostring(text), ...)
         else other(text, ...) end
     end

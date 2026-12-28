@@ -131,7 +131,7 @@ local CAPS = {
         renderer  = "PSP native (GU)",
         tier      = 2,
         limits    = { pointsize = 1, texturesize = 512, multicanvas = 1, canvasmsaa = 0, potonly = false },
-        supported = supported({ canvas = true }),
+        supported = supported({ canvas = true, lighten = true }),
         features  = { transform = true, quaddraw = true, polygonfill = true, primitives = true, scissor = true,
                       blendmode = true, rotation = true, scaling = true, tiling = true, fonts = "ttf", text = true,
                       stencil = false, particles = "basic" },
@@ -140,7 +140,8 @@ local CAPS = {
         system    = systemcaps({ cores = 1, battery = false }),
         -- The engine's mixer thread (native/src/audio.c) decodes MP3 on the Media Engine.
         audio     = audiocaps({ voices = 24, seek = true, pitch = true }),
-        blend     = blendcaps({ native = true, modes = { add = true, multiply = true } }),
+        blend     = blendcaps({ native = true, modes = { add = true, subtract = true, multiply = true, lighten = true,
+                                                               darken = true, screen = true, replace = true, none = true } }),
     },
     -- lpp-vita (vita2d): quad+rotation draw, software transform stack + scissor.
     ["lpp-vita"] = {

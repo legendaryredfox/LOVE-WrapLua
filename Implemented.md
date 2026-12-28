@@ -46,12 +46,12 @@ defined, so calling it errors.
 |---|---|---|---|---|---|
 | newImage(filename) | ✓ warns above 512 | ✓ warns above 512 or not power-of-two | ✓ warns above 1024 | ✓ warns above 512 | ✓ warns above 1024 |
 | newQuad(x, y, w, h, sw, sh or image) | ✓ | ✓ | ✓ | ✓ | ✓ |
-| draw(drawable, x, y, r, sx, sy, ox, oy) | ✓ through a scaled, mirrored copy per sheet; the source is never resized or flipped | ✓ same as OL | ✓ `drawScaleImage` / `drawImageExtended` | ✓ tiny3D textured quad | ✓ `drawScaleImage` / `drawImageExtended` |
+| draw(drawable, x, y, r, sx, sy, ox, oy); the native PSP backend also takes `kx`, `ky`, or a Transform for all of them, here and in `print`, `printf`, `SpriteBatch:add` and `Text:add` | ✓ through a scaled, mirrored copy per sheet; the source is never resized or flipped | ✓ same as OL | ✓ `drawScaleImage` / `drawImageExtended` | ✓ tiny3D textured quad | ✓ `drawScaleImage` / `drawImageExtended` |
 | draw(image, quad, ...) | ✓ sub-rect of that copy; a rotation turns the whole copy | ✓ same as OL | ✓ | ✓ quad UVs, mirroring swaps them | ✓ |
 | setColor(r, g, b, a), **0 to 1** | ✓ tints whole images (`image.blittint`); quads take alpha only | ✓ same as OL | ✓ tints every draw | ✓ tints every draw (vertex colour) | ✓ tints every draw |
 | getColor / setBackgroundColor / getBackgroundColor | ✓ | ✓ | ✓ | ✓ | ✓ |
 | clear(...) | ✓ | ✓ | no-op (the frame loop clears) | no-op | no-op |
-| setBlendMode / getBlendMode | tracked | ✓ `add` / `subtract` on whole images | tracked | ✓ all eight modes (`gfx.BlendFunction`) | tracked |
+| setBlendMode / getBlendMode; every mode on the native PSP backend | tracked | ✓ `add` / `subtract` on whole images | tracked | ✓ all eight modes (`gfx.BlendFunction`) | tracked |
 | isBlendModeSupported(mode) *(wrapper extension)* | ✓ | ✓ | ✓ | ✓ | ✓ |
 | setLineWidth / getLineWidth | ✓ | ✓ | ✓ | ✓ thick lines | ✓ |
 | setLineStyle / setLineJoin / setPointSize; the native PSP backend draws the join and the point size | tracked | tracked | tracked | tracked | tracked |
@@ -60,7 +60,7 @@ defined, so calling it errors.
 | printf(text, x, y, limit, align) | ✓ wrap, left / center / right; coloured text draws in the current colour | ✓ | ✓ | ✓ | ✓ |
 | rectangle / circle / ellipse / arc / line / points | ✓ rounded corners (`rx`, `ry`, `segments`) are polygons | ✓ | ✓ | ✓ | ✓ |
 | polygon(mode, vertices) | ✓ even-odd scanline fill; the shape's origin snaps to the nearest pixel (cached runs) | ✓ | ✓ | ✓ | ✓ |
-| push / pop / origin / reset | ✓ | ✓ | ✓ | ✓ | ✓ |
+| push / pop / origin / reset | ✓ `push("all")` saves the whole state | ✓ | ✓ | ✓ | ✓ |
 | translate / scale / rotate | ✓ images, shapes and text; `rotate` does not rotate later positions | ✓ | ✓ | ✓ | ✓ |
 | shear | ✓ shapes, lines and points; images and text move to the sheared origin | same | same | same | same |
 | applyTransform / replaceTransform | ✓ translation, rotation, scale and shear along x | ✓ | ✓ | ✓ | ✓ |

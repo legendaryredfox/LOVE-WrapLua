@@ -102,7 +102,7 @@ static Batch *batch_arg(lua_State *L) {
 }
 static void sprite_from(lua_State *L, const Batch *b, int i, Sprite *s) {
     const TValue *q = arg_at(L, i);
-    s->whole = !ttistable(q);
+    s->whole = !ttistable(q) || ttisnil(field(hvalue(q), K[K_x]));   /* a table without x is a Transform */
     if (!s->whole) rect_of(L, hvalue(q), i++, s->rect);
     eng_local(L, i, s->m);
     s->colored = b->colored;

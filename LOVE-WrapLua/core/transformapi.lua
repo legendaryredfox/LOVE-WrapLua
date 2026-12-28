@@ -6,6 +6,8 @@
 -- optional hook `lv1lua.gfx.applyScissor()`, called whenever the active
 -- scissor can change.
 
+lv1lua.loadOnce("LOVE-WrapLua/core/savestate.lua")
+
 local gfx = lv1lua.gfx
 gfx.transform = lv1lua.core.newTransformStack()
 local stack = gfx.transform
@@ -17,17 +19,27 @@ local function applyScissor()
     if gfx.applyScissor then gfx.applyScissor() end
 end
 
+-- What push("all") saved, by the depth of the level it opened.
+local saved = {}
+
 function love.graphics.push(kind)
+    if kind ~= nil and kind ~= "all" and kind ~= "transform" then
+        error("Invalid graphics stack type '" .. tostring(kind) .. "', expected one of: 'all', 'transform'", 2)
+    end
     stack:push()
+    if kind == "all" then saved[#stack.stack] = lv1lua.core.saveGraphics() end
 end
 love.graphics.push()  -- LOVE always has one active level
 
 function love.graphics.pop()
     local levels = stack.stack
-    local top = levels[#levels]
+    local depth = #levels
+    local top = levels[depth]
     local scissored = top and top._usingScissor
     stack:pop()
     if scissored then applyScissor() end
+    local state = saved[depth]
+    if state then saved[depth] = nil; lv1lua.core.restoreGraphics(state) end
 end
 
 function love.graphics.translate(offsetX, offsetY)
@@ -87,6 +99,7 @@ end
 
 function love.graphics.reset()
     stack:clear()
+    saved = {}
     love.graphics.push()
     love.graphics.setColor(1, 1, 1, 1)
     love.graphics.setBackgroundColor(0, 0, 0)

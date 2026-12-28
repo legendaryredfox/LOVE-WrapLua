@@ -215,9 +215,7 @@ love.graphics = g
 local bg = { 0, 0, 0, 1 }
 local linew = 1
 local default_linear = false
-local blend_mode = "alpha"
 local cur_font
-local scissor_rect
 
 local Image = {}; Image.__index = Image
 local Quad = {}; Quad.__index = Quad
@@ -260,24 +258,22 @@ function g.clear(a, b, c, d)
     local r, gg, bb, aa = readcolor(a, b, c, d)
     N.clear(r, gg, bb, aa)
 end
-function g.setBlendMode(mode)
-    blend_mode = mode
-    N.blend(mode == "add" and 1 or mode == "multiply" and 2 or 0)
+-- The engine keeps the blend mode and the scissor (native/src/gstate.c) and the matrix stack. push("all") keeps the rest of the
+-- state here, by the depth it opens (core/savestate.lua, which extras.lua loads).
+do
+    local saved = {}
+    g.push, g.pop = N.stack_methods(
+        function(depth) saved[depth] = lv1lua.core.saveGraphics() end,
+        function(depth) local state = saved[depth]; saved[depth] = nil; lv1lua.core.restoreGraphics(state) end)
 end
-function g.getBlendMode() return blend_mode, "alphamultiply" end
-function g.setScissor(x, y, w, h)
-    if x == nil then scissor_rect = nil; N.scissor(); return end
-    scissor_rect = { x, y, w, h }; N.scissor(x, y, w, h)
-end
-function g.getScissor() if scissor_rect then return unpack(scissor_rect) end end
-
--- transforms live in C (matrix stack)
-g.push, g.pop, g.origin, g.translate, g.scale, g.rotate = N.push, N.pop, N.origin, N.translate, N.scale, N.rotate
+g.setBlendMode, g.getBlendMode = N.blend, N.get_blend
+g.setScissor, g.getScissor, g.intersectScissor = N.scissor, N.get_scissor, N.intersect_scissor
+g.origin, g.translate, g.scale, g.rotate = N.origin, N.translate, N.scale, N.rotate
 g.shear = N.shear
 g.transformPoint, g.inverseTransformPoint = N.transform_point, N.inverse_transform_point
 g.applyTransform, g.replaceTransform = N.apply_transform, N.replace_transform
 function g.reset()
-    N.reset_stack(); g.setColor(1, 1, 1, 1)
+    g.origin(); g.setColor(1, 1, 1, 1); g.setBackgroundColor(0, 0, 0, 1)
     g.setBlendMode("alpha"); g.setScissor(); g.setLineWidth(1)
 end
 
@@ -395,32 +391,16 @@ function g.setCanvas(c, ...)
     current_canvas = c
     if c == nil then N.canvas_set(nil)
     elseif not c._null then N.canvas_set(c._tex) end
-    if scissor_rect then N.scissor(scissor_rect[1], scissor_rect[2], scissor_rect[3], scissor_rect[4]) else N.scissor() end
 end
 function g.getCanvas() return current_canvas end
 
 local present_n, draws_n = 0, 0   -- frame log (PSP_FRAMELOG)
--- draw: (drawable, [quad,] x, y, r, sx, sy, ox, oy)
-local nativedraw = N.draw
-
-function g.draw(obj, a, b, c, d, e, f, h, i)
+-- draw(drawable, [quad,] x, y, r, sx, sy, ox, oy, kx, ky) or draw(drawable, [quad,] transform). The engine draws images, canvases,
+-- quads (native/src/sprite.c) and Text objects (native/src/text.c) itself; a SpriteBatch, a ParticleSystem or a Mesh comes here.
+g.draw = N.draw_object(Image, Canvas, Quad, function(obj, ...)
     draws_n = draws_n + 1
-    local mt = getmetatable(obj)
-    if mt == Image or mt == Canvas then
-        if obj._null then return end
-        if getmetatable(a) == Quad then
-            nativedraw(obj._tex, a.x, a.y, a.w, a.h, b, c, d, e, f, h, i)
-        else
-            nativedraw(obj._tex, 0, 0, obj.w, obj.h, a, b, c, d, e, f, h)
-        end
-    elseif obj ~= nil and lv1lua and lv1lua.util.isDrawObject(obj) then   -- SpriteBatch, ParticleSystem (shared)
-        obj:_draw(a, b, c, d, e, f, h)
-    end
-    -- Canvas / Video / Shader stubs draw nothing
-end
--- The engine draws images, canvases, quads (native/src/sprite.c) and Text objects (native/src/text.c) itself and calls the function
--- above for the rest.
-g.draw = N.draw_object(Image, Canvas, Quad, g.draw, Text)
+    if obj ~= nil and lv1lua and lv1lua.util.isDrawObject(obj) then obj:_draw(...) end
+end, Text)
 
 -- fonts
 local font_cache = {}
@@ -525,7 +505,7 @@ function Text:setFont(font)
     self.font = font
     N.text_font(self._text, font._f)
     if only ~= nil then self:set(only) end
-    for _, it in ipairs(items or {}) do add(self, unpack(it, 1, 10)) end
+    for _, it in ipairs(items or {}) do add(self, unpack(it, 1, 12)) end
 end
 function Text:getFont() return self.font end
 -- of the text with that index, the last one without it
@@ -540,17 +520,18 @@ function Text:getHeight(index) if index then return (select(2, self:getDimension
 function Text:type() return "Text" end
 function Text:typeOf(t) return t == "Text" or t == "Drawable" or t == "Object" end
 function Text:release() self:clear(); return true end
-g.print = N.print_object(function(text, x, y, r, sx, sy, ox, oy)
+g.print = N.print_object(function(text, ...)
     local font = g.getFont()
     if type(text) ~= "table" then text = tostring(text) end
-    N.text_print(font._f, text, nil, nil, nil, x, y, r, sx, sy, ox, oy)
+    N.text_print(font._f, text, nil, nil, nil, ...)
 end)
-function g.printf(text, x, y, limit, align, r, sx, sy, ox, oy)
+function g.printf(text, x, y, limit, align, r, sx, sy, ox, oy, kx, ky)
+    if type(x) == "table" then limit, align, y = y, limit, nil end   -- (text, transform, limit, align)
     local font = g.getFont()
     local lh = font:getHeight() * font.lineheight
     if type(text) ~= "table" then text = tostring(text) end
-    if type(text) == "table" or align == "justify" then N.text_print(font._f, text, limit, align, lh, x, y, r, sx, sy, ox, oy)
-    else N.font_printf(font._f, text, limit, align, lh, x, y, r, sx, sy, ox, oy) end
+    if type(text) == "table" or align == "justify" then N.text_print(font._f, text, limit, align, lh, x, y, r, sx, sy, ox, oy, kx, ky)
+    else N.font_printf(font._f, text, limit, align, lh, x, y, r, sx, sy, ox, oy, kx, ky) end
 end
 
 -- Shapes are functions of the engine (native/src/shapes.c), which also keeps the line width, the line join and the point size.
@@ -590,7 +571,7 @@ function g.present()
     if screenshots[1] then flushScreenshots() end
     N.begin_frame()
     N.reset_stack()
-    N.blend(0); N.scissor(); scissor_rect = nil; current_canvas = nil
+    current_canvas = nil
 end
 love._begin = function() N.begin_frame() end
 

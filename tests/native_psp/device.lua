@@ -53,14 +53,17 @@ png("imgfont.png", 8, 4, function(x, y)
     return 255, 255, 255, 255
 end)
 png("two.png", 2, 1, function(x) if x == 0 then return 10, 20, 30, 255 end return 0, 0, 0, 0 end)
-for _, name in ipairs({ "tone.mp3", "song.mp3", "both.mp3" }) do
-    must("ffmpeg -loglevel error -y -f lavfi -i sine=frequency=440:duration=2:sample_rate=44100 -ac 2 -b:a 128k "
+-- tone.mp3 as the package makes it from a mono file, the others from stereo ones
+for _, name in ipairs({ "tone.wav", "song.mp3", "both.mp3" }) do
+    must("ffmpeg -loglevel error -y -f lavfi -i sine=frequency=440:duration=2:sample_rate=44100 " .. (name == "tone.wav" and "" or "-ac 2 -b:a 128k ")
         .. q(src .. "/" .. name), "ffmpeg " .. name)
 end
+must("mkdir " .. q(src .. "/convert") .. " && mv " .. q(src .. "/tone.wav") .. " " .. q(src .. "/convert/") .. " && " .. interpreter .. " tools/lovepsp.lua convert "
+    .. q(src .. "/convert") .. " >/dev/null && mv " .. q(src .. "/convert/tone.mp3") .. " " .. q(src .. "/") .. " && rmdir " .. q(src .. "/convert"), "converting tone.wav")
 
 must(interpreter .. " tools/lovepsp.lua stage " .. q(src) .. " " .. q(pkg) .. " t T", "staging")
 must("cp tests/native_psp/device_boot.lua " .. q(pkg .. "/boot.lua"))
-must("cp tests/native_psp/cases.lua tests/native_psp/particle_cases.lua tests/native_psp/object_cases.lua tests/native_psp/physics_cases.lua tests/native_psp/picture_cases.lua tests/native_psp/state_cases.lua tests/native_psp/file_cases.lua tests/native_psp/kept_cases.lua tests/native_psp/coroutine_cases.lua tests/native_psp/math_cases.lua tests/native_psp/recorded.lua " .. q(pkg .. "/"))
+must("cp tests/native_psp/cases.lua tests/native_psp/particle_cases.lua tests/native_psp/object_cases.lua tests/native_psp/physics_cases.lua tests/native_psp/picture_cases.lua tests/native_psp/state_cases.lua tests/native_psp/file_cases.lua tests/native_psp/kept_cases.lua tests/native_psp/sound_cases.lua tests/native_psp/coroutine_cases.lua tests/native_psp/math_cases.lua tests/native_psp/recorded.lua " .. q(pkg .. "/"))
 must("cp " .. q(eboot) .. " " .. q(pkg .. "/EBOOT.PBP"))
 
 -- Cases read back what they drew: PPSSPP only leaves drawn pixels in memory with its software renderer.

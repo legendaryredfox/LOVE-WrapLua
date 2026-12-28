@@ -1,8 +1,9 @@
 /* Audio for the native PSP backend: a software mixer on its own thread, feeding one sceAudio channel.
  *
- * Sources are MP3 only, decoded on the Media Engine through sceAudiocodec (docs/adr/002-psp-native-audio-format.md).
- * A source is decoded whole when it is small ("static") and streamed from the file when it is large or asked to be.
- * Each source plays as its own voice: pitch by linear resampling, volume, looping, pause, seek. Up to MAX_VOICES play at once.
+ * A source plays an MP3 file or string, decoded on the Media Engine (mp3.c, docs/adr/002-psp-native-audio-format.md), the samples of a
+ * SoundData, or what the game queues. MP3 data is decoded whole when it is small ("static") and streamed when it is large or asked to be.
+ * Each source plays as its own voice: pitch by linear resampling, volume, place and filter (place.c, mix.c), looping, pause, seek. Up to
+ * MAX_VOICES play at once.
  *
  * Thread model: Lua calls change plain 32-bit fields of a source (atomic on the PSP) and the voice list under
  * a short interrupt-suspend section. The mixer thread owns playback positions and the decoders, and is the only
@@ -15,22 +16,21 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
-#include <malloc.h>
-#include <psputility.h>
-#include <pspaudiocodec.h>
+#include "mp3.h"
 #include "mix.h"
+#include "place.h"
+#include "sound.h"
 #include "fpu.h"
 #include "lua.h"
 #include "lauxlib.h"
 
 #define OUT_RATE    44100
 #define BLOCK       1024          /* frames per output block: 23 ms */
+#define RAMP        64            /* frames a volume keeps while it moves to a new one, over one block */
 #define MAX_VOICES  24
-#define STATIC_MAX  (3 * 1024 * 1024)   /* bytes of decoded PCM above which an Ogg file streams */
+#define STATIC_MAX  (3 * 1024 * 1024)   /* bytes of decoded PCM above which an MP3 file streams */
 #define SBUF_FRAMES 2048
-#define MP3_FRAME_MAX 1472        /* the longest Layer III frame is 1441 bytes; a multiple of the 64-byte cache line */
-#define MP3_PCM     4608          /* one decoded frame: 1152 stereo frames of 16 bits */
-#define MP3_CTX     128           /* the codec context the Media Engine reads, 65 words, cache line aligned */
+#define MAX_QUEUE   64
 
 enum { ST_STOPPED = 0, ST_PLAYING = 1, ST_PAUSED = 2 };
 
@@ -41,38 +41,43 @@ typedef struct Pcm {
     int rate, channels;
 } Pcm;
 
-/* One MP3 file with its sceAudiocodec context and buffers. The decoder always returns 16-bit stereo, a mono file
- * included. */
-typedef struct Mp3 {
-    FILE *fp;
-    unsigned long *ctx;            /* codec context, see PPSSPP's SceAudiocodecCodec for the layout */
-    unsigned char *in;             /* the frame being decoded */
-    int16_t *pcm;                  /* its output */
-    int ctx_ready;                 /* the Media Engine memory is held */
-    int rate, channels;
-    long maxout;                   /* frames per decoded block: 1152, or 576 for MPEG-2 rates */
-    long frames;                   /* blocks in the file, from the Xing/Info tag or the bit rate */
-    long start, end, pos, fpos;    /* file offsets: first audio frame, end of audio, next frame, where fp is */
-} Mp3;
+/* MP3 data that sources share, for the ones that have no file */
+typedef struct Bytes { int refs; long size; unsigned char data[]; } Bytes;
+
+typedef struct { int16_t *data; long frames, room; } Chunk;
+typedef struct {
+    int size;                      /* chunks it has */
+    volatile int head, count;      /* the one that plays, and how many wait with it; the mixer takes them off */
+    int tail;                      /* where the next one goes */
+    Chunk chunk[];
+} Queue;
 
 typedef struct Src {
     Pcm *pcm;                      /* static: whole decoded file */
     int is_stream;
     Mp3 m;
     int m_open;
+    Bytes *bytes;                  /* what a stream reads instead of the file at path */
     char path[256];
+    Queue *queue;
     int rate, channels;
     long total_frames;
 
     volatile int state;
-    volatile int vol;              /* 0..256 */
-    volatile int step;             /* source frames per output frame, 16.16 */
+    volatile float pitch;
     volatile int loop;
     volatile long seek_to;         /* frame to jump to, or -1 */
     volatile int dead;
+    Place place;                   /* written by Lua, then `changed` goes up */
+    volatile int changed;
 
-    /* playback position, owned by the mixer */
-    uint64_t pos;                  /* 16.16 frame index into the whole source, for static and streamed alike */
+    /* owned by the mixer */
+    int seen, seen_listener;       /* the `changed` counts the next ones were worked out for */
+    int step;                      /* source frames per output frame, 16.16 */
+    int left, right, to_left, to_right;   /* what the voice is multiplied by now, and at the end of the block */
+    int filtered, fresh;           /* fresh: nothing of it was heard yet, so its volume is there at once */
+    Shelves *shelves;
+    uint64_t pos;                  /* 16.16 frame index into the whole source, for static and streamed alike; into the first chunk of a queue */
 
     int16_t *sbuf;                 /* stream window, SBUF_FRAMES stereo frames; only streams have one */
     long sbase;                    /* absolute frame index of sbuf[0] */
@@ -84,221 +89,52 @@ static Src *voices[MAX_VOICES];
 static int nvoices = 0;
 static Src *graveyard[64];
 static int ngrave = 0;
-static volatile int master = 256;
+static Listener listener;
+static volatile float master = 1;
+static volatile int listener_changed = 1;
 static volatile int started = 0;
 static SceUID mixer_thread = -1;
 
-/* ------------------------------------------------------------------ decoding */
-/* ---- MP3 on the Media Engine, one frame per sceAudiocodecDecode call. sceMp3 would do the stream parsing but it
- * has 2 handles; a codec context has no count limit, only the Media Engine memory each one holds. The file is cut into frames
- * here and the decoder keeps its own state (bit reservoir, overlap) between calls. */
-static char mp3_why[96];           /* the step that failed last, for the message a source gives */
-static int mp3_state = 0;          /* 0 untried, 1 ready, -1 the module did not load */
-
-static int mp3_boot(void) {
-    if (mp3_state) return mp3_state > 0;
-    mp3_state = -1;
-    int r = sceUtilityLoadAvModule(PSP_AV_MODULE_AVCODEC);
-    if (r < 0) { snprintf(mp3_why, sizeof mp3_why, "loading avcodec: %08x", (unsigned)r); return 0; }
-    mp3_state = 1;
-    return 1;
-}
-
-static void mp3_close(Mp3 *m) {
-    if (m->ctx_ready) sceAudiocodecReleaseEDRAM(m->ctx);
-    if (m->fp) fclose(m->fp);
-    free(m->ctx); free(m->in); free(m->pcm);
-    memset(m, 0, sizeof *m);
-}
-
-/* Layer III frame header at h: returns the frame length in bytes (0 when it is not a usable header) and fills in the
- * stream parameters. */
-static int mp3_header(const unsigned char *h, int *rate, int *channels, int *spf) {
-    static const int br1[16] = { 0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0 };
-    static const int br2[16] = { 0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0 };
-    static const int sr[3] = { 44100, 48000, 32000 };
-    if (h[0] != 0xFF || (h[1] & 0xE0) != 0xE0) return 0;
-    int ver = (h[1] >> 3) & 3, layer = (h[1] >> 1) & 3, bi = h[2] >> 4, si = (h[2] >> 2) & 3;
-    if (ver == 1 || layer != 1 || bi == 0 || bi == 15 || si == 3) return 0;
-    int r = sr[si] >> (ver == 3 ? 0 : ver == 2 ? 1 : 2);
-    int kbps = ver == 3 ? br1[bi] : br2[bi];
-    int len = (ver == 3 ? 144 : 72) * kbps * 1000 / r + ((h[2] >> 1) & 1);
-    if (rate) *rate = r;
-    if (channels) *channels = ((h[3] >> 6) & 3) == 3 ? 1 : 2;
-    if (spf) *spf = ver == 3 ? 1152 : 576;
-    return len;
-}
-
-/* Positions the file at the next frame and loads it into m->in; returns its length, 0 at the end of the stream. */
-static int mp3_read_frame(Mp3 *m) {
-    for (int skipped = 0; m->pos + 4 <= m->end && skipped < 8192; skipped++) {
-        unsigned char h[4];
-        int len;
-        if (m->fpos != m->pos) { if (fseek(m->fp, m->pos, SEEK_SET)) return 0; m->fpos = m->pos; }
-        if (fread(h, 1, 4, m->fp) != 4) return 0;
-        len = mp3_header(h, NULL, NULL, NULL);
-        if (len > 4 && len <= MP3_FRAME_MAX && m->pos + len <= m->end) {
-            memcpy(m->in, h, 4);
-            if (fread(m->in + 4, 1, (size_t)(len - 4), m->fp) != (size_t)(len - 4)) return 0;
-            m->pos += len; m->fpos = m->pos;
-            return len;
-        }
-        m->pos++; m->fpos = -1;                       /* not a frame here: look at the next byte */
-    }
-    return 0;
-}
-
-/* Skips the frames before `block` without decoding them. */
-static void mp3_skip_to(Mp3 *m, long block) {
-    m->pos = m->start; m->fpos = -1;
-    for (long i = 0; i < block; i++) {
-        unsigned char h[4];
-        if (fseek(m->fp, m->pos, SEEK_SET) || fread(h, 1, 4, m->fp) != 4) break;
-        int len = mp3_header(h, NULL, NULL, NULL);
-        if (len <= 4) break;
-        m->pos += len;
-    }
-    m->fpos = -1;
-}
-
-/* Decodes the next frame; returns its stereo frames (valid until the next call), 0 at the end of the file. */
-static long mp3_next(Mp3 *m, const int16_t **out) {
-    for (int tries = 0; tries < 16; tries++) {
-        int len = mp3_read_frame(m);
-        if (!len) return 0;
-        m->ctx[6] = (unsigned long)m->in;
-        m->ctx[7] = (unsigned long)len;               /* the input size: older emulators read it from here */
-        m->ctx[8] = (unsigned long)m->pcm;
-        m->ctx[9] = MP3_PCM;                          /* and the room for the output */
-        sceKernelDcacheWritebackInvalidateRange(m->in, MP3_FRAME_MAX);
-        sceKernelDcacheWritebackInvalidateRange(m->ctx, 0x80);
-        int r = sceAudiocodecDecode(m->ctx, PSP_CODEC_MP3);
-        sceKernelDcacheWritebackInvalidateRange(m->ctx, 0x80);
-        sceKernelDcacheWritebackInvalidateRange(m->pcm, MP3_PCM);
-        if (r < 0 || (int)m->ctx[9] <= 0) continue;     /* a frame that does not decode is skipped */
-        *out = m->pcm;
-        return (long)m->ctx[9] / 4;
-    }
-    return 0;
-}
-
-/* Makes the next mp3_next return block `block`. The two frames before it are decoded and dropped so the decoder's
- * bit reservoir and overlap are warm. */
-static int mp3_seek_block(Mp3 *m, long block) {
-    long pre = block < 2 ? block : 2;
-    const int16_t *dump;
-    mp3_skip_to(m, block - pre);
-    for (long i = 0; i < pre; i++) if (!mp3_next(m, &dump)) break;
-    return 1;
-}
-
-/* Bytes of an ID3v2 tag at the start of the file, 0 when there is none. */
-static long id3_size(FILE *f) {
-    unsigned char h[10];
-    fseek(f, 0, SEEK_SET);
-    if (fread(h, 1, 10, f) != 10 || memcmp(h, "ID3", 3)) return 0;
-    long n = ((long)(h[6] & 0x7F) << 21) | ((long)(h[7] & 0x7F) << 14) | ((long)(h[8] & 0x7F) << 7) | (h[9] & 0x7F);
-    return 10 + n + ((h[5] & 0x10) ? 10 : 0);
-}
-
-static int mp3_open(Mp3 *m, const char *path) {
-    memset(m, 0, sizeof *m);
-    if (!mp3_boot()) return 0;
-    m->fp = fopen(path, "rb");
-    if (!m->fp) { snprintf(mp3_why, sizeof mp3_why, "cannot open the file"); return 0; }
-    long start = id3_size(m->fp);
-    fseek(m->fp, 0, SEEK_END);
-    long end = ftell(m->fp);
-    if (end >= 128) {                                 /* an ID3v1 tag ends the file */
-        char tag[3];
-        fseek(m->fp, end - 128, SEEK_SET);
-        if (fread(tag, 1, 3, m->fp) == 3 && !memcmp(tag, "TAG", 3)) end -= 128;
-    }
-    m->ctx = memalign(64, MP3_CTX);
-    m->in = memalign(64, MP3_FRAME_MAX);
-    m->pcm = memalign(64, MP3_PCM);
-    if (end <= start || !m->ctx || !m->in || !m->pcm) { snprintf(mp3_why, sizeof mp3_why, "empty file or out of memory"); mp3_close(m); return 0; }
-    m->start = start; m->end = end; m->pos = start; m->fpos = -1;
-
-    int len = mp3_read_frame(m);
-    int spf = 0;
-    if (!len || !mp3_header(m->in, &m->rate, &m->channels, &spf)) { snprintf(mp3_why, sizeof mp3_why, "no MP3 frame found"); mp3_close(m); return 0; }
-    m->maxout = spf;
-    m->frames = 0;
-    {   /* the first frame of an encoder's file is often a tag (Xing or Info) holding the frame count, not audio */
-        int n = len < 64 ? len : 64;
-        for (int i = 4; i + 12 <= n; i++) {
-            if (!memcmp(m->in + i, "Xing", 4) || !memcmp(m->in + i, "Info", 4)) {
-                unsigned long flags = ((unsigned long)m->in[i + 4] << 24) | (m->in[i + 5] << 16) | (m->in[i + 6] << 8) | m->in[i + 7];
-                if (flags & 1) m->frames = (long)(((unsigned long)m->in[i + 8] << 24) | (m->in[i + 9] << 16) | (m->in[i + 10] << 8) | m->in[i + 11]);
-                m->start = m->pos;                    /* audio starts after the tag frame */
-                break;
-            }
-        }
-        if (m->start == start) m->pos = start;        /* the first frame is audio: decode it too */
-    }
-    if (m->frames <= 0) m->frames = (m->end - m->start) / len;   /* constant bit rate estimate */
-
-    memset(m->ctx, 0, MP3_CTX);
-    m->ctx[5] = 1;                                    /* inited */
-    int r = sceAudiocodecCheckNeedMem(m->ctx, PSP_CODEC_MP3);
-    if (r < 0) { snprintf(mp3_why, sizeof mp3_why, "sceAudiocodecCheckNeedMem: %08x", (unsigned)r); mp3_close(m); return 0; }
-    r = sceAudiocodecGetEDRAM(m->ctx, PSP_CODEC_MP3);
-    if (r < 0) { snprintf(mp3_why, sizeof mp3_why, "sceAudiocodecGetEDRAM: %08x", (unsigned)r); mp3_close(m); return 0; }
-    m->ctx_ready = 1;
-    m->ctx[10] = 0x5A1;                               /* largest frame, the decoder's upper bound for the input */
-    r = sceAudiocodecInit(m->ctx, PSP_CODEC_MP3);
-    if (r < 0) { snprintf(mp3_why, sizeof mp3_why, "sceAudiocodecInit: %08x", (unsigned)r); mp3_close(m); return 0; }
-    m->pos = m->start; m->fpos = -1;
-    return 1;
-}
-
-/* Decodes a whole MP3 file; returns NULL when it is too large (the caller then streams it). The output is stereo. */
-static int16_t *read_mp3_static(const char *path, long *frames, int *rate, int *channels, int *too_big) {
+/* ------------------------------------------------------------------ sources */
+/* Decodes all of an MP3 file; NULL when it is too large (the caller then streams it) or cannot be played. */
+static Pcm *read_static(const char *path, Bytes *bytes, int *too_big) {
     Mp3 m;
+    Pcm *p = NULL;
     *too_big = 0;
-    if (!mp3_open(&m, path)) return NULL;
-    long est = m.frames * m.maxout;
-    if (est * 4 > STATIC_MAX) { *too_big = 1; mp3_close(&m); return NULL; }
-    long cap = (est > 0 ? est : 65536) + 2 * m.maxout, got = 0;
-    int16_t *out = malloc((size_t)cap * 4);
-    for (;;) {
-        const int16_t *blk = NULL;
-        long fr;
-        if (!out) break;
-        fr = mp3_next(&m, &blk);
-        if (fr <= 0) break;
-        if (got + fr > cap) {
-            if ((got + fr) * 4 > STATIC_MAX) { free(out); out = NULL; *too_big = 1; break; }
-            cap = (got + fr) * 2;
-            if (cap * 4 > STATIC_MAX) cap = STATIC_MAX / 4;
-            int16_t *grown = realloc(out, (size_t)cap * 4);
-            if (!grown) { free(out); out = NULL; break; }
-            out = grown;
+    if (!mp3_open(&m, path, bytes ? bytes->data : NULL, bytes ? bytes->size : 0)) return NULL;
+    if (m.length * 2 * m.channels > STATIC_MAX) { *too_big = 1; mp3_close(&m); return NULL; }
+    if ((p = calloc(1, sizeof *p)) && (p->data = malloc((size_t)m.length * 2 * m.channels))) {
+        const int16_t *blk;
+        long n;
+        while ((n = mp3_next(&m, &blk)) > 0) {
+            int16_t *to = p->data + p->frames * m.channels;
+            if (m.channels == 2) memcpy(to, blk, (size_t)n * 4);
+            else for (long i = 0; i < n; i++) to[i] = blk[i * 2];
+            p->frames += n;
         }
-        memcpy(out + got * 2, blk, (size_t)fr * 4);
-        got += fr;
+        p->refs = 1; p->rate = m.rate; p->channels = m.channels;
     }
-    *frames = got; *rate = m.rate; *channels = m.channels;
+    if (p && !p->frames) { snprintf(mp3_why, sizeof mp3_why, p->data ? "no sound in the file" : "out of memory"); free(p->data); free(p); p = NULL; }
     mp3_close(&m);
-    if (out && got <= 0) { free(out); out = NULL; }
-    return out;
+    return p;
 }
 
 static int stream_open(Src *s) {
     s->sbuf = malloc(SBUF_FRAMES * 4);
     if (!s->sbuf) { snprintf(mp3_why, sizeof mp3_why, "out of memory"); return 0; }
-    if (!mp3_open(&s->m, s->path)) { free(s->sbuf); s->sbuf = NULL; return 0; }
+    if (!mp3_open(&s->m, s->path, s->bytes ? s->bytes->data : NULL, s->bytes ? s->bytes->size : 0)) return 0;
     s->m_open = 1;
     s->rate = s->m.rate; s->channels = s->m.channels;
-    s->total_frames = s->m.frames * s->m.maxout;
+    s->total_frames = s->m.length;
     return 1;
 }
 
 static void src_free(Src *s) {
     if (s->pcm && --s->pcm->refs == 0) { free(s->pcm->data); free(s->pcm); }
     if (s->m_open) mp3_close(&s->m);
-    free(s->sbuf);
+    if (s->bytes && --s->bytes->refs == 0) free(s->bytes);
+    if (s->queue) for (int i = 0; i < s->queue->size; i++) free(s->queue->chunk[i].data);
+    free(s->queue); free(s->shelves); free(s->sbuf);
     free(s);
 }
 
@@ -306,17 +142,9 @@ static void src_free(Src *s) {
 static void rewind_src(Src *s) {
     s->pos = 0;
     if (s->is_stream) {
-        if (s->m_open) mp3_seek_block(&s->m, 0);
+        if (s->m_open) mp3_seek(&s->m, 0);
         s->sbase = 0; s->sfill = 0; s->eof = 0;
     }
-}
-
-/* Decodes the next stretch of a streamed source as stereo frames at dst; returns the frames, 0 at the end. */
-static long stream_read(Src *s, int16_t *dst) {
-    const int16_t *blk = NULL;
-    long fr = mp3_next(&s->m, &blk);
-    if (fr > 0) memcpy(dst, blk, (size_t)fr * 4);
-    return fr;
 }
 
 /* Streams: make frames [idx, idx + 1] available in sbuf; returns 0 at the end of the file. */
@@ -325,79 +153,130 @@ static int stream_ensure(Src *s, long idx) {
         if (idx + 1 < s->sbase + s->sfill) return 1;
         if (s->eof) return idx < s->sbase + s->sfill;
         /* keep the last frame so interpolation can look back, then decode forward */
-        int keep = s->sfill > 0 ? 1 : 0;
-        if (keep) {
+        if (s->sfill > 0) {
             s->sbuf[0] = s->sbuf[(s->sfill - 1) * 2]; s->sbuf[1] = s->sbuf[(s->sfill - 1) * 2 + 1];
             s->sbase += s->sfill - 1;
             s->sfill = 1;
         }
-        long fr = stream_read(s, s->sbuf + s->sfill * 2);
-        if (fr <= 0) { s->eof = 1; if (!keep) s->sfill = 0; continue; }
+        const int16_t *blk;
+        long fr = mp3_next(&s->m, &blk);
+        if (fr <= 0) { s->eof = 1; continue; }
+        memcpy(s->sbuf + s->sfill * 2, blk, (size_t)fr * 4);
         s->sfill += (int)fr;
     }
 }
 
-/* Mixes up to `n` output frames of one source into acc (stereo int32). Returns frames produced. */
+/* One output frame between two source frames of `ch` channels, for the places mix_run does not reach. */
+static void mix_one(const Src *s, const int16_t *a, const int16_t *b, int ch, int32_t *acc) {
+    int frac = (int)(s->pos & 0xFFFF), o = ch - 1;
+    int l = a[0] + (((b[0] - a[0]) * frac) >> 16), r = a[o] + (((b[o] - a[o]) * frac) >> 16);
+    acc[0] += (l * s->left) >> MIX_BITS; acc[1] += (r * s->right) >> MIX_BITS;
+}
+
+/* What was queued, chunk after chunk; a chunk that was played is free for the next one. */
+static void mix_queue(Src *s, int32_t *acc, int n) {
+    Queue *q = s->queue;
+    int ch = s->channels;
+    for (int i = 0; i < n;) {
+        if (!q->count) { s->pos = 0; s->state = ST_STOPPED; return; }
+        const Chunk *c = &q->chunk[q->head];
+        long idx = (long)(s->pos >> 16);
+        if (idx >= c->frames) {
+            s->pos -= (uint64_t)c->frames << 16;
+            int f = sceKernelCpuSuspendIntr();
+            q->head = (q->head + 1) % q->size; q->count--;
+            sceKernelCpuResumeIntr(f);
+            continue;
+        }
+        long cnt = mix_run(c->data, ch, idx, (uint32_t)(s->pos & 0xFFFF), (uint32_t)s->step, c->frames - 1 - idx, s->left, s->right, acc + i * 2, n - i);
+        if (cnt <= 0) {
+            const int16_t *a = c->data + idx * ch, *b = idx + 1 < c->frames ? a + ch : q->count > 1 ? q->chunk[(q->head + 1) % q->size].data : a;
+            mix_one(s, a, b, ch, acc + i * 2);
+            cnt = 1;
+        }
+        s->pos += (uint64_t)cnt * (uint32_t)s->step; i += (int)cnt;
+    }
+}
+
+/* Adds up to n output frames of one source to acc. */
 static void mix_voice(Src *s, int32_t *acc, int n) {
-    int vol = (s->vol * master) >> 8;
-    long total = s->is_stream ? s->total_frames : s->pcm->frames;
+    if (s->queue) { mix_queue(s, acc, n); return; }
+    int ch = s->is_stream ? 2 : s->pcm->channels;
+    for (int i = 0; i < n;) {
+        const int16_t *d; long idx = (long)(s->pos >> 16), limit;
+        if (s->is_stream) { d = s->sbuf; idx -= s->sbase; limit = s->sfill; }
+        else { d = s->pcm->data; limit = s->pcm->frames; }
+        if (idx >= 0 && idx < limit) {   /* the stretch that needs no decoding and no end-of-source care, in one tight loop */
+            long cnt = mix_run(d, ch, idx, (uint32_t)(s->pos & 0xFFFF), (uint32_t)s->step, limit - 1 - idx, s->left, s->right, acc + i * 2, n - i);
+            if (cnt > 0) { s->pos += (uint64_t)cnt * (uint32_t)s->step; i += (int)cnt; continue; }
+        }
+        if (s->is_stream) {
+            long at = (long)(s->pos >> 16);
+            if (!stream_ensure(s, at)) goto ended;
+            idx = at - s->sbase; limit = s->sfill;
+        } else if (idx >= limit) goto ended;
+        mix_one(s, d + idx * ch, idx + 1 < limit ? d + (idx + 1) * ch : d + idx * ch, ch, acc + i * 2);
+        s->pos += (uint32_t)s->step; i++;
+        continue;
+    ended:;
+        int empty = s->pos == 0;                      /* nothing could be read: looping would never end */
+        rewind_src(s);
+        if (!s->loop || empty) { s->state = ST_STOPPED; return; }
+    }
+}
+
+static int fixed(float gain) { return (int)(gain * MIX_ONE + (gain < 0 ? -0.5f : 0.5f)); }
+
+/* Works out how the source is heard, when it or the listener changed. */
+static void look(Src *s) {
+    int changed = s->changed, lchanged = listener_changed;
+    if (changed == s->seen && lchanged == s->seen_listener) return;
+    s->seen = changed; s->seen_listener = lchanged;
+    Heard h;
+    place_heard(&listener, &s->place, s->channels, &h);
+    float vol = master, step = (float)s->rate / OUT_RATE * s->pitch * h.pitch;
+    float left = h.left * vol, right = h.right * vol;
+    s->to_left = fixed(left > 7.9f ? 7.9f : left); s->to_right = fixed(right > 7.9f ? 7.9f : right);
+    s->step = step >= 64 ? 64 << 16 : step * 65536 < 1 ? 1 : (int)(step * 65536);
+    s->filtered = h.low != 1 || h.high != 1;
+    if (s->filtered) {
+        if (!s->shelves) s->shelves = calloc(1, sizeof(Shelves));
+        if (s->shelves) shelves_set(s->shelves, OUT_RATE, h.low, h.high); else s->filtered = 0;
+    } else if (s->shelves) { memset(s->shelves, 0, sizeof(Shelves)); }
+}
+
+/* One block of a voice: where Lua sent it, how it is heard now, then its frames. */
+static void play_voice(Src *s, int32_t *acc) {
+    static int32_t dry[BLOCK * 2];
     if (s->seek_to >= 0) {
         long t = s->seek_to; s->seek_to = -1;
-        if (t < 0) t = 0;
-        if (t >= total) t = total > 0 ? total - 1 : 0;
-        if (s->is_stream) {
-            long base = t;
-            base = t / s->m.maxout * s->m.maxout;
-            mp3_seek_block(&s->m, t / s->m.maxout);
-            s->sbase = base; s->sfill = 0; s->eof = 0;
+        if (!s->queue) {
+            if (t >= s->total_frames) {
+                rewind_src(s);
+                if (!s->loop) { s->state = ST_STOPPED; return; }
+                t = 0;
+            }
+            if (s->is_stream) { mp3_seek(&s->m, t); s->sbase = t; s->sfill = 0; s->eof = 0; }
         }
         s->pos = (uint64_t)t << 16;
     }
-    for (int i = 0; i < n; i++) {
-        {   /* the stretch that needs no decoding and no end-of-source care is mixed in one tight loop */
-            const int16_t *d; int ch; long i0, limit;
-            if (s->is_stream) { d = s->sbuf; ch = 2; i0 = (long)(s->pos >> 16) - s->sbase; limit = s->sfill; }
-            else { d = s->pcm->data; ch = s->pcm->channels; i0 = (long)(s->pos >> 16); limit = s->pcm->frames; }
-            if (i0 >= 0 && i0 < limit) {
-                long cnt = mix_run(d, ch, i0, (uint32_t)(s->pos & 0xFFFF), (uint32_t)s->step, limit - 1 - i0, vol, acc + i * 2, n - i);
-                if (cnt > 0) { s->pos += (uint64_t)cnt * (uint32_t)s->step; i += (int)cnt - 1; continue; }
-            }
-        }
-        long idx; int frac = (int)((s->pos >> 0) & 0xFFFF);
-        int l0, r0, l1, r1;
-        if (s->is_stream) {
-            long abs_idx = (long)(s->pos >> 16);
-            if (!stream_ensure(s, abs_idx)) goto ended;
-            idx = abs_idx - s->sbase;
-            if (idx + 1 >= s->sfill) goto ended;
-            l0 = s->sbuf[idx * 2]; r0 = s->sbuf[idx * 2 + 1];
-            l1 = s->sbuf[idx * 2 + 2]; r1 = s->sbuf[idx * 2 + 3];
-        } else {
-            idx = (long)(s->pos >> 16);
-            if (idx >= s->pcm->frames) goto ended;
-            const int16_t *d = s->pcm->data;
-            long nx = idx + 1 < s->pcm->frames ? idx + 1 : idx;
-            if (s->pcm->channels == 2) {
-                l0 = d[idx * 2]; r0 = d[idx * 2 + 1]; l1 = d[nx * 2]; r1 = d[nx * 2 + 1];
-            } else { l0 = r0 = d[idx]; l1 = r1 = d[nx]; }
-        }
-        {
-            int l = l0 + (((l1 - l0) * frac) >> 16), r = r0 + (((r1 - r0) * frac) >> 16);
-            acc[i * 2] += (l * vol) >> 8; acc[i * 2 + 1] += (r * vol) >> 8;
-        }
-        s->pos += (uint64_t)s->step;
-        continue;
-    ended:
-        if (s->loop) {
-            rewind_src(s);
-            if (total <= 0) { s->state = ST_STOPPED; return; }
-            i--;                                  /* redo this output frame from the start */
-            continue;
-        }
-        s->state = ST_STOPPED;
-        rewind_src(s);
-        return;
+    look(s);
+    if (s->fresh) {
+        s->left = s->to_left; s->right = s->to_right; s->fresh = 0;
+        if (s->shelves) { memset(s->shelves->hz, 0, sizeof s->shelves->hz); memset(s->shelves->lz, 0, sizeof s->shelves->lz); }
     }
+    int32_t *to = acc;
+    if (s->filtered) { memset(dry, 0, sizeof dry); to = dry; }
+    if (s->left == s->to_left && s->right == s->to_right) mix_voice(s, to, BLOCK);
+    else {
+        int l = s->left, r = s->right;
+        for (int i = RAMP; i <= BLOCK && s->state == ST_PLAYING; i += RAMP) {
+            s->left = l + (s->to_left - l) * i / BLOCK; s->right = r + (s->to_right - r) * i / BLOCK;
+            mix_voice(s, to + (i - RAMP) * 2, RAMP);
+        }
+        s->left = s->to_left; s->right = s->to_right;
+    }
+    if (s->filtered) shelves_run(s->shelves, dry, acc, BLOCK);
 }
 
 static void drain_graveyard(void) {
@@ -410,6 +289,10 @@ static void drain_graveyard(void) {
         src_free(s);
     }
 }
+
+/* What the mixer plays, kept for native.audio_tap: tests compare it with what LÖVE plays. */
+static int16_t *volatile tap;
+static volatile int tap_frames, tapped;
 
 static int16_t outbuf[2][BLOCK * 2] __attribute__((aligned(64)));
 
@@ -429,9 +312,14 @@ static int mixer_main(SceSize args, void *argp) {
         for (int i = 0; i < n; i++) snap[i] = voices[i];
         sceKernelCpuResumeIntr(f);
         memset(acc, 0, sizeof acc);
-        for (int i = 0; i < n; i++) if (snap[i]->state == ST_PLAYING && !snap[i]->dead) mix_voice(snap[i], acc, BLOCK);
+        for (int i = 0; i < n; i++) if (snap[i]->state == ST_PLAYING && !snap[i]->dead) play_voice(snap[i], acc);
         int16_t *o = outbuf[cur];
         for (int i = 0; i < BLOCK * 2; i++) { int v = acc[i]; o[i] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v); }
+        if (tap && tapped < tap_frames) {
+            int n = tap_frames - tapped < BLOCK ? tap_frames - tapped : BLOCK;
+            memcpy(tap + tapped * 2, o, (size_t)n * 4);
+            tapped += n;
+        }
         /* finished voices leave the list */
         f = sceKernelCpuSuspendIntr();
         for (int i = 0; i < nvoices; ) {
@@ -462,65 +350,103 @@ static Src *check_src(lua_State *L, int i) {
     return *p;
 }
 
-static void set_step(Src *s, double pitch) {
-    if (pitch < 0.05) pitch = 0.05;
-    if (pitch > 8) pitch = 8;
-    s->step = (int)((double)s->rate / OUT_RATE * pitch * 65536.0);
-    if (s->step < 1) s->step = 1;
-}
-
-static Src *new_src(void) {
-    Src *s = calloc(1, sizeof(Src));
-    if (!s) return NULL;
-    s->vol = 256; s->seek_to = -1;
-    return s;
-}
-
-static int push_src(lua_State *L, Src *s) {
+/* A new source on top of the stack, freed with it if what follows raises an error. */
+static Src *push_src(lua_State *L) {
     Src **p = lua_newuserdata(L, sizeof(Src *));
-    *p = s;
+    *p = NULL;
     luaL_getmetatable(L, SRC); lua_setmetatable(L, -2);
-    return 1;
+    Src *s = calloc(1, sizeof(Src));
+    if (!s) { luaL_error(L, "Not enough memory."); return NULL; }
+    s->pitch = 1; s->seek_to = -1; s->changed = 1; s->fresh = 1;
+    place_default(&s->place);
+    return *p = s;
 }
+static int refuse(lua_State *L, const char *what) { lua_pushnil(L); lua_pushfstring(L, "%s: %s", what, mp3_why); return 2; }
 
-static int ends_with(const char *s, const char *ext) {
-    size_t a = strlen(s), b = strlen(ext);
-    if (a < b) return 0;
-    for (size_t i = 0; i < b; i++) {
-        char c = s[a - b + i]; if (c >= 'A' && c <= 'Z') c += 32;
-        if (c != ext[i]) return 0;
-    }
-    return 1;
-}
-
-/* audio_new(path [, stream]) -> source | nil, message */
+/* audio_new(path [, stream]) or audio_new(nil, stream, bytes) -> source, or nil and the reason */
 static int l_audio_new(lua_State *L) {
-    const char *path = luaL_checkstring(L, 1);
-    int want_stream = lua_toboolean(L, 2);
-    Src *s = new_src();
-    if (!s) { lua_pushnil(L); lua_pushstring(L, "out of memory"); return 2; }
-    strncpy(s->path, path, sizeof s->path - 1);
-    if (!ends_with(path, ".mp3")) { free(s); lua_pushnil(L); lua_pushstring(L, "unsupported audio format (the native PSP backend plays .mp3; lovepsp package converts .ogg and .wav)"); return 2; }
-    int too_big = 0;
+    const char *path = luaL_optstring(L, 1, NULL);
+    int want_stream = lua_toboolean(L, 2), too_big = 0;
+    size_t size = 0;
+    const char *bytes = path ? NULL : luaL_checklstring(L, 3, &size);
+    Src *s = push_src(L);
+    if (path) snprintf(s->path, sizeof s->path, "%s", path);
+    else {
+        if (!(s->bytes = malloc(sizeof(Bytes) + size))) return luaL_error(L, "Not enough memory.");
+        s->bytes->refs = 1; s->bytes->size = (long)size;
+        memcpy(s->bytes->data, bytes, size);
+    }
     if (!want_stream) {
-        Pcm *pcm = calloc(1, sizeof(Pcm));
-        long fr; int rt, ch;
-        int16_t *d = pcm ? read_mp3_static(path, &fr, &rt, &ch, &too_big) : NULL;
-        if (d) {
-            pcm->data = d; pcm->frames = fr; pcm->rate = rt; pcm->channels = 2; pcm->refs = 1;
-            s->pcm = pcm; s->rate = rt; s->channels = ch; s->total_frames = fr;
-        } else {
-            free(pcm);
-            if (!too_big) { free(s); lua_pushnil(L); lua_pushfstring(L, "could not decode the MP3 file: %s", mp3_why); return 2; }
-            want_stream = 1;
-        }
+        s->pcm = read_static(s->path, s->bytes, &too_big);
+        if (s->pcm) { s->rate = s->pcm->rate; s->channels = s->pcm->channels; s->total_frames = s->pcm->frames; return 1; }
+        if (!too_big) return refuse(L, "could not decode the MP3 data");
     }
-    if (want_stream) {
-        s->is_stream = 1;
-        if (!stream_open(s)) { free(s); lua_pushnil(L); lua_pushfstring(L, "could not open the MP3 file: %s", mp3_why); return 2; }
+    s->is_stream = 1;
+    return stream_open(s) ? 1 : refuse(L, "could not open the MP3 data");
+}
+
+/* audio_sound(SoundData) -> a static source with a copy of the samples */
+static int l_audio_sound(lua_State *L) {
+    const Sound *d = sound_arg(L, 1);
+    Src *s = push_src(L);
+    int count = d->samples * d->channels;
+    Pcm *p = s->pcm = calloc(1, sizeof(Pcm));
+    if (p) { p->refs = 1; p->data = malloc((size_t)count * 2 + 2); }
+    if (!p || !p->data) return luaL_error(L, "Not enough memory.");
+    sound_copy16(d, 0, count, p->data);
+    s->total_frames = p->frames = d->samples;
+    s->rate = p->rate = d->rate; s->channels = p->channels = d->channels;
+    return 1;
+}
+
+/* audio_queueable(rate, channels, chunks) -> a source that plays what audio_queue gives it */
+static Queue *new_queue(lua_State *L, int size) {
+    Queue *q = calloc(1, sizeof(Queue) + (size_t)size * sizeof(Chunk));
+    if (!q) luaL_error(L, "Not enough memory.");
+    q->size = size;
+    return q;
+}
+static int l_audio_queueable(lua_State *L) {
+    int rate = luaL_checkinteger(L, 1), channels = luaL_checkinteger(L, 2), size = luaL_checkinteger(L, 3);
+    Src *s = push_src(L);
+    s->queue = new_queue(L, size < 1 ? 1 : size > MAX_QUEUE ? MAX_QUEUE : size);
+    s->rate = rate; s->channels = channels;
+    return 1;
+}
+/* audio_queue(source, SoundData, first, samples) -> false when every chunk waits */
+static int l_audio_queue(lua_State *L) {
+    Src *s = check_src(L, 1);
+    const Sound *d = sound_arg(L, 2);
+    int first = luaL_checkinteger(L, 3), n = luaL_checkinteger(L, 4);
+    Queue *q = s->queue;
+    if (!q || q->count >= q->size) { lua_pushboolean(L, 0); return 1; }
+    Chunk *c = &q->chunk[q->tail];
+    if (c->room < n) {
+        free(c->data);
+        c->data = malloc((size_t)n * 2 * s->channels);
+        c->room = c->data ? n : 0;
+        if (!c->data) return luaL_error(L, "Not enough memory.");
     }
-    set_step(s, 1.0);
-    return push_src(L, s);
+    sound_copy16(d, first * s->channels, n * s->channels, c->data);
+    c->frames = n;
+    q->tail = (q->tail + 1) % q->size;
+    int f = sceKernelCpuSuspendIntr();
+    q->count++;
+    sceKernelCpuResumeIntr(f);
+    lua_pushboolean(L, 1);
+    return 1;
+}
+/* audio_queued(source) -> free chunks, samples that wait */
+static int l_audio_queued(lua_State *L) {
+    const Queue *q = check_src(L, 1)->queue;
+    long sum = 0;
+    if (!q) return 0;
+    int f = sceKernelCpuSuspendIntr();
+    int count = q->count;
+    for (int i = 0; i < count; i++) sum += q->chunk[(q->head + i) % q->size].frames;
+    sceKernelCpuResumeIntr(f);
+    lua_pushinteger(L, q->size - count); lua_pushinteger(L, sum);
+    return 2;
 }
 
 static int l_audio_gc(lua_State *L) {
@@ -529,23 +455,23 @@ static int l_audio_gc(lua_State *L) {
     if (!s) return 0;
     *p = NULL;
     s->dead = 1;
+    if (!started) { src_free(s); return 0; }
     int f = sceKernelCpuSuspendIntr();
     for (int i = 0; i < nvoices; i++) if (voices[i] == s) { voices[i] = voices[--nvoices]; break; }
-    if (ngrave < 64) graveyard[ngrave++] = s; else s = NULL;
+    if (ngrave < 64) graveyard[ngrave++] = s;         /* a full graveyard leaks the source rather than free it under the mixer */
     sceKernelCpuResumeIntr(f);
-    if (!s) { /* graveyard full: leak this one rather than free under the mixer */ }
-    if (started == 0) drain_graveyard();
     return 0;
 }
 
 static int l_audio_play(lua_State *L) {
     Src *s = check_src(L, 1);
     ensure_mixer();
-    if (s->state == ST_PLAYING) { lua_pushboolean(L, 1); return 1; }
+    if (s->state == ST_PLAYING || (s->queue && !s->queue->count)) { lua_pushboolean(L, 1); return 1; }
     int f = sceKernelCpuSuspendIntr();
     int listed = 0;
     for (int i = 0; i < nvoices; i++) if (voices[i] == s) listed = 1;
     if (!listed && nvoices < MAX_VOICES) voices[nvoices++] = s; else if (!listed) { sceKernelCpuResumeIntr(f); lua_pushboolean(L, 0); return 1; }
+    if (s->state == ST_STOPPED) s->fresh = 1;
     s->state = ST_PLAYING;
     sceKernelCpuResumeIntr(f);
     lua_pushboolean(L, 1);
@@ -554,75 +480,135 @@ static int l_audio_play(lua_State *L) {
 static int l_audio_pause(lua_State *L) { Src *s = check_src(L, 1); if (s->state == ST_PLAYING) s->state = ST_PAUSED; return 0; }
 static int l_audio_stop(lua_State *L) {
     Src *s = check_src(L, 1);
+    int f = sceKernelCpuSuspendIntr();
     s->state = ST_STOPPED;
-    s->seek_to = 0;                      /* the mixer rewinds when it next sees the source, or on the next play */
+    s->seek_to = s->queue ? -1 : 0;      /* the mixer rewinds when it next sees the source, or on the next play */
     s->pos = 0;
+    if (s->queue) { s->queue->head = s->queue->tail = 0; s->queue->count = 0; }
+    sceKernelCpuResumeIntr(f);
     return 0;
 }
-static int l_audio_volume(lua_State *L) {
-    Src *s = check_src(L, 1);
-    double v = luaL_checknumber(L, 2);
-    s->vol = (int)(v < 0 ? 0 : v > 4 ? 1024 : v * 256.0);
-    return 0;
-}
-static int l_audio_pitch(lua_State *L) { Src *s = check_src(L, 1); set_step(s, luaL_checknumber(L, 2)); return 0; }
+static int l_audio_pitch(lua_State *L) { Src *s = check_src(L, 1); s->pitch = (float)luaL_checknumber(L, 2); s->changed++; return 0; }
 static int l_audio_loop(lua_State *L) { Src *s = check_src(L, 1); s->loop = lua_toboolean(L, 2); return 0; }
 static int l_audio_playing(lua_State *L) { lua_pushboolean(L, check_src(L, 1)->state == ST_PLAYING); return 1; }
 static int l_audio_paused(lua_State *L) { lua_pushboolean(L, check_src(L, 1)->state == ST_PAUSED); return 1; }
-static int l_audio_tell(lua_State *L) {
+
+/* audio_place(source, what, ...): the numbers of one setting of a Source, in the order LÖVE's setter takes them */
+static const char *const PLACE_NAMES[] = { "Volume", "VolumeLimits", "Position", "Velocity", "Direction", "Relative", "Cone", "AttenuationDistances", "Rolloff", "AirAbsorption", "Filter", NULL };
+static float num(lua_State *L, int i) { return lua_isboolean(L, i) ? (float)lua_toboolean(L, i) : (float)luaL_checknumber(L, i); }
+static float part(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+static int l_audio_place(lua_State *L) {
     Src *s = check_src(L, 1);
-    lua_pushnumber(L, (double)(long)(s->pos >> 16) / (s->rate ? s->rate : 1));
-    return 1;
-}
-static int l_audio_seek(lua_State *L) {
-    Src *s = check_src(L, 1);
-    double t = luaL_checknumber(L, 2);
-    s->seek_to = (long)(t * s->rate);
+    Place *p = &s->place;
+    int what = luaL_checkoption(L, 2, NULL, PLACE_NAMES);
+    float a = num(L, 3), b = num(L, lua_isnoneornil(L, 4) ? 3 : 4), c = num(L, lua_isnoneornil(L, 5) ? 3 : 5);
+    float *v = what == 2 ? p->pos : what == 3 ? p->vel : p->dir;
+    switch (what) {
+    case 0: p->volume = a < 0 ? 0 : a; break;
+    case 1: p->low = a; p->high = b; break;
+    case 2: case 3: case 4: v[0] = a; v[1] = b; v[2] = c; break;
+    case 5: p->relative = a != 0; break;
+    case 6: p->inner = (float)(int)(a * 57.29577951f); p->outer = (float)(int)(b * 57.29577951f); p->outer_volume = part(c); p->outer_high = part(num(L, 6)); break;
+    case 7: p->ref = a; p->max = b; break;
+    case 8: p->rolloff = a; break;
+    case 9: p->air = a; break;
+    case 10: p->filter_volume = part(a); p->filter_low = part(b); p->filter_high = part(c); break;
+    }
+    s->changed++;
     return 0;
 }
-static int l_audio_duration(lua_State *L) {
-    Src *s = check_src(L, 1);
-    lua_pushnumber(L, (double)s->total_frames / (s->rate ? s->rate : 1));
-    return 1;
+/* audio_listener(what, ...): the same for love.audio */
+static int l_audio_listener(lua_State *L) {
+    static const char *const names[] = { "Position", "Velocity", "Orientation", "DistanceModel", "DopplerScale", NULL };
+    static const char *const models[] = { "none", "inverse", "inverseclamped", "linear", "linearclamped", "exponent", "exponentclamped", NULL };
+    int what = luaL_checkoption(L, 1, NULL, names);
+    if (what == 3) listener.model = luaL_checkoption(L, 2, NULL, models);
+    else if (what == 4) listener.doppler = num(L, 2);
+    else {
+        float *v = what == 0 ? listener.pos : what == 1 ? listener.vel : listener.forward;
+        for (int i = 0; i < 3; i++) v[i] = num(L, i + 2);
+        if (what == 2) for (int i = 0; i < 3; i++) listener.up[i] = num(L, i + 5);
+    }
+    listener_changed++;
+    return 0;
 }
+
+static int l_audio_tell(lua_State *L) {
+    Src *s = check_src(L, 1);
+    long at = s->seek_to >= 0 ? s->seek_to : (long)(s->pos >> 16);
+    lua_pushnumber(L, (lua_Number)at / s->rate); lua_pushinteger(L, at);
+    return 2;
+}
+/* audio_seek(source, sample) */
+static int l_audio_seek(lua_State *L) {
+    Src *s = check_src(L, 1);
+    long at = (long)luaL_checknumber(L, 2);
+    if (s->state == ST_PLAYING && !s->queue && at >= s->total_frames && !s->loop) return l_audio_stop(L);
+    s->seek_to = at;
+    return 0;
+}
+/* audio_info(source) -> rate, channels, streamed or not, samples */
 static int l_audio_info(lua_State *L) {
     Src *s = check_src(L, 1);
-    lua_pushinteger(L, s->rate); lua_pushinteger(L, s->channels); lua_pushboolean(L, s->is_stream);
-    return 3;
+    lua_pushinteger(L, s->rate); lua_pushinteger(L, s->channels); lua_pushboolean(L, s->is_stream); lua_pushinteger(L, s->total_frames);
+    return 4;
 }
-/* A static source shares its decoded data; a streamed one opens the file again. */
+/* A static source shares its decoded data; a streamed one opens the file again; a queueable one has nothing queued. */
 static int l_audio_clone(lua_State *L) {
-    Src *o = check_src(L, 1);
-    Src *s = new_src();
-    if (!s) { lua_pushnil(L); return 1; }
-    strncpy(s->path, o->path, sizeof s->path);
+    Src *o = check_src(L, 1), *s = push_src(L);
+    memcpy(s->path, o->path, sizeof s->path);
     s->rate = o->rate; s->channels = o->channels; s->total_frames = o->total_frames;
-    s->vol = o->vol; s->step = o->step; s->loop = o->loop;
-    if (o->is_stream) {
+    s->pitch = o->pitch; s->loop = o->loop; s->place = o->place;
+    if (o->bytes) { s->bytes = o->bytes; s->bytes->refs++; }
+    if (o->queue) s->queue = new_queue(L, o->queue->size);
+    else if (o->is_stream) {
         s->is_stream = 1;
-        if (!stream_open(s)) { free(s); lua_pushnil(L); return 1; }
+        if (!stream_open(s)) return refuse(L, "could not open the MP3 data");
     } else { s->pcm = o->pcm; s->pcm->refs++; }
-    return push_src(L, s);
+    return 1;
 }
 static int l_audio_master(lua_State *L) {
-    if (lua_isnone(L, 1)) { lua_pushnumber(L, master / 256.0); return 1; }
-    double v = luaL_checknumber(L, 1);
-    master = (int)(v < 0 ? 0 : v > 1 ? 256 : v * 256.0);
+    if (lua_isnone(L, 1)) { lua_pushnumber(L, master); return 1; }
+    float v = (float)luaL_checknumber(L, 1);
+    master = v < 0 ? 0 : v;
+    listener_changed++;
     return 0;
 }
 static int l_audio_count(lua_State *L) { lua_pushinteger(L, nvoices); return 1; }
 
+/* audio_tap(frames) starts to keep what is played; audio_tap() -> the 16-bit stereo samples, or nil while some are missing */
+static int l_audio_tap(lua_State *L) {
+    if (lua_isnone(L, 1)) {
+        if (!tap || tapped < tap_frames) return 0;
+        lua_pushlstring(L, (const char *)tap, (size_t)tap_frames * 4);
+        free((void *)tap); tap = NULL;
+        return 1;
+    }
+    int frames = luaL_checkinteger(L, 1);
+    int16_t *room = malloc((size_t)frames * 4);
+    if (!room) return luaL_error(L, "Not enough memory.");
+    ensure_mixer();
+    int f = sceKernelCpuSuspendIntr();
+    int16_t *old = tap;
+    tap = room; tap_frames = frames; tapped = 0;
+    sceKernelCpuResumeIntr(f);
+    free(old);
+    return 0;
+}
+
 static const luaL_Reg audio_funcs[] = {
-    {"audio_new", l_audio_new}, {"audio_play", l_audio_play}, {"audio_pause", l_audio_pause}, {"audio_stop", l_audio_stop},
-    {"audio_volume", l_audio_volume}, {"audio_pitch", l_audio_pitch}, {"audio_loop", l_audio_loop},
+    {"audio_new", l_audio_new}, {"audio_sound", l_audio_sound}, {"audio_queueable", l_audio_queueable}, {"audio_queue", l_audio_queue},
+    {"audio_queued", l_audio_queued}, {"audio_play", l_audio_play}, {"audio_pause", l_audio_pause}, {"audio_stop", l_audio_stop},
+    {"audio_pitch", l_audio_pitch}, {"audio_loop", l_audio_loop}, {"audio_place", l_audio_place}, {"audio_listener", l_audio_listener},
     {"audio_is_playing", l_audio_playing}, {"audio_is_paused", l_audio_paused}, {"audio_tell", l_audio_tell},
-    {"audio_seek", l_audio_seek}, {"audio_duration", l_audio_duration}, {"audio_info", l_audio_info},
-    {"audio_clone", l_audio_clone}, {"audio_master", l_audio_master}, {"audio_count", l_audio_count},
+    {"audio_seek", l_audio_seek}, {"audio_info", l_audio_info},
+    {"audio_clone", l_audio_clone}, {"audio_master", l_audio_master}, {"audio_count", l_audio_count}, {"audio_tap", l_audio_tap},
     {NULL, NULL}
 };
 
 /* Adds the audio functions to the table on top of the stack (the `native` module). */
 void audio_register(lua_State *L) {
+    listener_default(&listener);
     luaL_newmetatable(L, SRC);
     lua_pushcfunction(L, l_audio_gc); lua_setfield(L, -2, "__gc");
     lua_pop(L, 1);

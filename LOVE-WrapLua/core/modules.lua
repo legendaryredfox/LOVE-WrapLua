@@ -28,6 +28,7 @@ lv1lua.load(backend .. "event.lua")
 lv1lua.load(backend .. "keyboard.lua")
 
 lv1lua.load("LOVE-WrapLua/filesystem.lua")
+lv1lua.load("LOVE-WrapLua/sound.lua")
 lv1lua.load("LOVE-WrapLua/math.lua")
 lv1lua.load("LOVE-WrapLua/system.lua")
 lv1lua.load("LOVE-WrapLua/window.lua")

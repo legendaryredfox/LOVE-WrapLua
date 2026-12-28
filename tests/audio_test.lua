@@ -189,11 +189,12 @@ local function shared_suite(mode)
             T.near(s:tell(), 6)
         end)
 
-        T.it("pitch rejects zero and negatives", function()
+        T.it("pitch refuses zero and negatives, as in LOVE", function()
             local s = love.audio.newSource("p.mp3", kind)
-            s:setPitch(0)
-            T.eq(s:getPitch(), 1)
-            s:setPitch(-2)
+            for _, bad in ipairs({ 0, -2 }) do
+                local done, err = pcall(s.setPitch, s, bad)
+                T.nok(done); T.ok(err:find("Pitch has to be non-zero, positive, finite number.", 1, true), err)
+            end
             T.eq(s:getPitch(), 1)
         end)
 

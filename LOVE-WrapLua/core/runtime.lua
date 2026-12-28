@@ -25,6 +25,7 @@ love = {}
 love.graphics   = {}
 love.timer      = {}
 love.audio      = {}
+love.sound      = {}
 love.event      = {}
 love.math       = {}
 love.system     = {}

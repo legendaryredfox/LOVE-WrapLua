@@ -661,42 +661,84 @@ end
 love._begin = function() N.begin_frame() end
 
 -- ------------------------------------------------------------------------ audio / sound
--- Sources are C voices mixed by the engine's audio thread (native/src/audio.c): .mp3 only, decoded on the Media Engine,
--- with pitch, volume, looping and seek. `lovepsp package` converts a game's .ogg and .wav files to .mp3, and a name
--- ending in .ogg or .wav plays its .mp3 sibling. A file that cannot be played (other formats, missing, unreadable, an
--- .ogg or .wav that was not converted) gives a silent source and a
--- line in psp_log.txt, so a game that loads its sounds at start keeps running.
-local Source = {}; Source.__index = Source
+-- Sources are C voices mixed by the engine's audio thread (native/src/audio.c): .mp3 files, decoded on the Media Engine, SoundData, WAV
+-- files and what a queueable Source gets. `lovepsp package` converts a game's .ogg and .wav files to .mp3, and a name ending in .ogg or
+-- .wav plays its .mp3 sibling. A file that cannot be played (other formats, missing, unreadable, an .ogg that was not converted)
+-- gives a silent source and a line in psp_log.txt, so a game that loads its sounds at start keeps running.
+love.audio = {}
+
+-- the path of the .mp3 file behind a sound's name, or nil
+local function mp3Path(name)
+    local sibling = name:gsub("%.[oO][gG][gG]$", ".mp3"):gsub("%.[wW][aA][vV]$", ".mp3")
+    return sibling:lower():match("%.mp3$") and resolve(sibling) or nil
+end
+lv1lua.soundEngine = {
+    block = N.sound_block, get = N.sound_get, set = N.sound_set, string = N.sound_string, read = N.decoder_read, seek = N.decoder_seek,
+    open = function(name, bytes)
+        if bytes then return N.decoder_open(nil, bytes) end
+        local path = mp3Path(name)
+        if not path then return nil, "it has no .mp3 file" end
+        return N.decoder_open(path)
+    end,
+}
+lv1lua.load("LOVE-WrapLua/sound.lua")
+lv1lua.loadOnce("LOVE-WrapLua/core/sourceplace.lua")
+
+local Source = lv1lua.util.class("Source")
 local all_sources = setmetatable({}, { __mode = "k" })
+local timeUnit, checkPitch, checkFormat = lv1lua.core.timeUnit, lv1lua.core.checkPitch, lv1lua.core.checkFormat
 
 local function wrap_source(h, kind)
-    local s = setmetatable({ _h = h, _kind = kind, _vol = 1, _pitch = 1, _loop = false }, Source)
+    local rate, channels, _, samples = N.audio_info(h)
+    local s = setmetatable({ _h = h, _kind = kind, _vol = 1, _pitch = 1, _loop = false, _rate = rate, _channels = channels, _samples = samples }, Source)
     all_sources[s] = true
     return s
 end
 
-love.audio = {}
 local NOAUDIO = loadfile("noaudio.flag") ~= nil   -- noaudio.flag next to the EBOOT: every source is silent (A/B runs)
-function love.audio.newSource(path, kind)
-    local silent = stub("Source")
+local function silent(why)
+    if why then PSP_LOG("audio: " .. why .. "; silent source") end
+    return stub("Source")()
+end
+local function is(v, name) return type(v) == "table" and v.typeOf and v:typeOf(name) end
+
+-- newSource(file name, File, FileData, Decoder or SoundData [, "static" or "stream"])
+function love.audio.newSource(from, kind)
     if NOAUDIO then return silent() end
-    if type(path) ~= "string" then
-        PSP_LOG("audio: newSource needs a file name, got " .. type(path) .. "; silent source")
-        return silent()
+    if kind ~= nil and kind ~= "static" and kind ~= "stream" then
+        if kind == "queue" then error("Cannot create queueable sources using newSource. Use newQueueableSource instead.", 2) end
+        error(("Invalid source type '%s', expected one of: 'static', 'stream', 'queue'"):format(tostring(kind)), 2)
     end
-    local sibling = path:gsub("%.[oO][gG][gG]$", ".mp3")
-    sibling = sibling:gsub("%.[wW][aA][vV]$", ".mp3")
-    local p = resolve(sibling) or resolve(path)
-    if not p then
-        PSP_LOG("audio: " .. path .. " not found; silent source")
-        return silent()
+    if is(from, "SoundData") then
+        checkFormat(from:getBitDepth(), from:getChannelCount())
+        return wrap_source(N.audio_sound(from), "static")
     end
-    local h, err = N.audio_new(p, kind == "stream")
-    if not h then
-        PSP_LOG("audio: " .. path .. ": " .. tostring(err) .. "; silent source")
-        return silent()
+    local name, bytes = from, nil
+    if is(from, "Decoder") then
+        kind, name, bytes = "stream", from._name, from._data
+        if from._wav then return wrap_source(N.audio_sound(love.sound.newSoundData(from:clone())), kind) end
+    elseif is(from, "FileData") then name, bytes = from:getFilename(), from:getString()
+    elseif is(from, "File") then name = from:getFilename()
+    elseif type(from) ~= "string" then return silent("newSource needs a file name, got " .. type(from)) end
+    local h, err
+    local path = not bytes and mp3Path(name)
+    if path then h, err = N.audio_new(path, kind == "stream")
+    elseif bytes and bytes:sub(1, 4) ~= "RIFF" then h, err = N.audio_new(nil, kind == "stream", bytes)
+    else
+        local ok, result = pcall(love.sound.newSoundData, from)
+        if ok then h = N.audio_sound(result) else err = result end
     end
+    if not h then return silent(tostring(name) .. ": " .. tostring(err)) end
     return wrap_source(h, kind or "static")
+end
+-- newQueueableSource(rate, bits, channels [, buffers]): plays the SoundData its queue method gets
+function love.audio.newQueueableSource(rate, bits, channels, buffers)
+    checkFormat(bits, channels)
+    if NOAUDIO then return silent() end
+    buffers = buffers or 0
+    local s = wrap_source(N.audio_queueable(rate, channels, buffers < 1 and 8 or buffers), "queue")
+    s._bits = bits
+    return s
 end
 -- true when every call answers true
 local function each(list, fn, ...)
@@ -730,38 +772,64 @@ function Source:rewind() N.audio_seek(self._h, 0) end
 function Source:isPlaying() return N.audio_is_playing(self._h) end
 function Source:isPaused() return N.audio_is_paused(self._h) end
 function Source:isStopped() return not N.audio_is_playing(self._h) and not N.audio_is_paused(self._h) end
-function Source:setVolume(v) self._vol = v; N.audio_volume(self._h, v) end
+function Source:setVolume(v) N.audio_place(self._h, "Volume", v); self._vol = v end
 function Source:getVolume() return self._vol end
-function Source:setPitch(p) self._pitch = p; N.audio_pitch(self._h, p) end
+function Source:setPitch(p) checkPitch(p); self._pitch = p; N.audio_pitch(self._h, p) end
 function Source:getPitch() return self._pitch end
-function Source:setLooping(b) self._loop = b and true or false; N.audio_loop(self._h, self._loop) end
+function Source:setLooping(b)
+    if self._kind == "queue" then error("Queueable Sources can not be looped.", 2) end
+    self._loop = b and true or false
+    N.audio_loop(self._h, self._loop)
+end
 function Source:isLooping() return self._loop end
-local function secs(self, v, unit)
-    if unit == "samples" then local rate = N.audio_info(self._h); return v * rate end
-    return v
-end
 function Source:seek(pos, unit)
-    if unit == "samples" then local rate = N.audio_info(self._h); pos = pos / rate end
-    N.audio_seek(self._h, pos)
+    if type(pos) == "number" and pos < 0 then error("bad argument #1 to 'seek' (can't seek to a negative position)", 2) end
+    N.audio_seek(self._h, timeUnit(unit) and pos or pos * self._rate)
 end
-function Source:tell(unit) return secs(self, N.audio_tell(self._h), unit) end
-function Source:getDuration(unit) return secs(self, N.audio_duration(self._h), unit) end
-function Source:getChannelCount() local _, ch = N.audio_info(self._h); return ch end
+function Source:tell(unit)
+    local seconds, samples = N.audio_tell(self._h)
+    if timeUnit(unit) then return samples end
+    return seconds
+end
+function Source:getDuration(unit)
+    local samples = self._samples
+    if self._kind == "queue" then samples = select(2, N.audio_queued(self._h)) end
+    if timeUnit(unit) then return samples end
+    return samples / self._rate
+end
+function Source:getChannelCount() return self._channels end
 function Source:getType() return self._kind end
+function Source:release() N.audio_stop(self._h); return true end
+lv1lua.core.placeSources(Source)
+function Source:_place(name, ...) N.audio_place(self._h, name, ...) end
 function Source:clone()
-    local h = N.audio_clone(self._h)
-    if not h then return stub("Source")() end
+    local h, err = N.audio_clone(self._h)
+    if not h then return silent(err) end
     local c = wrap_source(h, self._kind)
-    c:setVolume(self._vol); c:setPitch(self._pitch); c:setLooping(self._loop)
+    c._vol, c._pitch, c._loop, c._bits = self._vol, self._pitch, self._loop, self._bits
+    lv1lua.core.copyPlace(self, c)
     return c
 end
-function Source:release() N.audio_stop(self._h); return true end
-function Source:type() return "Source" end
-function Source:typeOf(t) return t == "Source" or t == "Object" end
-lv1lua.loadOnce("LOVE-WrapLua/core/sourceplace.lua")
-lv1lua.core.placeSources(Source)
+function Source:getFreeBufferCount()
+    if self._kind == "queue" then return (N.audio_queued(self._h)) end
+    return 0
+end
+-- queue(SoundData [, bytes]) or queue(SoundData, first byte, bytes); false when no buffer is free
+function Source:queue(data, offset, length)
+    if self._kind ~= "queue" then error("Only queueable Sources can be queued with sound data.", 2) end
+    if not is(data, "SoundData") then error("bad argument #1 to 'queue' (SoundData expected, got " .. (data == nil and "no value" or type(data)) .. ")", 2) end
+    if length == nil then offset, length = 0, offset or data:getSize() end
+    if offset < 0 or length < 0 or length > data:getSize() - offset then error("Data region out of bounds.", 2) end
+    if data:getSampleRate() ~= self._rate or data:getBitDepth() ~= self._bits or data:getChannelCount() ~= self._channels then
+        error("Queued sound data must have same format as sound Source.", 2)
+    end
+    local frame = self._bits / 8 * self._channels
+    if length % frame ~= 0 then error(("Data length must be a multiple of sample size (%d bytes)."):format(frame), 2) end
+    if length == 0 then return true end
+    return N.audio_queue(self._h, data, math.floor(offset / frame), length / frame)
+end
+lv1lua.audioListener = N.audio_listener
 
-love.sound = { newSoundData = stub("SoundData") }
 function Stub:setVolume() end
 function Stub:setPitch() end
 function Stub:stop() end
@@ -1042,7 +1110,6 @@ do
     love.joystick.getGamepadMappingString = function(guid) if guid == love.joystick.getJoysticks()[1]:getGUID() then return guid .. PAD_MAPPING end end
     love.joystick.setGamepadMapping = function() return true end
     love.joystick.saveGamepadMappings = function() return "" end
-    love.audio.newQueueableSource = stub("Source")
     -- love.data.encode/decode: base64 and hex
     love.data.encode = function(_, fmt, data) if fmt == "hex" then return (data:gsub(".", function(c) return ("%02x"):format(c:byte()) end)) end return N.b64encode(data) end
     love.data.decode = function(_, fmt, data) if fmt == "hex" then return (data:gsub("%x%x", function(h) return string.char(tonumber(h, 16)) end)) end return N.b64decode(data) end

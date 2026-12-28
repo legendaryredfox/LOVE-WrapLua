@@ -515,36 +515,60 @@ function M.hash(name, d)
     end
     return (sha2[name](d):gsub("%x%x", function(h) return string.char(tonumber(h, 16)) end))
 end
--- Audio voices: a state machine with the same contract as native/src/audio.c (play, pause, stop, volume, pitch,
--- loop, seek, tell, duration, clone, master volume). Tests move time with M.audio_advance(seconds).
+-- Audio voices: a state machine with the same contract as native/src/audio.c. Tests move time with M.audio_advance(seconds).
 local voices, master = {}, 1
 local function audio_check(h) assert(h and h.audio, "not an audio source") return h end
-function M.audio_new(path, stream)
-    rec("audio_new", path, stream)
-    if not path:find("%.mp3$") then return nil, "unsupported audio format (the native PSP backend plays .mp3)" end
-    local h = { audio = true, path = path, stream = stream and true or false, rate = 44100, channels = 2, dur = 2,
-                state = "stopped", vol = 1, pitch = 1, loop = false, pos = 0 }
+local function voice(h)
+    h.audio, h.state, h.pitch, h.loop, h.pos, h.place = true, "stopped", h.pitch or 1, h.loop or false, 0, {}
     voices[#voices + 1] = h
     return h
 end
-function M.audio_play(h) audio_check(h); rec("audio_play"); if h.state ~= "playing" then h.state = "playing" end; return true end
+function M.audio_new(path, stream, bytes)
+    rec("audio_new", path, stream, bytes)
+    if path and not path:find("%.mp3$") or bytes and bytes:sub(1, 3) ~= "ID3" then return nil, "could not decode the MP3 data: no MP3 frame found" end
+    return voice({ stream = stream and true or false, rate = 44100, channels = path and path:find("tone") and 1 or 2, samples = 2 * 44100 })
+end
+function M.audio_sound(sd)
+    rec("audio_sound", sd)
+    return voice({ stream = false, rate = sd:getSampleRate(), channels = sd:getChannelCount(), samples = sd:getSampleCount() })
+end
+function M.audio_queueable(rate, channels, size)
+    rec("audio_queueable", rate, channels, size)
+    return voice({ rate = rate, channels = channels, samples = 0, size = math.min(size, 64), queue = {} })
+end
+function M.audio_queue(h, sd, first, samples)
+    rec("audio_queue", h, sd, first, samples)
+    if #audio_check(h).queue >= h.size then return false end
+    h.queue[#h.queue + 1] = samples
+    return true
+end
+function M.audio_queued(h)
+    local sum = 0
+    for _, n in ipairs(audio_check(h).queue) do sum = sum + n end
+    return h.size - #h.queue, sum
+end
+function M.audio_play(h)
+    audio_check(h); rec("audio_play")
+    if not (h.queue and not h.queue[1]) then h.state = "playing" end
+    return true
+end
 function M.audio_pause(h) audio_check(h); if h.state == "playing" then h.state = "paused" end end
-function M.audio_stop(h) audio_check(h); h.state = "stopped"; h.pos = 0 end
-function M.audio_volume(h, v) audio_check(h).vol = v end
+function M.audio_stop(h) audio_check(h); h.state = "stopped"; h.pos = 0; if h.queue then h.queue = {} end end
+function M.audio_place(h, what, ...) rec("audio_place", h, what, ...); audio_check(h).place[what] = { ... } end
+function M.audio_listener(...) rec("audio_listener", ...) end
 function M.audio_pitch(h, p) audio_check(h).pitch = p end
 function M.audio_loop(h, b) audio_check(h).loop = b and true or false end
 function M.audio_is_playing(h) return audio_check(h).state == "playing" end
 function M.audio_is_paused(h) return audio_check(h).state == "paused" end
-function M.audio_tell(h) return audio_check(h).pos end
-function M.audio_seek(h, t) audio_check(h).pos = t end
-function M.audio_duration(h) return audio_check(h).dur end
-function M.audio_info(h) audio_check(h); return h.rate, h.channels, h.stream end
+function M.audio_tell(h) audio_check(h); return h.pos / h.rate, h.pos end
+function M.audio_seek(h, at)
+    audio_check(h).pos = math.floor(at)
+    if h.state == "playing" and at >= h.samples then h.pos = 0; if not h.loop then h.state = "stopped" end end
+end
+function M.audio_info(h) audio_check(h); return h.rate, h.channels, h.stream or false, h.samples end
 function M.audio_clone(h)
     audio_check(h)
-    local c = { audio = true, path = h.path, stream = h.stream, rate = h.rate, channels = h.channels, dur = h.dur,
-                state = "stopped", vol = h.vol, pitch = h.pitch, loop = h.loop, pos = 0 }
-    voices[#voices + 1] = c
-    return c
+    return voice({ stream = h.stream, rate = h.rate, channels = h.channels, samples = h.samples, size = h.size, queue = h.queue and {}, pitch = h.pitch, loop = h.loop })
 end
 function M.audio_master(v) if v == nil then return master end; master = v end
 function M.audio_count()
@@ -555,12 +579,51 @@ end
 function M.audio_advance(sec)
     for _, h in ipairs(voices) do
         if h.state == "playing" then
-            h.pos = h.pos + sec * h.pitch
-            if h.pos >= h.dur then
-                if h.loop then h.pos = h.pos % h.dur else h.state = "stopped"; h.pos = 0 end
+            h.pos = h.pos + sec * h.rate * h.pitch
+            while h.queue and h.queue[1] and h.pos >= h.queue[1] do h.pos = h.pos - table.remove(h.queue, 1) end
+            if h.queue and not h.queue[1] or not h.queue and h.pos >= h.samples then
+                if h.loop then h.pos = h.pos % h.samples else h.state = "stopped"; h.pos = 0 end
             end
         end
     end
 end
+-- The samples of a SoundData, in the Lua storage of LOVE-WrapLua/sound.lua loaded apart from the backend's.
+local plain
+local function plainSound()
+    if not plain then
+        local outer = lv1lua
+        lv1lua = { loadOnce = function() end, util = outer.util }
+        local kept = love.sound
+        love.sound = {}
+        dofile("LOVE-WrapLua/sound.lua")
+        plain = { new = love.sound.newSoundData }
+        lv1lua, love.sound = outer, kept
+    end
+    return plain
+end
+local function wav(samples, rate, bits, channels, bytes)
+    local function le(v, n) local s = "" for _ = 1, n do s = s .. string.char(v % 256); v = math.floor(v / 256) end return s end
+    return "RIFF    WAVEfmt " .. le(16, 4) .. le(1, 2) .. le(channels, 2) .. le(rate, 4) .. le(0, 6) .. le(bits, 2) .. "data" .. le(#bytes, 4) .. bytes
+end
+function M.sound_block(samples, rate, bits, channels, bytes)
+    if samples == 0 then return {} end
+    if not bytes then return plainSound().new(samples, rate, bits, channels) end
+    return plainSound().new({ typeOf = function(_, t) return t == "FileData" end, getFilename = function() return "a.wav" end, getString = function() return wav(samples, rate, bits, channels, bytes) end })
+end
+function M.sound_get(sd, ...) return sd._b:getSample(...) end
+function M.sound_set(sd, ...) return sd._b:setSample(...) end
+function M.sound_string(sd) return sd._b:getString() end
+-- An MP3 decoder of two seconds of silence.
+function M.decoder_open(path, bytes)
+    if bytes and bytes:sub(1, 3) ~= "ID3" then return nil, "no MP3 frame found" end
+    return { at = 0 }, 44100, path and path:find("tone") and 1 or 2, 88200, path
+end
+function M.decoder_read(d, n)
+    n = math.min(n or 88200, 88200 - d.at)
+    if n <= 0 then return nil end
+    d.at = d.at + n
+    return M.sound_block(n, 44100, 16, 1)
+end
+function M.decoder_seek(d, at) d.at = at end
 function M.audio_reset() voices, master = {}, 1 end
 return M

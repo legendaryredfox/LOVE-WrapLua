@@ -215,10 +215,9 @@ static int l_image_from_rgba(lua_State *L) {
     return 1;
 }
 
-static int l_tex_pixel(lua_State *L) {
-    Tex *t = luaL_checkudata(L, 1, "balatro.tex");
-    int x = (int)luaL_checknumber(L, 2), y = (int)luaL_checknumber(L, 3);
-    if (!t->tiles || t->vram_off || x < 0 || y < 0 || x >= t->w || y >= t->h) return luaL_error(L, "tex_pixel: out of range or not CPU readable");
+static int tex_readable(const Tex *t, int x, int y) { return t->tiles && !t->vram_off && x >= 0 && y >= 0 && x < t->w && y < t->h; }
+unsigned eng_tex_at(const Tex *t, int x, int y) {
+    if (!tex_readable(t, x, y)) return 0;
     const Tile *k = &t->tiles[(y / TILE_MAX) * t->ntx + (x / TILE_MAX)];
     int lx = x - k->x0, ly = y - k->y0;
     uint32_t c;
@@ -226,6 +225,14 @@ static int l_tex_pixel(lua_State *L) {
     if (k->fmt == 0) memcpy(&c, row + SWZ_X(lx * 4), 4);
     else if (k->fmt == 1) c = k->clut[row[SWZ_X(lx)]];
     else { unsigned char b = row[SWZ_X(lx / 2)]; c = k->clut[(lx & 1) ? (b >> 4) : (b & 15)]; }
+    return c;
+}
+int eng_tex_new(lua_State *L, unsigned char *rgba, int w, int h) { return tex_from_rgba(L, rgba, w, h); }
+static int l_tex_pixel(lua_State *L) {
+    Tex *t = luaL_checkudata(L, 1, "balatro.tex");
+    int x = (int)luaL_checknumber(L, 2), y = (int)luaL_checknumber(L, 3);
+    if (!tex_readable(t, x, y)) return luaL_error(L, "tex_pixel: out of range or not CPU readable");
+    unsigned c = eng_tex_at(t, x, y);
     lua_pushinteger(L, c & 255); lua_pushinteger(L, (c >> 8) & 255); lua_pushinteger(L, (c >> 16) & 255); lua_pushinteger(L, c >> 24);
     return 4;
 }
@@ -830,17 +837,21 @@ static int l_blend(lua_State *L) { trace("blend");
 }
 
 /* -------------------------------------------------------------------- fonts */
-#define GLYPH_HASH 8192
+#define GLYPH_HASH 8192   /* of a font file; an image font has as many places as it needs */
 #define GLYPH_MAX 40   /* largest size glyphs are rasterized at; larger text is stretched from it */
 /* One entry per character and raster size. The advance is in pixels of the font's own size, the bitmap in raster pixels; size 0
-   has no bitmap. */
+   has no bitmap. In an image font every glyph has size 0 and u, v, w, h is its place in the image; page is then the tile that
+   holds all of it, GLYPH_SPLIT when it lies on several, or -1 when nothing of it is visible. */
+#define GLYPH_SPLIT 0x7FFF
 typedef struct Glyph { unsigned key; float adv; short xoff, yoff, w, h, u, v, page; } Glyph;
 typedef struct { Tile tile; int cx, cy, rowh; } Page;
 #define KERN_HASH 1024   /* kern_adv takes 10 bits of its hash */
 typedef struct { int a, b; float k; } Kern;   /* b 0: free */
 typedef struct Font {
     unsigned char *data; stbtt_fontinfo info;
-    float size, lscale, ascent, descent, lineh;
+    float size, lscale, ascent, descent, lineh, line1;   /* lineh: the step to the next line, line1 without setLineHeight */
+    const Tex *image;                                     /* an image font; its environment keeps the texture alive */
+    int hash, shift;                                      /* places in glyphs, and 32 minus the bits of that */
     Page *pages; int npages; Glyph *glyphs; Kern *kern;   /* kern NULL: the font has no kerning, or no memory */
 } Font;
 
@@ -865,7 +876,8 @@ static int l_font_load(lua_State *L) { trace("fontload");
     f->lscale = stbtt_ScaleForPixelHeight(&f->info, size);
     f->size = size;
     int a, d, g; stbtt_GetFontVMetrics(&f->info, &a, &d, &g);
-    f->ascent = a * f->lscale; f->descent = d * f->lscale; f->lineh = (a - d + g) * f->lscale;
+    f->ascent = a * f->lscale; f->descent = d * f->lscale; f->lineh = f->line1 = (a - d + g) * f->lscale;
+    f->hash = GLYPH_HASH; f->shift = 19;
     f->glyphs = calloc(GLYPH_HASH, sizeof(Glyph));
     if (!f->glyphs) { lua_pushnil(L); lua_pushstring(L, "out of memory"); return 2; }
     if (f->info.kern || f->info.gpos) f->kern = calloc(KERN_HASH, sizeof(Kern));
@@ -900,13 +912,14 @@ static int glyph_size(float px) {
     return q < 4 ? 4 : q > GLYPH_MAX ? GLYPH_MAX : q;
 }
 #define GLYPH_KEY(cp, q) (((unsigned)(cp) << 6 | (unsigned)(q)) + 1)
-#define GLYPH_SLOT(key) (((key) * 2654435761u) >> 19)
+#define GLYPH_SLOT(f, key) (((key) * 2654435761u) >> (f)->shift)
 static Glyph *font_glyph_find(Font *f, int cp, int q) {
-    unsigned key = GLYPH_KEY(cp, q), h = GLYPH_SLOT(key);
-    for (int probe = 0; probe < GLYPH_HASH; probe++, h = (h + 1) % GLYPH_HASH) {
+    unsigned key = GLYPH_KEY(cp, q), h = GLYPH_SLOT(f, key);
+    for (int probe = 0; probe < f->hash; probe++, h = (h + 1) & (f->hash - 1)) {
         Glyph *g = &f->glyphs[h];
         if (g->key == key) return g;
         if (!g->key) {
+            if (f->image) return NULL;
             g->key = key; g->page = -1;
             int adv, lsb; stbtt_GetCodepointHMetrics(&f->info, cp, &adv, &lsb);
             g->adv = adv * f->lscale;
@@ -941,7 +954,7 @@ static Glyph *font_glyph_find(Font *f, int cp, int q) {
 }
 static inline Glyph *font_glyph(Font *f, int cp, int q) {
     unsigned key = GLYPH_KEY(cp, q);
-    Glyph *g = &f->glyphs[GLYPH_SLOT(key)];
+    Glyph *g = &f->glyphs[GLYPH_SLOT(f, key)];
     return g->key == key ? g : font_glyph_find(f, cp, q);
 }
 static inline int utf8_next(const unsigned char **s) {
@@ -987,19 +1000,69 @@ static int l_font_width(lua_State *L) { trace("fwidth");
 static int l_font_has(lua_State *L) {
     Font *f = luaL_checkudata(L, 1, "balatro.font");
     const unsigned char *s = (const unsigned char *)luaL_checkstring(L, 2);
-    while (*s) { int cp = utf8_next(&s); if (!stbtt_FindGlyphIndex(&f->info, cp)) { lua_pushboolean(L, 0); return 1; } }
+    while (*s) {
+        int cp = utf8_next(&s);
+        if (f->image ? cp != '\n' && !font_glyph(f, cp, 0) : !stbtt_FindGlyphIndex(&f->info, cp)) { lua_pushboolean(L, 0); return 1; }
+    }
     lua_pushboolean(L, 1); return 1;
+}
+/* native.font_image(tex, glyphs, extra) -> a font, or nil, the glyphs in the image and those in the string when they differ. The top
+   row of the image separates the glyphs: its first pixel is the colour of the gaps. `extra` pixels follow each glyph. */
+static int l_font_image(lua_State *L) {
+    Tex *t = luaL_checkudata(L, 1, "balatro.tex");
+    const char *glyphs = luaL_checkstring(L, 2);
+    float extra = luaL_checknumber(L, 3);
+    if (!tex_readable(t, 0, 0)) return luaL_argerror(L, 1, "an image with pixels expected");
+    int wanted = 0, found = 0, bits = 4;
+    for (const unsigned char *s = (const unsigned char *)glyphs; *s; wanted++) utf8_next(&s);
+    while ((1 << bits) < wanted * 2) bits++;
+    Font *f = lua_newuserdata(L, sizeof(Font)); memset(f, 0, sizeof *f);
+    luaL_getmetatable(L, "balatro.font"); lua_setmetatable(L, -2);
+    f->hash = 1 << bits; f->shift = 32 - bits;
+    f->glyphs = calloc(f->hash, sizeof(Glyph));
+    if (!f->glyphs) return luaL_error(L, "not enough memory for an image font");
+    f->image = t; f->size = f->ascent = f->lineh = f->line1 = t->h;
+    lua_createtable(L, 1, 0); lua_pushvalue(L, 1); lua_rawseti(L, -2, 1); lua_setfenv(L, -2);
+    const unsigned char *s = (const unsigned char *)glyphs;
+    unsigned gap = eng_tex_at(t, 0, 0);
+    for (int x = 0; x < t->w; ) {
+        if (eng_tex_at(t, x, 0) == gap) { x++; continue; }
+        int start = x, seen = 0;
+        for (; x < t->w && eng_tex_at(t, x, 0) != gap; x++)
+            for (int y = 0; y < t->h && !seen; y++) seen = eng_tex_at(t, x, y) >> 24 != 0;
+        found++;
+        if (!*s) continue;
+        unsigned key = GLYPH_KEY(utf8_next(&s), 0), h = GLYPH_SLOT(f, key);
+        while (f->glyphs[h].key && f->glyphs[h].key != key) h = (h + 1) & (f->hash - 1);
+        Glyph *g = &f->glyphs[h];
+        g->key = key; g->adv = x - start + extra; g->u = start; g->v = 0; g->w = x - start; g->h = t->h;
+        g->page = !seen ? -1 : t->nty == 1 && start / TILE_MAX == (x - 1) / TILE_MAX ? start / TILE_MAX : GLYPH_SPLIT;
+    }
+    if (found == wanted) return 1;
+    lua_pushnil(L); lua_pushinteger(L, found); lua_pushinteger(L, wanted);
+    return 3;
+}
+/* native.font_line_height(font, factor): the step from line to line, for text that breaks at "\n" */
+static int l_font_line_height(lua_State *L) {
+    Font *f = luaL_checkudata(L, 1, "balatro.font");
+    f->lineh = f->line1 * (float)luaL_checknumber(L, 2);
+    return 0;
 }
 /* How glyphs go to the screen under a matrix. They are rasterized at the size they are drawn at. Upright text then maps one texel
    to one pixel, on whole pixels; turned, stretched or very large text is filtered. */
 typedef struct { float m[6]; unsigned color; int size, crisp, tw, th; float k; } Pen;
 static void pen_set(Pen *p, const Font *f, const float *m, unsigned color) {
+    p->tw = cur_target ? cur_target->w : SCR_W; p->th = cur_target ? cur_target->h : SCR_H;
+    if (f->image) {
+        memcpy(p->m, m, sizeof p->m); p->color = color; p->size = 0; p->k = 1;
+        p->crisp = m[0] == 1 && m[1] == 0 && m[2] == 0 && m[3] == 1;
+        return;
+    }
     float sx = sqrtf(m[0] * m[0] + m[1] * m[1]), sy = sqrtf(m[2] * m[2] + m[3] * m[3]), px = f->size * sy;
     int q = glyph_size(px);
     memcpy(p->m, m, sizeof p->m); p->color = color; p->size = q; p->k = f->size / q;
     p->crisp = m[0] > 0 && m[3] > 0 && fabsf(m[1]) < 0.02f * sx && fabsf(m[2]) < 0.02f * sy
         && fabsf(sx - sy) < 0.06f * sy && fabsf(px - q) <= 0.06f * px + 0.5f;
-    p->tw = cur_target ? cur_target->w : SCR_W; p->th = cur_target ? cur_target->h : SCR_H;
 }
 /* the glyph's corners at v, or 0: it is off the target or has no picture */
 static inline int crisp_at(const Pen *p, const Glyph *g, float pen, float base, int *left, int *top) {
@@ -1034,10 +1097,42 @@ static void put_filtered(const Pen *p, const Font *f, const Glyph *g, float pen,
     float x = pen + g->xoff * p->k, y = base + g->yoff * p->k;
     emit_quad(&f->pages[g->page].tile, 1, g->u, g->v, g->u + g->w, g->v + g->h, x, y, x + g->w * p->k, y + g->h * p->k, p->m, p->color);
 }
+/* A glyph of an image font. At its own size and on whole pixels it is a sprite like those above, otherwise a part of the image. */
+static void put_image(const Pen *p, const Font *f, const Glyph *g, float pen, float base) {
+    const Tex *t = f->image;
+    if (g->page < 0 || !t->tiles) return;
+    float top = base - g->h, fx = p->m[4] + pen, fy = p->m[5] + top;
+    if (p->crisp && g->page != GLYPH_SPLIT && fx > -8192 && fx < 8192 && fy > -8192 && fy < 8192) {
+        int x = (int)fx, y = (int)fy;
+        if (x >= p->tw || y >= p->th || x + g->w < 0 || y + g->h < 0) return;
+        if (x == fx && y == fy) {
+            const Tile *k = &t->tiles[g->page];
+            VertG *v = glyph_reserve(k);
+            crisp_put(v, g, p->color, x, y);
+            v[0].u -= k->x0; v[1].u -= k->x0;
+            nbg += 2;
+            return;
+        }
+    }
+    float rect[4] = { g->u, g->v, g->w, g->h }, m[6];
+    memcpy(m, p->m, sizeof m);
+    m[4] += m[0] * pen + m[2] * top; m[5] += m[1] * pen + m[3] * top;
+    eng_draw_region(t, rect, m, p->color);
+}
 /* one or more lines of text; m places the top left of the first */
 static void draw_text(Font *f, const unsigned char *s, const float *m, unsigned col) {
     float pen = 0, base = f->ascent; int prev = 0;
     Pen p; pen_set(&p, f, m, col);
+    if (f->image) {
+        while (*s) {
+            int cp = utf8_next(&s);
+            if (cp == '\n') { pen = 0; base += f->lineh; continue; }
+            Glyph *g = font_glyph(f, cp, 0); if (!g) continue;
+            put_image(&p, f, g, pen, base);
+            pen += g->adv;
+        }
+        return;
+    }
     if (p.crisp) {
         const Pen c = p; Row r = { NULL, NULL, -1 };
         while (*s) {
@@ -1064,6 +1159,7 @@ static void draw_text(Font *f, const unsigned char *s, const float *m, unsigned 
 Font *eng_font(lua_State *L, int arg) { return luaL_checkudata(L, arg, "balatro.font"); }
 void eng_font_lines(const Font *f, float *ascent, float *height) { *ascent = f->ascent; *height = f->lineh; }
 int eng_utf8(const unsigned char **s) { return utf8_next(s); }
+int eng_draws_blanks(const Font *f) { return f->image != NULL; }
 float eng_pen(Font *f, float *pen, int *prev, int cp) {
     Glyph *g = font_glyph(f, cp, 0);
     if (!g) return *pen;
@@ -1078,7 +1174,8 @@ void eng_draw_glyphs(Font *f, GlyphAt *a, int n, int *size, const float *m, unsi
         for (int i = 0; i < n; i++) a[i].g = font_glyph(f, a[i].cp, p.size);
         *size = p.size;
     }
-    if (p.crisp) {
+    if (f->image) { for (int i = 0; i < n; i++) if (a[i].g) put_image(&p, f, a[i].g, a[i].x, a[i].y); }
+    else if (p.crisp) {
         const Pen c = p; Row r = { NULL, NULL, -1 };
         for (int i = 0; i < n; i++) if (a[i].g) row_put(&r, &c, f, a[i].g, a[i].x, a[i].y);
         row_end(&r);
@@ -1382,7 +1479,7 @@ static const luaL_Reg funcs[] = {
     {"prep_draw", l_prep_draw}, {"origin", l_origin}, {"reset_stack", l_reset_stack}, {"translate", l_translate}, {"scale", l_scale}, {"rotate", l_rotate},
     {"stack_depth", l_stack_depth}, {"shear", l_shear}, {"get_matrix", l_get_matrix}, {"set_matrix", l_set_matrix}, {"mul_matrix", l_mul_matrix},
     {"begin_frame", l_begin}, {"clear", l_clear}, {"end_frame", l_end}, {"scissor", l_scissor}, {"blend", l_blend},
-    {"font_load", l_font_load}, {"font_width", l_font_width}, {"font_has", l_font_has}, {"font_draw", l_font_draw}, {"print_object", l_print_object}, {"print_font", l_print_font}, {"font_wrap", l_font_wrap}, {"font_printf", l_font_printf},
+    {"font_load", l_font_load}, {"font_image", l_font_image}, {"font_line_height", l_font_line_height}, {"font_width", l_font_width}, {"font_has", l_font_has}, {"font_draw", l_font_draw}, {"print_object", l_print_object}, {"print_font", l_print_font}, {"font_wrap", l_font_wrap}, {"font_printf", l_font_printf},
     {"pad", l_pad}, {"time", l_time}, {"sleep", l_sleep}, {"mem", l_mem}, {"heap", l_heap}, {"tex_mem", l_texmem}, {"canvas_new", l_canvas_new}, {"canvas_set", l_canvas_set}, {"suppress", l_suppress}, {"canvas_pixel", l_canvas_pixel}, {"palette", l_palette}, {"cpu", l_cpu}, {"fpu_traps", l_fpu_traps}, {"exit", l_exit},
     {"listdir", l_listdir}, {"stat", l_stat}, {"mkdir", l_mkdir}, {"remove", l_remove},
     {"png_encode", l_png_encode}, {"screen_rgba", l_screen_rgba}, {"exit_wanted", l_exit_wanted}, {"deflate", l_deflate}, {"inflate", l_inflate}, {NULL, NULL}
@@ -1393,6 +1490,8 @@ void filejob_register(lua_State *L);
 void sprite_register(lua_State *L);
 void particles_register(lua_State *L);
 void text_register(lua_State *L);
+void pixels_register(lua_State *L);
+void noise_register(lua_State *L);
 #ifdef GAME_BALATRO
 int balatro_open(lua_State *L);
 #endif
@@ -1406,6 +1505,8 @@ int luaopen_native(lua_State *L) {
     sprite_register(L);
     particles_register(L);
     text_register(L);
+    pixels_register(L);
+    noise_register(L);
 #ifdef GAME_BALATRO
     balatro_open(L);
 #endif

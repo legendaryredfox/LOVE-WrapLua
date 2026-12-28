@@ -304,12 +304,8 @@ local ImageData = {}; ImageData.__index = ImageData
 function g.newImage(path)
     if type(path) == "table" and getmetatable(path) == ImageData then  -- from love.image.newImageData (shares the texture)
         local d = path
-        local tex = d._tex
-        if not tex and not d._rg then d:_materialize() end
-        if d._rg then
-            tex = d:_upload()
-            if not tex then error("Could not create the texture (out of memory)", 2) end
-        end
+        local tex = d._tex or N.pixels_texture(d)
+        if not tex then error("Could not create the texture (out of memory)", 2) end
         N.tex_filter(tex, default_linear)
         return setmetatable({ _tex = tex, w = d.w, h = d.h, linear = default_linear }, Image)
     end
@@ -323,107 +319,19 @@ end
 function ImageData:getWidth() return self.w end
 function ImageData:getHeight() return self.h end
 function ImageData:getDimensions() return self.w, self.h end
-local function inRange(d, x, y, level)
-    if type(x) ~= "number" or type(y) ~= "number" or x < 0 or y < 0 or x >= d.w or y >= d.h then
-        error(("Attempt to get out-of-range pixel (%s, %s)"):format(tostring(x), tostring(y)), level + 1)
-    end
-end
--- CPU pixels live as two numbers per pixel (r + g*256, b + a*256), which stay exact in single precision floats.
-local function materialize(d)
-    if d._rg then return end
-    local rg, ba, n = {}, {}, d.w * d.h
-    if d._tex then
-        local i = 1
-        for y = 0, d.h - 1 do
-            for x = 0, d.w - 1 do
-                local r, gr, b, a = N.tex_pixel(d._tex, x, y)
-                rg[i], ba[i] = r + gr * 256, b + a * 256; i = i + 1
-            end
-        end
-    else
-        for i = 1, n do rg[i], ba[i] = 0, 0 end
-    end
-    d._rg, d._ba, d._tex = rg, ba, nil
-end
-ImageData._materialize = materialize
-function ImageData:getPixel(x, y)
-    inRange(self, x, y, 2)
-    if self._rg then
-        local i = y * self.w + x + 1
-        local rg, ba = self._rg[i], self._ba[i]
-        return (rg % 256) / 255, math.floor(rg / 256) / 255, (ba % 256) / 255, math.floor(ba / 256) / 255
-    end
-    if not self._tex then return 0, 0, 0, 0 end
-    local r, gr, b, a = N.tex_pixel(self._tex, x, y)
-    return r / 255, gr / 255, b / 255, a / 255
-end
-local function to255(v) v = (tonumber(v) or 0) * 255 + 0.5; return v < 0 and 0 or v > 255 and 255 or math.floor(v) end
-function ImageData:setPixel(x, y, r, gr, b, a)
-    inRange(self, x, y, 2)
-    if type(r) == "table" then r, gr, b, a = r[1], r[2], r[3], r[4] end
-    materialize(self)
-    local i = y * self.w + x + 1
-    self._rg[i] = to255(r) + to255(gr) * 256
-    self._ba[i] = to255(b) + to255(a == nil and 1 or a) * 256
-end
-function ImageData:mapPixel(fn, sx, sy, sw, sh)
-    sx, sy = sx or 0, sy or 0; sw, sh = sw or self.w - sx, sh or self.h - sy
-    for y = sy, sy + sh - 1 do
-        for x = sx, sx + sw - 1 do
-            local r, gr, b, a = fn(x, y, self:getPixel(x, y))
-            self:setPixel(x, y, r, gr, b, a)
-        end
-    end
-end
+-- The pixels are in the engine (native/src/pixels.c), in _px once something is written; a file image has only its texture until then.
+ImageData.getPixel, ImageData.setPixel, ImageData.mapPixel, ImageData.paste = N.pixels_get, N.pixels_set, N.pixels_map, N.pixels_paste
+ImageData.getString = N.pixels_string
 function ImageData:clone()
-    materialize(self)
-    local rg, ba = {}, {}
-    for i = 1, self.w * self.h do rg[i], ba[i] = self._rg[i], self._ba[i] end
-    return setmetatable({ w = self.w, h = self.h, _rg = rg, _ba = ba }, ImageData)
-end
-function ImageData:paste(src, dx, dy, sx, sy, sw, sh)
-    materialize(self); materialize(src)
-    sx, sy = sx or 0, sy or 0; sw, sh = sw or src.w - sx, sh or src.h - sy
-    for y = 0, sh - 1 do
-        local ty, fy = dy + y, sy + y
-        if ty >= 0 and ty < self.h and fy >= 0 and fy < src.h then
-            for x = 0, sw - 1 do
-                local tx, fx = dx + x, sx + x
-                if tx >= 0 and tx < self.w and fx >= 0 and fx < src.w then
-                    local to, from = ty * self.w + tx + 1, fy * src.w + fx + 1
-                    self._rg[to], self._ba[to] = src._rg[from], src._ba[from]
-                end
-            end
-        end
-    end
+    local copy = setmetatable({ w = self.w, h = self.h }, ImageData)
+    copy:paste(self, 0, 0)
+    return copy
 end
 function ImageData:getFormat() return "rgba8" end
-function ImageData:getString()
-    materialize(self)
-    local rg, ba, parts, n = self._rg, self._ba, {}, self.w * self.h
-    -- unpack and string.char take at most about 8000 values per call (LUAI_MAXCSTACK), so 1024 pixels at a time
-    local char, floor = string.char, math.floor
-    for from = 1, n, 1024 do
-        local bytes, k = {}, 0
-        for i = from, math.min(n, from + 1023) do
-            local p, q = rg[i], ba[i]
-            bytes[k + 1], bytes[k + 2], bytes[k + 3], bytes[k + 4] = p % 256, floor(p / 256), q % 256, floor(q / 256)
-            k = k + 4
-        end
-        parts[#parts + 1] = char(unpack(bytes, 1, k))
-    end
-    return table.concat(parts)
-end
-function ImageData:_upload()
-    return (N.image_from_rgba(self.w, self.h, self:getString()))
-end
 function ImageData._fromRGBA(w, h, str)
-    local rg, ba, byte = {}, {}, string.byte
-    for i = 1, w * h do
-        local r, gr, b, a = byte(str, i * 4 - 3, i * 4)
-        rg[i], ba[i] = r + gr * 256, b + a * 256
-    end
-    return setmetatable({ w = w, h = h, _rg = rg, _ba = ba }, ImageData)
+    local d = setmetatable({ w = w, h = h }, ImageData)
+    N.pixels_load(d, str)
+    return d
 end
 function ImageData:encode(format, filename)
     if format ~= "png" then error("Unsupported image format: " .. tostring(format) .. " (png only)", 2) end
@@ -523,8 +431,6 @@ function g.draw(obj, a, b, c, d, e, f, h, i)
         else
             nativedraw(obj._tex, 0, 0, obj.w, obj.h, a, b, c, d, e, f, h)
         end
-    elseif mt == Text then
-        obj:_draw(a, b, c, d, e, f, h)
     elseif obj ~= nil and lv1lua and lv1lua.util.isDrawObject(obj) then   -- SpriteBatch, ParticleSystem (shared)
         obj:_draw(a, b, c, d, e, f, h)
     end
@@ -560,76 +466,19 @@ local function plain(text)
     end
     return tostring(text)
 end
-local CHAR = "[%z\1-\127\194-\244][\128-\191]*"
--- An image font keeps `_g` (character -> {x, width} in the image) and draws quads of `_img`; a TTF font keeps `_f`.
-local function imgwidth(font, text)
-    local gl, extra, best = font._g, font.extra, 0
-    for line in (text .. "\n"):gmatch("([^\n]*)\n") do
-        local w = 0
-        for ch in line:gmatch(CHAR) do local q = gl[ch]; if q then w = w + q[2] + extra end end
-        if w > best then best = w end
-    end
-    return best
-end
-local function imgdraw(font, text, x, y, r, sx, sy, ox, oy, penx, peny, cr, cg, cb, ca)
-    r = r or 0; sx = sx or 1; sy = sy or sx; ox = ox or 0; oy = oy or 0
-    local gl, tex, h, extra = font._g, font._img._tex, font.h, font.extra
-    local lh = h * font.lineheight
-    local cs, sn = 1, 0
-    if r ~= 0 then cs, sn = cos(r), sin(r) end
-    local r0, g0, b0, a0
-    if cr then
-        r0, g0, b0, a0 = N.get_color()
-        N.set_color(r0 * cr, g0 * cg, b0 * cb, a0 * (ca or 1))
-    end
-    local py = peny
-    for line in (text .. "\n"):gmatch("([^\n]*)\n") do
-        local px = penx
-        for ch in line:gmatch(CHAR) do
-            local q = gl[ch]
-            if q then
-                local lx, ly = (px - ox) * sx, (py - oy) * sy
-                nativedraw(tex, q[1], 0, q[2], h, x + lx * cs - ly * sn, y + lx * sn + ly * cs, r, sx, sy, 0, 0)
-                px = px + q[2] + extra
-            end
-        end
-        py = py + lh
-    end
-    if cr then N.set_color(r0, g0, b0, a0) end
-end
 function g.newImageFont(src, glyphs, extra)
     local img
     if type(src) == "string" or getmetatable(src) == ImageData then img = g.newImage(src)
     elseif getmetatable(src) == Image then img = src
     else error("newImageFont: expected a filename, an Image or an ImageData", 2) end
-    local tex, w, h = img._tex, img.w, img.h
-    local sr, sg, sb, sa = N.tex_pixel(tex, 0, 0)
-    local function spacer(x)
-        local r, gr, b, a = N.tex_pixel(tex, x, 0)
-        return r == sr and gr == sg and b == sb and a == sa
+    local font, found, wanted = N.font_image(img._tex, glyphs, extra or 0)
+    if not font then
+        error(("Number of glyphs in the ImageFont image (%d) does not match the glyph string (%d)"):format(found, wanted), 2)
     end
-    local ranges, x = {}, 0
-    while x < w do
-        while x < w and spacer(x) do x = x + 1 end
-        if x >= w then break end
-        local start = x
-        while x < w and not spacer(x) do x = x + 1 end
-        ranges[#ranges + 1] = { start, x - start }
-    end
-    local gl, n = {}, 0
-    for ch in glyphs:gmatch(CHAR) do
-        n = n + 1
-        if not ranges[n] then break end
-        gl[ch] = ranges[n]
-    end
-    local total = select(2, glyphs:gsub(CHAR, ""))
-    if total ~= #ranges then
-        error(("Number of glyphs in the ImageFont image (%d) does not match the glyph string (%d)"):format(#ranges, total), 2)
-    end
-    return setmetatable({ _g = gl, _img = img, h = h, size = h, asc = h, desc = 0, lh = h, extra = extra or 0, lineheight = 1 }, Font)
+    local h = img.h
+    return setmetatable({ _f = font, _img = img, size = h, asc = h, desc = 0, lh = h, lineheight = 1 }, Font)
 end
 function Font:getWidth(text)
-    if self._g then return imgwidth(self, plain(text)) end
     return font_width(self._f, plain(text))
 end
 function Font:getHeight() return floor(self.asc - self.desc + 0.5) end
@@ -637,12 +486,8 @@ function Font:getAscent() return self.asc end
 function Font:getDescent() return self.desc end
 function Font:getBaseline() return self.asc end
 function Font:getLineHeight() return self.lineheight end
-function Font:setLineHeight(h) self.lineheight = h end
+function Font:setLineHeight(h) self.lineheight = h; N.font_line_height(self._f, h) end
 function Font:hasGlyphs(text)
-    if self._g then
-        for ch in plain(text):gmatch(CHAR) do if ch ~= "\n" and not self._g[ch] then return false end end
-        return true
-    end
     return N.font_has(self._f, plain(text))
 end
 function Font:setFilter() end
@@ -652,84 +497,21 @@ function Font:setFallbacks() end
 function Font:type() return "Font" end
 function Font:typeOf(t) return t == "Font" or t == "Object" end
 function Font:getWrap(text, limit)
-    text = plain(text)
-    if self._f then return N.font_wrap(self._f, text, limit) end
-    local lines, maxw = {}, 0
-    for para in (text .. "\n"):gmatch("([^\n]*)\n") do
-        local line = ""
-        for word in para:gmatch("%S+") do
-            local try = line == "" and word or (line .. " " .. word)
-            if line ~= "" and self:getWidth(try) > limit then
-                lines[#lines + 1] = line; maxw = max(maxw, self:getWidth(line)); line = word
-            else line = try end
-        end
-        lines[#lines + 1] = line; maxw = max(maxw, self:getWidth(line))
-    end
-    return maxw, lines
+    return N.font_wrap(self._f, plain(text), limit)
 end
 
--- Text in an image font: a string or a coloured text, on lines wrapped to limit or, without one, broken at "\n" only.
-local function imglines(font, text, limit)
-    local whole = plain(text)
-    if limit then return font:getWrap(whole, limit) end
-    local lines = {}
-    for line in (whole .. "\n"):gmatch("([^\n]*)\n") do lines[#lines + 1] = line end
-    return imgwidth(font, whole), lines
-end
-local function imgtext(font, text, limit, align, x, y, r, sx, sy, ox, oy)
-    local _, lines = imglines(font, text, limit)
-    local lh = font:getHeight() * font.lineheight
-    local whole, ends = plain(text), {}   -- ends: { last byte, colour } of each part of a coloured text
-    if type(text) == "table" then
-        local col, n = nil, 0
-        for i = 1, #text do
-            if type(text[i]) == "table" then col = text[i] else n = n + #tostring(text[i]); ends[#ends + 1] = { n, col } end
-        end
-    end
-    local at, part = 1, 1
-    for i, line in ipairs(lines) do
-        local dx, dy = 0, (i - 1) * lh
-        if limit and align == "center" then dx = (limit - imgwidth(font, line)) / 2 elseif limit and align == "right" then dx = limit - imgwidth(font, line) end
-        if #ends == 0 then imgdraw(font, line, x, y, r, sx, sy, ox, oy, dx, dy)
-        else
-            local run = ""
-            local function flush()
-                local col = ends[part][2] or {}
-                if run ~= "" then imgdraw(font, run, x, y, r, sx, sy, ox, oy, dx, dy, col[1], col[2], col[3], col[4]) end
-                dx = dx + imgwidth(font, run); run = ""
-            end
-            for ch in line:gmatch(CHAR) do
-                if ch ~= " " or not limit then   -- wrapping changes the blanks, the rest is in the same order
-                    if limit then at = whole:find("%S", at) or at end
-                    while part < #ends and at > ends[part][1] do flush(); part = part + 1 end
-                    at = at + #ch
-                end
-                run = run .. ch
-            end
-            flush()
-            if not limit then at = at + 1 end   -- the line break
-        end
-    end
-end
-
--- Text objects. In a TTF font the engine keeps the glyphs, already placed, in _text (native/src/text.c). `only` is the text of the
--- last set, or `items` lists what was added: setFont lays it out again, and an image font draws from it.
+-- Text objects. The engine keeps the glyphs, already placed, in _text (native/src/text.c). `only` is the text of the last set, or
+-- `items` lists what was added: setFont lays it out again.
 function g.newText(font, text)
-    if not font._f then
-        local t = setmetatable({ font = font, w = 0, h = 0 }, Text)
-        if text ~= nil then t:set(text) end
-        return t
-    end
     local glyphs, w, lines = N.text_new(font._f, text)
     return setmetatable({ font = font, _text = glyphs, only = text, w = w or 0, h = lines and floor(font.asc - font.desc + 0.5) * lines or 0 }, Text)
 end
 g.newTextBatch = g.newText
 local function place(self, text, limit, align, ...)
-    local font, w, lines = self.font, nil, nil
+    local font, w, lines = self.font
     local lh = font:getHeight()
     if limit then lh = lh * font.lineheight end
-    if self._text then w, lines = N.text_add(self._text, text, limit, align, limit and lh, ...)
-    else w, lines = imglines(font, text, limit); lines = #lines end
+    w, lines = N.text_add(self._text, text, limit, align, limit and lh, ...)
     self.w = w; self.h = lh * lines
 end
 local function add(self, text, limit, align, ...)
@@ -744,16 +526,13 @@ local function add(self, text, limit, align, ...)
     return #items
 end
 function Text:clear()
-    if self._text then N.text_clear(self._text) end
+    N.text_clear(self._text)
     self.items = nil; self.only = nil; self.w = 0; self.h = 0
 end
 function Text:set(text)
     if text == nil then return self:clear() end
-    local glyphs, font = self._text, self.font
-    if glyphs then
-        local w, lines = N.text_set(glyphs, text)
-        self.w = w; self.h = floor(font.asc - font.desc + 0.5) * lines
-    else place(self, text) end
+    local w, lines = N.text_set(self._text, text)
+    self.w = w; self.h = self.font:getHeight() * lines
     self.items = nil; self.only = text
 end
 function Text:setf(text, limit, align) self:clear(); add(self, text, limit, align) end
@@ -763,9 +542,7 @@ function Text:setFont(font)
     local items, only = self.items, self.only
     self:clear()
     self.font = font
-    if not font._f then self._text = nil
-    elseif self._text then N.text_font(self._text, font._f)
-    else self._text = N.text_new(font._f) end
+    N.text_font(self._text, font._f)
     if only ~= nil then self:set(only) end
     for _, it in ipairs(items or {}) do add(self, unpack(it, 1, 10)) end
 end
@@ -782,27 +559,16 @@ function Text:getHeight(index) if index then return (select(2, self:getDimension
 function Text:type() return "Text" end
 function Text:typeOf(t) return t == "Text" or t == "Drawable" or t == "Object" end
 function Text:release() self:clear(); return true end
--- the engine draws a Text that has a _text without coming here
-function Text:_draw(x, y, r, sx, sy, ox, oy)
-    if self.only ~= nil then return imgtext(self.font, self.only, nil, nil, x or 0, y or 0, r, sx, sy, ox, oy) end
-    if not self.items then return end
-    g.push()
-    g.translate(x or 0, y or 0); g.rotate(r or 0); g.scale(sx or 1, sy or sx or 1); g.translate(-(ox or 0), -(oy or 0))
-    for _, it in ipairs(self.items) do imgtext(self.font, it[1], it[2], it[3], it[4] or 0, it[5] or 0, unpack(it, 6, 10)) end
-    g.pop()
-end
 g.print = N.print_object(function(text, x, y, r, sx, sy, ox, oy)
     local font = g.getFont()
     if type(text) ~= "table" then text = tostring(text) end
-    if font._g then imgtext(font, text, nil, nil, x or 0, y or 0, r, sx, sy, ox, oy)
-    else N.text_print(font._f, text, nil, nil, nil, x, y, r, sx, sy, ox, oy) end
+    N.text_print(font._f, text, nil, nil, nil, x, y, r, sx, sy, ox, oy)
 end)
 function g.printf(text, x, y, limit, align, r, sx, sy, ox, oy)
     local font = g.getFont()
     local lh = font:getHeight() * font.lineheight
     if type(text) ~= "table" then text = tostring(text) end
-    if font._g then imgtext(font, text, limit, align, x or 0, y or 0, r, sx, sy, ox, oy)
-    elseif type(text) == "table" or align == "justify" then N.text_print(font._f, text, limit, align, lh, x, y, r, sx, sy, ox, oy)
+    if type(text) == "table" or align == "justify" then N.text_print(font._f, text, limit, align, lh, x, y, r, sx, sy, ox, oy)
     else N.font_printf(font._f, text, limit, align, lh, x, y, r, sx, sy, ox, oy) end
 end
 

@@ -411,6 +411,33 @@ Tried and dropped: a dearer sweep (`GCSWEEPCOST`), which made the slowest frames
 `setpause` and `setstepmul`, which only trade the one for the other. A single large table is marked in one step: 10000 entries take
 about 5 ms.
 
+### Image fonts, ImageData and noise, 2026-12-27
+
+Measured the same way, not confirmed on the console. `tests/native_psp/bench.lua` had no case for these, so it gained 21.
+
+| Case | Before | Now |
+|---|---|---|
+| image font, `print` of 19 characters | 358 us | 13.4 us |
+| image font, `printf`, one wrapped paragraph of 270 characters | 14.06 ms | 0.40 ms |
+| image font, `getWidth` of 19 characters | 87.2 us | 7.7 us |
+| `ImageData:getPixel` | 10.5 us | 2.4 us |
+| `ImageData:setPixel` | 19.9 us | 2.8 us |
+| `ImageData:mapPixel`, 32x32 pixels | 34.5 ms | 2.5 ms |
+| `newImage` of an `ImageData`, 32x32 pixels | 5.84 ms | 0.19 ms |
+| `love.math.noise`, two dimensions | 45.7 us | 2.8 us |
+
+An image font is now a font of the engine whose glyphs are places in the image, so measuring, wrapping, colours and `Text` are the code that
+font files use. At its own size and on whole pixels a glyph is a `GU_SPRITES` sprite; otherwise a part of the image like any quad. An `ImageData`
+keeps its pixels in a userdata, 4 bytes each, which Lua's collector counts. `noise` works over the permutation of `math/noise.lua` and gives
+the same values.
+
+The scenes `text`, `shapes`, `sprites` and `imagedata` are the same picture as with the older engine. `imagefont` differs in two things: a font with the
+`"linear"` filter, at its own size and on whole pixels, is sharp instead of slightly blurred, and a visible blank between two colours takes the colour of the
+part it belongs to. `pixels.c` ran 36000 random operations on the desktop against the mock, and `noise.c` 200000 points against the
+Lua version, under the address and undefined behaviour sanitizers.
+
+Dearest cases left: outlines of circles (22 us), a `Transform` set and applied (20 us), `RandomGenerator:random` (9 us), `points` one at a time (9 us).
+
 ## 5. Risks and open items
 
 - Lua 5.1's `math.randomseed` casts its seed to int; LuaJIT seeds from the whole double. Balatro seeds every draw with

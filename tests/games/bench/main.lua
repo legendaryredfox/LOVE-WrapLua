@@ -107,6 +107,53 @@ case("line", 200, nil, function() for i = 1, 200 do g.line(i, 0, i + 50, 100) en
 local poly = { 0, 0, 20, 0, 30, 15, 15, 30, 0, 20 }
 case("polygon fill", 100, nil, function() for i = 1, 100 do g.polygon("fill", poly) end end)
 
+-- ── the rest of a game ───────────────────────────────────────────
+local GLYPHS = " abcdefghijklmnopqrstuvwxyzT0123456789"
+local imgfont
+local function imagefont()
+    if imgfont then return end
+    local n = #GLYPHS
+    local d = love.image.newImageData(n * 6 + 1, 8)
+    d:mapPixel(function(x, y) if x % 6 == 0 then return 1, 0, 1, 1 end return 1, 1, 1, (x + y) % 2 end)
+    imgfont = g.newImageFont(d, GLYPHS)
+end
+case("image font, print 20 lines", 20, imagefont, function()
+    g.setFont(imgfont)
+    for i = 1, 20 do g.print("the quick brown fox", 10, i * 12) end
+    g.setFont(font)
+end)
+case("image font, printf a paragraph", 1, imagefont, function() g.setFont(imgfont); g.printf(LONG, 10, 10, 300, "center"); g.setFont(font) end)
+case("image font, getWidth", 100, imagefont, function() for _ = 1, 100 do imgfont:getWidth("the quick brown fox") end end)
+case("Font:getWidth", 100, nil, function() for _ = 1, 100 do font:getWidth("The quick brown fox") end end)
+local dots
+case("points, one call each", 200, nil, function() for i = 1, 200 do g.points(i, i) end end)
+case("points, a table of 200", 200, function() dots = {}; for i = 1, 200 do dots[i] = { rnd(W), rnd(H) } end end, function() g.points(dots) end)
+case("points, coloured table of 200", 200, function() dots = {}; for i = 1, 200 do dots[i] = { rnd(W), rnd(H), 1, 0.5, 0, 1 } end end, function() g.points(dots) end)
+case("setScissor", 100, nil, function() for i = 1, 100 do g.setScissor(i, i, 50, 50) end; g.setScissor() end)
+case("setBlendMode", 100, nil, function() for _ = 1, 50 do g.setBlendMode("add"); g.setBlendMode("alpha") end end)
+case("transformPoint", 100, nil, function() for i = 1, 100 do g.transformPoint(i, i) end end)
+case("love.math.random", 300, nil, function() for _ = 1, 300 do love.math.random(1, 100) end end)
+local gen
+case("RandomGenerator:random", 100, function() gen = love.math.newRandomGenerator(7) end, function() for _ = 1, 100 do gen:random(1, 100) end end)
+case("love.math.noise, 2D", 100, nil, function() for i = 1, 100 do love.math.noise(i * 0.13, 0.7) end end)
+case("love.math.noise, 3D", 100, nil, function() for i = 1, 100 do love.math.noise(i * 0.13, 0.7, 0.3) end end)
+local tr
+case("Transform:setTransformation, draw", 50, function() tr = love.math.newTransform() end, function()
+    for i = 1, 50 do g.push(); g.applyTransform(tr:setTransformation(i, i, 0.5, 2, 2)); g.draw(sheet, quads[1], 0, 0); g.pop() end
+end)
+local pixels
+local function image() pixels = love.image.newImageData(32, 32); pixels:setPixel(0, 0, 1, 1, 1, 1) end
+case("ImageData:getPixel", 256, image, function() for y = 0, 15 do for x = 0, 15 do pixels:getPixel(x, y) end end end)
+case("ImageData:setPixel", 256, image, function() for y = 0, 15 do for x = 0, 15 do pixels:setPixel(x, y, 1, 0.5, 0, 1) end end end)
+case("ImageData:mapPixel, 32x32", 1024, image, function() pixels:mapPixel(function(_, _, r, gr, b, a) return r, gr, b, a end) end)
+case("newImage from ImageData, 32x32", 1, image, function() g.newImage(pixels) end)
+local pad = love.joystick.getJoysticks()[1]
+if pad then case("Joystick:isGamepadDown", 100, nil, function() for _ = 1, 100 do pad:isGamepadDown("a") end end) end
+local canvas
+case("canvas, set and draw", 10, function() canvas = g.newCanvas(64, 64) end, function()
+    for i = 1, 10 do g.setCanvas(canvas); g.rectangle("fill", i, i, 9, 9); g.setCanvas(); g.draw(canvas, i * 20, 0) end
+end)
+
 -- ── run ──────────────────────────────────────────────────────────
 function love.load()
     local data = love.image.newImageData(64, 64)

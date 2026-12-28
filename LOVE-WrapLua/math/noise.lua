@@ -22,6 +22,8 @@ do
     -- Doubled, so the lookups below can index up to 511 without wrapping.
     for i = 0, (PERM_SIZE * 2) - 1 do _perm[i] = p[i % PERM_SIZE] end
 end
+-- A backend may compute the noise natively over the same table.
+lv1lua.noisePermutation = _perm
 
 local function _fade(t) return t * t * t * (t * (t * 6 - 15) + 10) end
 local function _lerp(t, a, b) return a + t * (b - a) end

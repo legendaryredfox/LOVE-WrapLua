@@ -1234,6 +1234,19 @@ describe("compressed images and mipmaps", function()
         collectgarbage("restart"); wide = nil; collectgarbage()
         eq(g.getStats().texturememory <= before, true)
     end)
+    it("mipmaps take less than the image, a palette and all", function()
+        local d, seed = love.image.newImageData(256, 256), 1
+        d:mapPixel(function() seed = seed * 75 % 65537; local v = seed % 16; return v / 15, v % 4 / 3, v % 3 / 2, v == 0 and 0 or 1 end)
+        local function memory(settings)
+            collectgarbage(); collectgarbage()
+            local before = g.getStats().texturememory
+            local image = g.newImage(d, settings)
+            return g.getStats().texturememory - before, image
+        end
+        local plain, mips = memory(), memory({ mipmaps = true })
+        ok(mips <= plain * 2, plain .. " bytes, with mipmaps " .. mips)
+        d:release()
+    end)
     it("an image that was drawn and dropped in the same frame was still drawn", function()
         local canvas = g.newCanvas(8, 4)
         g.setCanvas(canvas); g.clear(0, 0, 0, 1)

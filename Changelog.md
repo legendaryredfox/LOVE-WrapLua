@@ -14,6 +14,12 @@ Native PSP backend:
 - A smoothed canvas repeats its edge, as an image does, instead of fading to transparent at the right and at the bottom.
 - `Canvas:renderTo` passes its arguments on.
 
+### 2026-12-28, smaller mipmaps
+
+- The mipmaps of an image with a palette get a palette too. At 4 bytes per pixel they took more than the image: Balatro, which asks for them, went
+  from 14.8 to 26.6 MB of textures and ran out of memory; now 21.4 MB.
+- A palette of 16 colours takes 64 bytes instead of 1024.
+
 ### 2026-12-28, compressed images and mipmaps
 
 Native PSP backend:

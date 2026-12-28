@@ -447,7 +447,8 @@ records its usual emulator and the areas it gets wrong in
   the whole stencil, "invert" writes 255: right for shapes inside each other, not for shapes that only overlap. The depth buffer takes 2 bytes per
   pixel of the same 960 KB: without room for it (480x300 has it, 640x360 has not) nothing is cut.
 - **Mipmaps** exist only on the native PSP backend, for images and array images. One level is drawn, the closest: `"linear"` between
-  levels works as `"nearest"`. Not used by a Mesh, and not made for a Canvas. They cost memory: a level with more than 256 colours takes 4 bytes per pixel.
+  levels works as `"nearest"`. Not used by a Mesh, and not made for a Canvas. They cost memory: a third more for an image
+  without a palette, up to two thirds more for one of 16 colours. The mipmaps of an image with at most 256 colours have 256 at most too, the closest ones.
 - **`drawInstanced`** draws the mesh as often as asked, every instance in the same place: telling them apart takes a vertex shader.
 - **BMFont files** (`newFont("font.fnt")`), **`Font:setFallbacks`** and **`love.font`** exist only on the native PSP backend. The pages of a BMFont
   become one image. A font takes up to 8 fallbacks, of its own kind. `GlyphData` comes from stb_truetype, whose edges differ from FreeType's

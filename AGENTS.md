@@ -66,7 +66,7 @@ native/               C engine for the native PSP backend (src/, Makefile, Lua 5
                       src/idlegc.c: garbage collection while a frame waits for the vertical sync.
                       src/text.c: print, printf, Text objects and coloured text, glyphs placed once and drawn many times.
                       src/audio.c: the mixer thread, over mp3.c (decoder), mix.c (loops, filter), place.c (how loud in each ear); src/sound.c: love.sound.
-                      src/pixels.c: the pixels of an ImageData. src/dxt.c: the blocks of compressed images. src/noise.c: love.math.noise. src/mathobj.c: hot methods of Transform. src/luafield.h: table fields without the API.
+                      src/pixels.c: the pixels of an ImageData. src/dxt.c: the blocks of compressed images. src/quant.c: 256 colours for a mipmap. src/noise.c: love.math.noise. src/mathobj.c: hot methods of Transform. src/luafield.h: table fields without the API.
                       src/particles.c: the particles of a ParticleSystem (settings stay in core/particles.lua).
                       src/zip.c: love.data.compress and decompress, all four formats.
                       src/physics/: the LÖVE core that LÖVE 11.5's physics module needs (love.h, love.cpp). The module and Box2D are

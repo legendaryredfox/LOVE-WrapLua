@@ -25,6 +25,7 @@
 #include "text.h"
 #include "gstate.h"
 #include "dxt.h"
+#include "quant.h"
 
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG
@@ -242,15 +243,17 @@ static int tex_from_rgba(lua_State *L, unsigned char *img, int w, int h) {
         }
     }
     int fmt = (!paletted || !use_palette) ? 0 : npal <= 16 ? 2 : 1;
+    size_t clut = fmt == 2 ? 16 * 4 : 256 * 4;
+    if (fmt == 1 && (size_t)w * h * 3 <= clut) fmt = 0;   /* the palette would take more than it saves */
     Tex *t = tex_new(L, w, h, fmt);
     if (!t) return 0;
     if (fmt) {
-        t->clut = memalign(16, 256 * 4);
+        t->clut = memalign(16, clut);
         if (!t->clut) { tex_free(t); lua_pop(L, 1); return 0; }
-        memset(t->clut, 0, 256 * 4);
+        memset(t->clut, 0, clut);
         memcpy(t->clut, pal, npal * 4);
-        sceKernelDcacheWritebackRange(t->clut, 256 * 4);
-        t->bytes += 256 * 4; tex_bytes_total += 256 * 4;
+        sceKernelDcacheWritebackRange(t->clut, clut);
+        t->bytes += clut; tex_bytes_total += clut;
     }
     /* lookup colour -> index for the conversion pass */
     static uint32_t ck[1024]; static short cv[1024];
@@ -370,13 +373,15 @@ static void mips_link(lua_State *L, int t_at) {
     lua_setfenv(L, t_at);
     mips_follow(t);
 }
-/* Mipmaps for the texture on top of the stack from its pixels, which are lost. Without memory for them it stays without. */
+/* Mipmaps for the texture on top of the stack from its pixels, which are lost. Without memory for them it stays without. Those of an image
+   with a palette get one too: at 4 bytes per pixel they would take more than the image. */
 static void mips_make(lua_State *L, uint32_t *px, int w, int h) {
-    int at = lua_gettop(L);
+    int at = lua_gettop(L), fmt = ((Tex *)lua_touserdata(L, at))->tiles[0].fmt, palette = fmt == 1 || fmt == 2;
     lua_newtable(L);
     for (int i = 1; w > 1 || h > 1; i++) {
         halve(px, w, h);
         w = w > 1 ? w / 2 : 1; h = h > 1 ? h / 2 : 1;
+        if (palette) quantize(px, (size_t)w * h);
         if (!tex_from_rgba(L, (unsigned char *)px, w, h)) { lua_pop(L, 1); return; }
         lua_rawseti(L, -2, i);
     }
@@ -1107,6 +1112,7 @@ static unsigned vram_make(lua_State *L, unsigned size) {
         for (Tex *t = in_vram; t; t = t->surface->next) if (t != cur_target && (!oldest || (int)(t->surface->used - oldest->surface->used) < 0)) oldest = t;
         if (!oldest) return 0;
         if (surface_out(oldest)) continue;
+        if (nlater) { gpu_wait(); gpu_go_on(); continue; }   /* RAM of canvases that moved in */
         if (collected++) return 0;
         tex_collect(L);            /* which may have freed `oldest` */
     }

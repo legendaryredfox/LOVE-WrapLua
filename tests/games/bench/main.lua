@@ -91,6 +91,7 @@ case("particles, update", 300, particles(false), function() end, function(dt) ps
 case("print, 20 fixed lines", 20, nil, function() for i = 1, 20 do g.print("The quick brown fox", 10, i * 12) end end)
 local n = 0
 case("print, 20 changing numbers", 20, nil, function() n = n + 1; for i = 1, 20 do g.print("Score " .. n * i, 10, i * 12) end end)
+case("print, 20 lines at fractions", 20, nil, function() n = n + 0.3; for i = 1, 20 do g.print("The quick brown fox", 10 + n % 50, i * 12) end end)
 local LONG = ("The quick brown fox jumps over the lazy dog. "):rep(6)
 case("printf, one wrapped paragraph", 1, nil, function() g.printf(LONG, 10, 10, 300, "center") end)
 local text
@@ -131,6 +132,8 @@ case("points, one call each", 200, nil, function() for i = 1, 200 do g.points(i,
 case("points, a table of 200", 200, function() dots = {}; for i = 1, 200 do dots[i] = { rnd(W), rnd(H) } end end, function() g.points(dots) end)
 case("points, coloured table of 200", 200, function() dots = {}; for i = 1, 200 do dots[i] = { rnd(W), rnd(H), 1, 0.5, 0, 1 } end end, function() g.points(dots) end)
 case("setScissor", 100, nil, function() for i = 1, 100 do g.setScissor(i, i, 50, 50) end; g.setScissor() end)
+case("setScissor, the same again", 100, nil, function() for i = 1, 100 do g.setScissor(5, 5, 50, 50); g.rectangle("fill", i, i, 9, 9) end; g.setScissor() end)
+case("setBlendMode, the same again", 100, nil, function() for i = 1, 100 do g.setBlendMode("alpha"); g.rectangle("fill", i, i, 9, 9) end end)
 case("setBlendMode", 100, nil, function() for _ = 1, 50 do g.setBlendMode("add"); g.setBlendMode("alpha") end end)
 case("transformPoint", 100, nil, function() for i = 1, 100 do g.transformPoint(i, i) end end)
 case("love.math.random", 300, nil, function() for _ = 1, 300 do love.math.random(1, 100) end end)

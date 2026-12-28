@@ -1,7 +1,7 @@
 -- API the native backend gains from the wrapper's shared modules and from small additions of its own, loaded
 -- after love_psp.lua and shared.lua:
 --   SpriteBatch, ParticleSystem (with size, colour and spin curves)    shared core/spritebatch.lua, core/particles.lua
---   line style, line join, point size, colour mask, depth mode, wireframe and friends, intersectScissor,
+--   line style, line join, point size, colour mask, depth mode, wireframe and friends, push("all"),
 --   getStackDepth, getStats
 --   love.event.wait, love.math.getRandomState / setRandomState
 --   do-nothing answers for window, mouse, touch, audio effect, system and keyboard functions a game may probe
@@ -12,6 +12,7 @@ local noop = function() end
 
 -- ── shared draw objects ──────────────────────────────────────────
 lv1lua.load("LOVE-WrapLua/core/drawobject.lua")
+lv1lua.load("LOVE-WrapLua/core/savestate.lua")   -- for push("all") in love_psp.lua
 lv1lua.load("LOVE-WrapLua/core/spritebatch.lua")
 lv1lua.load("LOVE-WrapLua/core/particles.lua")
 
@@ -157,7 +158,7 @@ function Mesh:attachAttribute() end
 function Mesh:detachAttribute() end
 function Mesh:flush() end
 function Mesh:release() self._flat = {}; self._n = 0; return true end
-function Mesh:_draw(x, y, r, sx, sy, ox, oy)
+function Mesh:_draw(...)
     local tex = self._tex
     if tex ~= nil then
         if tex._null then return end
@@ -167,9 +168,9 @@ function Mesh:_draw(x, y, r, sx, sy, ox, oy)
     local total = map and #map or self._n
     local first, last = 1, total
     if self._min then first = self._min; last = math.min(total, first + (self._count or total) - 1) end
-    lv1lua.core.withDrawTransform(x, y, r, sx, sy, ox, oy, function()
-        N.draw_mesh(tex, self._flat, MESH_MODES[self._mode], map, first, last)
-    end)
+    g.push(); N.place(...)
+    N.draw_mesh(tex, self._flat, MESH_MODES[self._mode], map, first, last)
+    g.pop()
 end
 
 -- ── graphics state kept for the getters ──────────────────────────
@@ -215,15 +216,6 @@ function g.getStackDepth() return N.stack_depth and N.stack_depth() or 0 end
 function g.getStats()
     return { drawcalls = 0, drawcallsbatched = 0, canvasswitches = 0, texturememory = N.tex_mem and N.tex_mem() or 0,
              images = 0, canvases = 0, fonts = 0, shaderswitches = 0 }
-end
-
--- intersectScissor(x, y, w, h): shrinks the active scissor to its overlap with the rectangle.
-function g.intersectScissor(x, y, w, h)
-    local cx, cy, cw, ch = g.getScissor()
-    if not cx then return g.setScissor(x, y, w, h) end
-    local x1, y1 = math.max(x, cx), math.max(y, cy)
-    local x2, y2 = math.min(x + w, cx + cw), math.min(y + h, cy + ch)
-    g.setScissor(x1, y1, math.max(0, x2 - x1), math.max(0, y2 - y1))
 end
 
 -- ── event.wait ───────────────────────────────────────────────────

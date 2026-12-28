@@ -52,6 +52,21 @@ Balatro on the native backend boots and plays a hand on a PSP-3000. Results and 
 - Native PSP backend: `love.graphics.points`, `transformPoint`, `inverseTransformPoint` and the methods of `Transform` and `RandomGenerator` a game
   calls every frame are C (`native/src/mathobj.c`, `engine.c`), and outlines are cheaper. In PPSSPP a point costs 2 us instead of 9, a circle's outline
   12 instead of 22, a `Transform` set, applied and drawn with 11 instead of 20, `RandomGenerator:random` 3 instead of 9, with the same numbers.
+- Native PSP backend: `print` and `printf` keep a text they are given in two frames as placed glyphs, and a `Text` keeps its own. In
+  PPSSPP a printed line of 19 characters takes 4.8 us instead of 12.6, a wrapped paragraph 43 instead of 204, a `Text` 4.0 instead of
+  10.1. A line starts on a whole pixel, so its glyphs keep their distances while it moves.
+- Native PSP backend: centred and right-aligned lines start on whole pixels and stretched blanks end on them, as in LÖVE. An image
+  font with such lines was blurred.
+- Native PSP backend: `push("all")` saves the whole graphics state and its `pop` restores it; it saved the transform alone. The Lua
+  backends do the same (`core/savestate.lua`). `push` and `pop` fail as in LÖVE at an unknown kind, at 128 levels and at none, and `reset` keeps
+  the stack.
+- Native PSP backend: every blend mode of LÖVE 11 is drawn, with both alpha modes; it knew `alpha`, `add` and `multiply`. Wrong names raise,
+  and so do `multiply`, `lighten` and `darken` without `"premultiplied"`, as in LÖVE.
+- Native PSP backend: the scissor and the blend mode stay from frame to frame, as in LÖVE; each frame started without them. An empty
+  scissor lets nothing through. Setting what is already set no longer splits the draws before and after it.
+- Native PSP backend: `draw`, `print`, `printf`, `SpriteBatch:add` and `set`, `Text:add` and `addf` take a `Transform` in the place of the
+  numbers, and `kx` and `ky` after them. On the Lua backends only drawing a SpriteBatch, a Text or a ParticleSystem takes one.
+- Native PSP backend: placing a sprite reads its arguments in place: a sprite takes 3.6 us instead of 4.4 in PPSSPP.
 - `Transform:getMatrix` returns the matrix row by row, as LÖVE does, and `setMatrix` reads it so; both went by columns. `setMatrix` also takes a
   layout (`"row"`, `"column"`) and tables. On every backend.
 - `tests/native_psp/bench.lua` splits its cases over six emulators at once (`BENCH_JOBS`): 13 seconds instead of 23, with the same figures.

@@ -19,7 +19,8 @@ describe("capabilities", function()
         eq(love.graphics.getSupported(), b.supported); eq(love.graphics.getSystemLimits(), b.limits)
     end)
     it("blend modes in the table are the ones forwarded", function()
-        for m in pairs(b.blend.modes) do love.graphics.setBlendMode(m); eq(love.graphics.getBlendMode(), m) end
+        for m in pairs(b.blend.modes) do love.graphics.setBlendMode(m, "premultiplied"); eq(love.graphics.getBlendMode(), m) end
+        love.graphics.setBlendMode("alpha")
     end)
 end)
 
@@ -56,13 +57,56 @@ describe("graphics state", function()
     end)
     it("setColor accepts table", function() g.setColor({ 1, 0, 0 }); local r = g.getColor(); eq(r, 1) end)
     it("blend mode forwarded", function()
-        g.setBlendMode("add"); eq(N.last("blend")[2], 1); g.setBlendMode("alpha"); eq(N.last("blend")[2], 0)
-        eq(g.getBlendMode(), "alpha")
+        g.setBlendMode("add"); eq(N.last("blend")[2], "add"); g.setBlendMode("alpha", "premultiplied"); eq(N.last("blend")[3], "premultiplied")
+        local mode, alpha = g.getBlendMode(); eq(mode, "alpha"); eq(alpha, "premultiplied"); g.setBlendMode("alpha")
+        mode, alpha = g.getBlendMode(); eq(alpha, "alphamultiply")
     end)
     it("scissor set/clear", function()
         g.setScissor(1, 2, 3, 4); eq(N.last("scissor")[2], 1)
         local x, y, w, h = g.getScissor(); eq(w, 3)
         g.setScissor(); eq(g.getScissor(), nil)
+        g.setScissor(1.7, 2.2, 30.9, 40.5); x, y, w, h = g.getScissor(); eq(x, 1); eq(y, 2); eq(w, 30); eq(h, 40)
+        g.setScissor(nil, nil, nil, nil); eq(g.getScissor(), nil)
+        ok(not pcall(g.setScissor, 1, 1, -5, 5)); ok(not pcall(g.setScissor, 1, 2, 3)); ok(not pcall(g.setScissor, nil)); ok(not pcall(g.setScissor, "a", 1, 5, 5))
+        ok(not pcall(g.intersectScissor, 1, 1, 5, -5)); eq(g.getScissor(), nil)
+    end)
+    it("blend modes refuse what LOVE refuses", function()
+        for _, m in ipairs({ "multiply", "lighten", "darken" }) do ok(not pcall(g.setBlendMode, m), m); g.setBlendMode(m, "premultiplied") end
+        ok(not pcall(g.setBlendMode, "zz")); ok(not pcall(g.setBlendMode)); ok(not pcall(g.setBlendMode, "alpha", "x")); eq(g.getBlendMode(), "darken")
+        g.setBlendMode("alpha")
+    end)
+    it("scissor and blend mode stay when the frame or the canvas changes", function()
+        g.setScissor(1, 2, 3, 4); g.setBlendMode("add"); g.present()
+        eq(select(4, g.getScissor()), 4); eq(g.getBlendMode(), "add")
+        g.setCanvas(g.newCanvas(8, 8)); eq(select(3, g.getScissor()), 3); g.setCanvas(); eq((g.getScissor()), 1)
+        g.setScissor(); g.setBlendMode("alpha")
+    end)
+    local function state()
+        return table.concat({ table.concat({ g.getColor() }, ","), table.concat({ g.getBackgroundColor() }, ","), table.concat({ g.getBlendMode() }, ","),
+            g.getLineWidth(), g.getLineStyle(), g.getLineJoin(), g.getPointSize(), table.concat({ g.getScissor() }, ","), tostring(g.getCanvas()),
+            g.getFont():getHeight(), (g.getDefaultFilter()), tostring((g.getColorMask())), tostring(g.isWireframe()), (g.getDepthMode()), g.getMeshCullMode(),
+            g.getFrontFaceWinding(), select(2, g.transformPoint(1, 1)) }, " | ")
+    end
+    it("push all saves the whole state, a plain push only the transform", function()
+        g.origin(); g.setColor(1, 1, 1, 1); local before, canvas = state(), g.newCanvas(8, 8)
+        local function change()
+            g.setColor(1, 0, 0, 0.5); g.setBackgroundColor(1, 1, 1); g.setBlendMode("add"); g.setLineWidth(4); g.setLineStyle("rough"); g.setLineJoin("bevel")
+            g.setPointSize(3); g.setCanvas(canvas); g.setScissor(1, 2, 3, 4); g.setFont(g.newFont(30)); g.setDefaultFilter("linear"); g.setColorMask(false, true, true, true)
+            g.setWireframe(true); g.setDepthMode("less", true); g.setMeshCullMode("back"); g.setFrontFaceWinding("cw"); g.translate(5, 5)
+        end
+        g.push("all"); change()
+        g.push("all"); local inner = state(); g.reset(); g.setCanvas(); g.setScissor(9, 9, 9, 9); g.pop(); eq(state(), inner)
+        g.pop(); eq(state(), before)
+        g.push(); g.setLineWidth(4); g.setScissor(1, 2, 3, 4); g.pop(); eq(g.getLineWidth(), 4); eq((g.getScissor()), 1)
+        g.push("transform"); g.translate(1, 1); g.pop(); g.setLineWidth(1); g.setScissor(); eq(state(), before)
+    end)
+    it("push and pop refuse what LOVE refuses", function()
+        local depth = g.getStackDepth()
+        ok(not pcall(g.push, "x")); eq(g.getStackDepth(), depth)
+        for _ = depth + 1, 128 do g.push() end
+        ok(not pcall(g.push)); ok(not pcall(g.push, "all"))
+        for _ = 1, 128 do g.pop() end
+        ok(not pcall(g.pop)); g.origin()
     end)
     it("line width", function() g.setLineWidth(3); eq(g.getLineWidth(), 3) end)
     it("capabilities report canvas but no shader", function() local s = g.getSupported(); eq(s.canvas, true); eq(s.shader, false) end)
@@ -143,7 +187,8 @@ describe("graphics drawing", function()
     end)
     it("line", function() N.reset(); g.line(0, 0, 10, 10); eq(N.count("line"), 1) end)
     it("transform stack push/pop", function()
-        N.reset(); g.push(); g.translate(1, 2); g.pop(); eq(N.count("push"), 1); eq(N.count("pop"), 1)
+        local depth = g.getStackDepth()
+        g.push(); eq(g.getStackDepth(), depth + 1); g.translate(1, 2); g.pop(); eq(g.getStackDepth(), depth)
     end)
     it("canvas/shader stubs do not crash", function()
         local c = g.newCanvas(10, 10); g.setCanvas(c); g.setCanvas()
@@ -199,6 +244,66 @@ describe("graphics drawing", function()
             same(function() g.draw(t, 10, 5) end, function() g.printf(WORDS, 10, 5, 120, align) end, align)
         end
         t:set(12.5); same(function() g.draw(t, 10, 5) end, function() g.print(12.5, 10, 5) end, "a number")
+    end)
+    it("a Transform or kx and ky place what x, y, r and the rest place", function()
+        local f = g.newFont(12); g.setFont(f)
+        local d = love.image.newImageData(8, 8); d:mapPixel(function(x, y) return (x + 1) / 8, 1, (y + 1) / 8, 1 end)
+        local img, quad = g.newImage(d), g.newQuad(2, 2, 5, 4, 8, 8)
+        local place = { 40, 30, 0.3, 3, 2, 1, 2, 0.4, 0.1 }
+        local tr = love.math.newTransform():setTransformation(unpack(place))
+        local t, batch, mesh = g.newText(f, "Text"), g.newSpriteBatch(img), g.newMesh({ { 0, 0 }, { 9, 0 }, { 9, 9 } })
+        batch:add(quad, 1, 1); batch:add(4, 4)
+        local function both(draw, what)
+            same(function() draw(tr) end, function() draw(unpack(place)) end, what)
+            same(function() draw(tr) end, function() g.push(); g.applyTransform(tr); draw(); g.pop() end, what .. " under applyTransform")
+        end
+        both(function(...) g.draw(img, ...) end, "image"); both(function(...) g.draw(img, quad, ...) end, "quad"); both(function(...) g.draw(t, ...) end, "Text")
+        both(function(...) g.draw(batch, ...) end, "SpriteBatch"); both(function(...) g.draw(mesh, ...) end, "Mesh")
+        both(function(...) g.print("Text", ...) end, "print"); both(function(...) g.print({ { 1, 0, 1 }, "Text" }, ...) end, "coloured print")
+        both(function(...) batch:clear(); batch:add(quad, ...); g.draw(batch) end, "SpriteBatch:add"); both(function(...) batch:clear(); batch:add(...); g.draw(batch) end, "SpriteBatch:add, whole")
+        both(function(...) t:clear(); t:add("Text", ...); g.draw(t) end, "Text:add"); both(function(...) t:clear(); t:addf("Text", 40, "right", ...); g.draw(t) end, "Text:addf")
+        for _, align in ipairs({ "right", "justify" }) do
+            same(function() g.printf("a Text b", tr, 30, align) end, function() g.printf("a Text b", 40, 30, 30, align, 0.3, 3, 2, 1, 2, 0.4, 0.1) end, "printf " .. align)
+        end
+        ok(not pcall(g.draw, img, {})); ok(not pcall(g.print, "a", {})); ok(not pcall(g.draw, img, "x"))
+    end)
+    it("a text printed in frame after frame keeps its picture", function()
+        local font, image = g.newFont(12), nil
+        local d = love.image.newImageData(13, 5)
+        d:mapPixel(function(x, y) if x % 6 == 0 then return 1, 0, 1, 1 end return 1, 1, 1, (x + y) % 2 end)
+        image = g.newImageFont(d, "ab")
+        local draws = {
+            print = function() g.print("AVATAR To We.\nfox", 10, 5) end, fractions = function() g.print("AVATAR To We.\nfox", 10.7, 5.4) end,
+            ["off the left and the top"] = function() g.print("AVATAR To We.\nfox", -20.5, -6) end, scaled = function() g.print("AVATAR", 3, 3, 0, 2, 2) end,
+            stretched = function() g.print("AVATAR", 3, 3, 0, 3, 1) end, turned = function() g.print("AVATAR", 30, 30, 0.5) end,
+            huge = function() g.print("AV", 3, 3, 0, 8, 8) end, wrapped = function() g.printf(WORDS, 5.3, 5, 121, "center") end, right = function() g.printf(WORDS, 5, 5, 90.5, "right") end,
+            colour = function() g.setColor(1, 0.5, 0); g.print("AVATAR", 3, 3); g.setColor(0, 0.5, 1); g.print("AVATAR", 3, 40) end,
+            ["image font"] = function() g.setFont(image); g.print("abba\nab", 10, 5); g.printf("ab ab ab", 40, 5, 30, "right"); g.print("ab", 10.5, 40.5) end,
+        }
+        for what, draw in pairs(draws) do
+            g.setFont(font); local first = frame(draw)
+            for i = 2, 4 do
+                g.setFont(font); local shot = frame(draw)
+                for y = 0, first and 90 or -1 do for x = 0, 200 do
+                    local r, gg, b = first:getPixel(x, y); local r2, g2, b2 = shot:getPixel(x, y)
+                    if r ~= r2 or gg ~= g2 or b ~= b2 then error(what .. ": frame " .. i .. " differs at " .. x .. "," .. y) end
+                end end
+            end
+        end
+        g.setFont(font)
+    end)
+    it("a kept text follows the limit, the line height and the font", function()
+        local f = g.newFont(12); g.setFont(f); local t = g.newText(f)
+        for _ = 1, 3 do same(function() g.printf(WORDS, 5, 5, 90) end, function() t:setf(WORDS, 90, "left"); g.draw(t, 5, 5) end, "90 wide") end
+        for _ = 1, 3 do same(function() g.printf(WORDS, 5, 5, 120) end, function() t:setf(WORDS, 120, "left"); g.draw(t, 5, 5) end, "120 wide") end
+        for _ = 1, 3 do same(function() g.print("one\ntwo", 5, 5) end, function() g.print("one", 5, 5); g.print("\ntwo", 5, 5) end, "two lines") end
+        f:setLineHeight(2)
+        for _ = 1, 3 do same(function() g.print("one\ntwo", 5, 5) end, function() g.print("one", 5, 5); g.print("\ntwo", 5, 5) end, "two lines, further apart") end
+        local far; far = frame(function() g.print("one\ntwo", 5, 5) end); f:setLineHeight(1); local near = frame(function() g.print("one\ntwo", 5, 5) end)
+        local function last(shot) local at = 0; for y = 0, shot and 90 or -1 do for x = 0, 60 do if shot:getPixel(x, y) > 0.3 then at = y end end end return at end
+        if far then ok(last(far) > last(near) + 5, last(far) .. " and " .. last(near)) end
+        for i = 1, 300 do g.print("text " .. i, 5, 5); g.print("text " .. i, 5, 5) end   -- more than are kept
+        for _ = 1, 3 do g.setFont(g.newFont(20)); g.print("one\ntwo", 5, 5); g.setFont(f); collectgarbage() end
     end)
     it("Text:add and addf place each text and return its index", function()
         local f = g.newFont(12); g.setFont(f)
@@ -265,7 +370,7 @@ describe("graphics drawing", function()
                 for y = 5, 25 do if shot:getPixel(x, y) > 0.3 then last = x end end
                 for y = 40, 60 do if shot:getPixel(x, y) > 0.3 then second = x end end
             end
-            ok(last > 98 and last <= 106, "ends at " .. last); ok(second < 60, "one word ends at " .. second)
+            ok(last > 96 and last <= 106, "ends at " .. last); ok(second < 60, "one word ends at " .. second)
         end
     end)
     it("default font falls back to configured TTF", function() N.reset(); g.setFont(g.newFont(12)); eq(N.last("font_load")[2], "game/default.ttf") end)
@@ -827,6 +932,49 @@ describe("api added by extras.lua", function()
         g.setDepthMode("lequal", true); local m, w = g.getDepthMode(); eq(m, "lequal"); ok(w)
         g.setLineStyle("smooth"); g.setLineJoin("miter")
     end)
+    if N.PICTURES then
+        it("a scissor cuts to the pixel, on the screen and on a canvas, and an empty one lets nothing through", function()
+            local canvas = g.newCanvas(32, 16)
+            picture(function()
+                g.setScissor(30, 20, 4, 2); g.rectangle("fill", 0, 0, 480, 272)
+                g.setScissor(-5, 40, 7, 1); g.rectangle("fill", 0, 0, 480, 272); g.setScissor(478, 60, 50, 1); g.rectangle("fill", 0, 0, 480, 272)
+                g.setScissor(0, 0, 0, 5); g.rectangle("fill", 0, 0, 480, 272); g.setScissor(600, 5, 5, 5); g.rectangle("fill", 0, 0, 480, 272); g.clear(1, 1, 1)
+                g.setScissor(3, 2, 5, 3); g.setCanvas(canvas); g.rectangle("fill", 0, 0, 32, 16); g.setCanvas(); g.setScissor(); g.draw(canvas, 100, 100)
+            end)
+            eq(lit(19, 28, 35), "........"); eq(lit(20, 28, 35), "..||||.."); eq(lit(21, 28, 35), "..||||.."); eq(lit(22, 28, 35), "........")
+            eq(lit(40, 0, 3), "||.."); eq(lit(60, 476, 479), "..||"); eq(lit(0, 0, 9), ".........."); eq(lit(5, 470, 479), "..........")
+            eq(lit(101, 102, 109), "........"); eq(lit(102, 102, 109), ".|||||.."); eq(lit(104, 102, 109), ".|||||.."); eq(lit(105, 102, 109), "........")
+        end)
+        it("a scissor kept over a frame cuts the next one", function()
+            g.setScissor(10, 10, 3, 1); picture(function() g.rectangle("fill", 0, 0, 480, 272) end); g.setScissor()
+            eq(lit(10, 8, 14), "..|||..")
+        end)
+        it("every blend mode gives the colours LOVE gives", function()
+            local d, s, a = { 0.6, 0.2, 0.8 }, { 0.4, 0.8, 0.5 }, 0.5
+            local function each(f) return function(p) local out = {}; for i = 1, 3 do out[i] = math.max(0, math.min(1, f(p and s[i] or s[i] * a, d[i]))) end return out end end
+            local want = {
+                alpha = each(function(c, b) return c + b * (1 - a) end), add = each(function(c, b) return c + b end), subtract = each(function(c, b) return b - c end),
+                multiply = each(function(c, b) return c * b end), lighten = each(math.max), darken = each(math.min), replace = each(function(c) return c end),
+            }
+            want.screen = function(p) local out = {}; for i = 1, 3 do out[i] = (p and s[i] or s[i] * a) + d[i] * (1 - s[i]) end return out end
+            want.none = function() return s end
+            local list = {}
+            for mode in pairs(want) do
+                list[#list + 1] = { mode, "premultiplied" }
+                if mode ~= "multiply" and mode ~= "lighten" and mode ~= "darken" then list[#list + 1] = { mode, "alphamultiply" } end
+            end
+            picture(function()
+                g.setColor(d); g.rectangle("fill", 0, 0, 480, 20); g.setColor(s[1], s[2], s[3], a)
+                for i, m in ipairs(list) do g.setBlendMode(m[1], m[2]); g.rectangle("fill", i * 10, 0, 10, 10) end
+                g.setBlendMode("alpha")
+            end)
+            for i, m in ipairs(list) do
+                local got, w = row(5, i * 10 + 5, i * 10 + 5)[1], want[m[1]](m[2] == "premultiplied")
+                local r, gg, b = got:match("(%d+),(%d+),(%d+)")
+                for k, v in ipairs({ r, gg, b }) do ok(math.abs(v - w[k] * 255) <= 3, table.concat(m, " ") .. ": " .. got .. " for " .. w[k] * 255 .. " in place " .. k) end
+            end
+        end)
+    end
     it("intersectScissor keeps only the overlap", function()
         g.setScissor(); g.intersectScissor(10, 20, 30, 40)
         local x, y, w, h = g.getScissor(); eq(x, 10); eq(w, 30)
@@ -1011,8 +1159,9 @@ describe("Mesh", function()
     end)
     it("draw places the mesh like any drawable", function()
         local m = tri()
-        N.reset(); g.draw(m, 10, 20, 0, 2, 2)
-        eq(N.count("push"), 1); eq(N.count("pop"), 1); ok(N.count("translate") >= 1); eq(N.count("draw_mesh"), 1)
+        local depth = g.getStackDepth(); g.push(); g.translate(3, 4)
+        N.reset(); g.draw(m, 10, 20, 0, 2, 2); eq(N.count("draw_mesh"), 1)
+        local x, y = g.transformPoint(0, 0); eq(x, 3); eq(y, 4); eq(g.getStackDepth(), depth + 1); g.pop()
     end)
     it("a vertex format other than the default raises", function()
         ok(not pcall(g.newMesh, { { "VertexPosition", "float", 3 } }, 3))
@@ -1092,6 +1241,20 @@ describe("ImageFont", function()
         eq(lit(20, 9, 15), ".rrrgg."); eq(lit(24, 9, 13), ".ggg."); eq(lit(20, 39, 45), ".rrrgg."); eq(lit(21, 49, 53), ".|||.")
         eq(lit(24, 69, 73), "....."); eq(lit(28, 69, 73), ".|||.")
         local r, gg = g.getColor(); eq(r, 1); eq(gg, 1)
+        g.setFont(g.newFont(12))
+    end)
+    it("aligned lines start on whole pixels and stretched blanks end on them, as in LOVE", function()
+        if not N.PICTURES then return end
+        local d = love.image.newImageData(17, 5)
+        d:mapPixel(function(x) if x == 0 or x == 6 or x == 12 or x == 16 then return 1, 0, 1, 1 end return 1, 1, 1, 1 end)
+        local f = g.newImageFont(d, "ab ")
+        for _ = 1, 3 do   -- drawn, then kept
+            picture(function()
+                g.setFont(f); g.printf("a", 0, 0, 20, "center"); g.printf("a", 0, 10, 20.5, "right"); g.printf("a a a b b", 0, 20, 34, "justify")
+                local t = g.newText(f); t:setf("a", 20, "center"); g.draw(t, 0, 40)
+            end)
+            eq(lit(2, 0, 14), ".......|||||..."); eq(lit(12, 13, 21), "..|||||.."); eq(lit(22, 0, 32), "||||||||.||||||||.||||||||.|||||."); eq(lit(42, 0, 14), ".......|||||...")
+        end
         g.setFont(g.newFont(12))
     end)
     it("a glyph for the blank is drawn, and measured", function()

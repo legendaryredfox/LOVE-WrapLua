@@ -4,7 +4,7 @@
 struct Tex;
 void eng_tex_size(const struct Tex *t, float *w, float *h);
 unsigned eng_color(float r, float g, float b, float a);             /* the current colour times these, packed */
-void eng_local(lua_State *L, int arg, float *m);                    /* the matrix of the arguments x, y, r, sx, sy, ox, oy */
+void eng_local(lua_State *L, int arg, float *m);                    /* mathobj.c: the matrix of the arguments x, y, r, sx, sy, ox, oy, kx, ky, or of a Transform */
 void eng_place(lua_State *L, int arg, float *m);                    /* the same under the current transform */
 void eng_draw_region(const struct Tex *t, const float *rect, const float *m, unsigned color);   /* rect: x, y, w, h in the texture */
 void eng_count_sprites(int n);                                        /* for native.draw_calls */

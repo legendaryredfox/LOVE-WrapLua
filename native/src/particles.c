@@ -131,13 +131,14 @@ static void sample(const float *v, int n, int width, float t, float *out) {
 }
 static int l_draw(lua_State *L) {
     Store *s = store_arg(L);
+    float at[6];
+    eng_place(L, 2, at);   /* before anything else is on the stack */
     lua_getfield(L, 1, "_image");
     if (!lua_istable(L, -1)) return luaL_error(L, "a ParticleSystem without an image");
     lua_getfield(L, -1, "_tex");
     if (lua_isnil(L, -1)) return 0;
     struct Tex *t = luaL_checkudata(L, -1, "balatro.tex");   /* stays on the stack during the draw */
-    float at[6], sizes[MAX_STOPS], colors[MAX_STOPS * 4], unused, rect[4] = { 0, 0, 0, 0 };
-    eng_place(L, 2, at);
+    float sizes[MAX_STOPS], colors[MAX_STOPS * 4], unused, rect[4] = { 0, 0, 0, 0 };
     eng_tex_size(t, &rect[2], &rect[3]);
     int ns = curve(L, "_sizes", "_sizeCount", 1, sizes), nc = curve(L, "_colors", "_colorCount", 4, colors);
     int shaped = ns || nc || setting(L, "_sizeVar", 0, &unused) || setting(L, "_rotMin", 0, &unused) || setting(L, "_spinMin", 0, &unused);

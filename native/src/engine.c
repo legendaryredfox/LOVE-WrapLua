@@ -1333,37 +1333,6 @@ static int l_png_encode(lua_State *L) {
     lua_pushlstring(L, (char *)out, p - out); free(out);
     return 1;
 }
-static int l_deflate(lua_State *L) { trace("deflate");
-    size_t n; const char *s = luaL_checklstring(L, 1, &n);
-    int level = luaL_optinteger(L, 2, -1);
-    if (level < 0 || level > 9) level = Z_DEFAULT_COMPRESSION;
-    uLongf cap = compressBound(n); unsigned char *out = malloc(cap);
-    if (!out) return luaL_error(L, "not enough memory");
-    if (compress2(out, &cap, (const Bytef *)s, n, level) != Z_OK) { free(out); lua_pushnil(L); return 1; }
-    lua_pushlstring(L, (char *)out, cap); free(out); return 1;
-}
-static int l_inflate(lua_State *L) { trace("inflate");
-    size_t n; const char *s = luaL_checklstring(L, 1, &n);
-    z_stream z; memset(&z, 0, sizeof z);
-    if (inflateInit(&z) != Z_OK) { lua_pushnil(L); return 1; }
-    size_t cap = n * 4 + 1024, len = 0; unsigned char *out = malloc(cap);
-    if (!out) { inflateEnd(&z); return luaL_error(L, "not enough memory"); }
-    z.next_in = (Bytef *)s; z.avail_in = n; int r;
-    do {
-        if (len == cap) {
-            unsigned char *grown = realloc(out, cap * 2);
-            if (!grown) { free(out); inflateEnd(&z); return luaL_error(L, "not enough memory"); }
-            out = grown; cap *= 2;
-        }
-        z.next_out = out + len; z.avail_out = cap - len;
-        r = inflate(&z, Z_NO_FLUSH);
-        len = cap - z.avail_out;
-    } while (r == Z_OK);
-    inflateEnd(&z);
-    if (r != Z_STREAM_END) { free(out); lua_pushnil(L); return 1; }
-    lua_pushlstring(L, (char *)out, len); free(out); return 1;
-}
-
 /* ---------------------------------------------------------------------- init */
 void engine_gu_init(void) {
     /* the list is written uncached: a dirty line left from clearing .bss must not be evicted over it later */
@@ -1404,7 +1373,7 @@ static const luaL_Reg funcs[] = {
     {"font_load", l_font_load}, {"font_image", l_font_image}, {"font_line_height", l_font_line_height}, {"font_width", l_font_width}, {"font_has", l_font_has}, {"font_draw", l_font_draw}, {"font_wrap", l_font_wrap},
     {"pad", l_pad}, {"time", l_time}, {"sleep", l_sleep}, {"mem", l_mem}, {"heap", l_heap}, {"tex_mem", l_texmem}, {"canvas_new", l_canvas_new}, {"canvas_set", l_canvas_set}, {"suppress", l_suppress}, {"canvas_pixel", l_canvas_pixel}, {"palette", l_palette}, {"cpu", l_cpu}, {"fpu_traps", l_fpu_traps}, {"exit", l_exit},
     {"listdir", l_listdir}, {"stat", l_stat}, {"mkdir", l_mkdir}, {"remove", l_remove},
-    {"png_encode", l_png_encode}, {"screen_rgba", l_screen_rgba}, {"exit_wanted", l_exit_wanted}, {"deflate", l_deflate}, {"inflate", l_inflate}, {NULL, NULL}
+    {"png_encode", l_png_encode}, {"screen_rgba", l_screen_rgba}, {"exit_wanted", l_exit_wanted}, {NULL, NULL}
 };
 void audio_register(lua_State *L);
 void hash_register(lua_State *L);
@@ -1412,6 +1381,7 @@ void filejob_register(lua_State *L);
 void sprite_register(lua_State *L);
 void shapes_register(lua_State *L);
 void particles_register(lua_State *L);
+void zip_register(lua_State *L);
 void text_register(lua_State *L);
 void pixels_register(lua_State *L);
 void noise_register(lua_State *L);
@@ -1430,6 +1400,7 @@ int luaopen_native(lua_State *L) {
     sprite_register(L);
     shapes_register(L);
     particles_register(L);
+    zip_register(L);
     text_register(L);
     pixels_register(L);
     noise_register(L);

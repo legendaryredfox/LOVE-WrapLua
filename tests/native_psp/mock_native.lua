@@ -198,10 +198,13 @@ function M.batch_color(sb, r, g, b, a)
     if r ~= nil then assert(type(r) == "number" and type(g) == "number" and type(b) == "number", "number expected") end
     batch(sb).color = r and { r, g, b, a or 1 } or nil
 end
+function M.batch_range(sb, first, count) local b = batch(sb); b.first, b.count = first, count end
 function M.batch_draw(sb)
     local b, image = batch(sb), sb._image
     if type(image) ~= "table" or not image._tex then return end
-    for i = 1, #b do
+    local first, last = 1, #b
+    if b.first and b.first > 0 then first = b.first; last = math.min(last, first + b.count - 1) end
+    for i = first, last do
         local s = b[i]
         local r = s.rect or { 0, 0, image.w, image.h }
         sprite(image._tex, r[1], r[2], r[3], r[4], s[1], s[2], s[3], s[4], s[5], s[6], s[7])
@@ -450,7 +453,7 @@ end
 function M.mkdir(p) return os.execute("mkdir '" .. p .. "' 2>/dev/null") == 0 end
 function M.remove(p) return os.execute("rm -r '" .. p .. "' 2>/dev/null") == 0 end
 function M.inflate(d) return d end
-function M.deflate(d, level) rec("deflate", d, level); return d end
+function M.deflate(d, level, format) rec("deflate", d, level, format); return d end
 -- native/src/filejob.c. A job is on disk after the second poll, or at once for whoever waits.
 local job
 local function finish()

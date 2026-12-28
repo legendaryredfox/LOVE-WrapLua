@@ -4,10 +4,10 @@
 --   love.math.noise                    native/src/noise.c, over the permutation of math/noise.lua
 --   Transform, RandomGenerator:random  native/src/mathobj.c, on the tables of math/transform.lua and math/random.lua
 --   love.data.encode / decode          base64 through native.b64encode / b64decode
---   love.data.compress / decompress    zlib through native.deflate / inflate
+--   love.data.compress / decompress    native/src/zip.c through native.deflate / inflate
 --   love.data.hash                     md5 / sha1 / sha2 through native.hash
 -- Everything else (triangulate, bezier, the rest of Transform and RandomGenerator, colour helpers, pack, unpack,
--- ByteData, gzip and raw deflate) is the shared Lua. The files sit under LOVE-WrapLua/ next to the EBOOT.
+-- ByteData) is the shared Lua. The files sit under LOVE-WrapLua/ next to the EBOOT.
 
 local N = native
 
@@ -54,18 +54,22 @@ function data.decode(containerType, format, raw)
     return sharedDecode(containerType, format, raw)
 end
 
+-- Every format is the engine's (native/src/zip.c): the shared LibDeflate needs more digits than single precision numbers have. The
+-- container "data" comes back here for the string from the shared functions.
+local FORMATS = { zlib = true, gzip = true, deflate = true, lz4 = true }
 function data.compress(containerType, format, raw, level)
-    if containerType == "string" and (format == "zlib" or format == nil) and type(raw) == "string" then
-        return N.deflate(raw, level)
-    end
-    return sharedCompress(containerType, format, raw, level)
+    format = format or "deflate"
+    if containerType ~= "string" or not FORMATS[format] then return sharedCompress(containerType, format, raw, level) end
+    if type(raw) == "table" then raw = raw:getString() end
+    return N.deflate(raw, level, format) or error("Could not compress the data.", 2)
 end
 
 function data.decompress(containerType, format, raw)
-    if containerType == "string" and (format == "zlib" or format == nil) and type(raw) == "string" then
-        return N.inflate(raw)
-    end
-    return sharedDecompress(containerType, format, raw)
+    if type(format) == "table" then format, raw = format:getFormat(), format end
+    if containerType ~= "string" or not FORMATS[format] then return sharedDecompress(containerType, format, raw) end
+    if type(raw) == "table" then raw = raw:getString() end
+    return N.inflate(raw, format)
+        or error(format == "lz4" and "Could not decompress LZ4-compressed data." or "Could not decompress zlib/gzip-compressed data.", 2)
 end
 
 -- love.data.hash is the engine's C digest (native/src/hash.c): the shared sha2.lua needs 53-bit numbers, and the

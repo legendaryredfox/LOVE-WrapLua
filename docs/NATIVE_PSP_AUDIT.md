@@ -436,7 +436,54 @@ The scenes `text`, `shapes`, `sprites` and `imagedata` are the same picture as w
 part it belongs to. `pixels.c` ran 36000 random operations on the desktop against the mock, and `noise.c` 200000 points against the
 Lua version, under the address and undefined behaviour sanitizers.
 
-Dearest cases left: outlines of circles (22 us), a `Transform` set and applied (20 us), `RandomGenerator:random` (9 us), `points` one at a time (9 us).
+### Points, outlines, Transform and RandomGenerator, 2026-12-28
+
+Measured the same way, not confirmed on the console.
+
+| Case | Before | Now |
+|---|---|---|
+| `points`, one call each | 9.0 us | 2.2 us |
+| `points`, each of a table of 200 | 3.1 us | 1.4 us |
+| `points`, each of a coloured table of 200 | 4.7 us | 3.2 us |
+| circle, outline | 21.6 us | 12.2 us |
+| rectangle, outline | 7.0 us | 5.5 us |
+| `push`, `Transform` set and applied, a sprite, `pop` | 20.1 us | 10.6 us |
+| `RandomGenerator:random(a, b)` | 8.8 us | 3.0 us |
+| `love.graphics.transformPoint` | 2.7 us | 1.1 us |
+
+`native/src/mathobj.c` works on the tables of the shared `math/transform.lua` and `math/random.lua`, so the rest of their methods stay Lua and a
+generator gives the same numbers as before. An outline maps each point to the screen once instead of four times per segment. The scenes `shapes`,
+`text` and `sprites`, and one with points and transforms, are the same picture as with the older engine.
+
+### Shapes whole in C, LÖVE's joins and segments, Font:getWidth, 2026-12-28
+
+Measured the same way, not confirmed on the console.
+
+| Case | Before | Now |
+|---|---|---|
+| rectangle, filled | 3.4 us | 2.0 us |
+| rectangle, outline | 5.5 us | 2.7 us |
+| rectangle with round corners, filled | 9.4 us | 5.3 us |
+| circle, filled | 6.7 us | 3.6 us |
+| circle, outline | 12.2 us | 5.2 us |
+| arc, filled | 13.1 us | 4.2 us |
+| line, one segment | 4.1 us | 2.8 us |
+| polygon of 5 points, filled | 6.2 us | 2.7 us |
+| `Font:getWidth`, the same 19 characters | 8.6 us | 2.0 us |
+| `Font:getWidth`, another number each time | 11.3 us | 4.1 us |
+| `Joystick:isGamepadDown` | 5.0 us | 3.2 us |
+
+`native/src/shapes.c` holds the functions of `love.graphics` themselves, without a Lua function in front. Part of the gain on circles and arcs is
+fewer segments: the count is LÖVE's, from the radius on the screen, so the benchmark's radius of 12 takes 15 instead of 24 (an arc 10 instead of
+20). A large circle takes more and costs more. Outlines join in a miter, a bevel or not at all, by the rules of LÖVE's `Polyline.cpp`; the
+corners of a circle or a rectangle need no square root. A picture with every join, arcs and circles of all sizes, drawn by desktop LÖVE 11.5 with the
+`"rough"` line style and by the engine, differs in 403 of 130560 pixels, all of them on edges. The engine still has no `"smooth"` style.
+
+`Font:getWidth` keeps the last 128 widths of texts up to 40 bytes, found by the hash Lua has for the string and compared.
+
+Balatro, choosing cards: draw 11.5 to 11.1 ms, update the same.
+
+Dearest cases left: `print` (13 us a line of 19 characters), a `Transform` set, applied and drawn with (11 us), `setScissor` (4 us).
 
 ## 5. Risks and open items
 

@@ -101,6 +101,14 @@ T.describe("Joystick:isGamepadDown", function()
     T.it("unknown gamepad name returns false", function()
         T.nok(joystick:isGamepadDown("unknown_button"))
     end)
+
+    T.it("accepts several names (any-pressed), and none", function()
+        lv1lua.joystickState.buttons[3] = true
+        T.ok(joystick:isGamepadDown("a", "unknown_button", "x"))
+        T.nok(joystick:isGamepadDown("a", "b"))
+        T.nok(joystick:isGamepadDown()); T.nok(joystick:isDown())
+        lv1lua.joystickState.buttons[3] = nil
+    end)
 end)
 
 T.describe("Joystick:getGamepadAxis", function()

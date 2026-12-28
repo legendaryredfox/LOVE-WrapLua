@@ -111,25 +111,37 @@ describe("graphics drawing", function()
         eq(c[3], "a b c"); eq(c[4], 70); eq(c[5], "right"); eq(c[6], 2 * f:getHeight()); eq(c[7], 5); eq(c[8], 6); eq(c[9], 0.5)
         g.printf(12, 0, 0, 70); g.printf("", 0, 0, 70, "center"); g.printf("a", 0, 0, 0, "justify")
     end)
-    it("rectangle fill", function() N.reset(); g.rectangle("fill", 0, 0, 5, 5); eq(N.count("fill_rect"), 1) end)
-    it("a rectangle outline and a rounded one keep the mode, the line width and the radii", function()
-        g.setLineWidth(2); N.reset(); g.rectangle("line", 1, 2, 30, 20); local c = N.last("round_rect")
-        eq(c[2], false); eq(c[3], 2); eq(c[4], 1); eq(c[5], 2); eq(c[6], 30); eq(c[7], 20); eq(c[8], nil)
-        N.reset(); g.rectangle("fill", 1, 2, 30, 20, 5, 4); c = N.last("round_rect"); eq(c[2], true); eq(c[8], 5); eq(c[9], 4)
-        N.reset(); g.rectangle("fill", 1, 2, 30, 20, 0); eq(N.count("fill_rect"), 1); g.setLineWidth(1)
+    it("rectangles go to the engine as they are", function()
+        N.reset(); g.rectangle("line", 1, 2, 30, 20); local c = N.last("rectangle")
+        eq(c[2], "line"); eq(c[3], 1); eq(c[6], 20); eq(c[7], nil)
+        g.rectangle("fill", 1, 2, 30, 20, 5, 4, 8); c = N.last("rectangle"); eq(c[2], "fill"); eq(c[7], 5); eq(c[9], 8)
+        g.rectangle("fill", 1, 2, 30, 20, 0); g.rectangle("line", 5, 5, 0, 0); g.rectangle("fill", 9, 9, -4, -4, 3); eq(N.count("rectangle"), 5)
+    end)
+    it("the engine keeps the line width and the join, and reset restores them", function()
+        N.reset(); g.setLineWidth(3); eq(g.getLineWidth(), 3); eq(N.last("line_width")[2], 3)
+        g.setLineJoin("bevel"); eq(g.getLineJoin(), "bevel"); eq(N.last("line_join")[2], "bevel"); ok(not pcall(g.setLineJoin, "round"))
+        g.reset(); eq(g.getLineWidth(), 1); eq(g.getLineJoin(), "miter"); eq(N.last("line_width")[2], 1); eq(N.last("line_join")[2], "miter")
+    end)
+    it("a shape refuses an unknown draw mode and coordinates that are not numbers", function()
+        for _, shape in ipairs({ g.rectangle, g.circle, g.ellipse, g.arc, g.polygon }) do
+            ok(not pcall(shape, "outline", 1, 2, 3, 4, 5, 6)); ok(not pcall(shape, nil, 1, 2, 3, 4, 5, 6)); ok(not pcall(shape, "fill", 1, "x", 3, 4, 5, 6))
+        end
+        ok(not pcall(g.line, 1, 2, 3, "x")); ok(not pcall(g.line, { 1, 2, 3, {} }))
     end)
     it("polygon and line take a table or coordinates", function()
         N.reset(); g.polygon("fill", 0, 0, 9, 0, 9, 9); g.polygon("line", { 0, 0, 9, 0, 9, 9 }); eq(N.count("polygon"), 2)
-        local c = N.calls[1]; eq(c[2], true); eq(c[4], 0); eq(c[9], 9); c = N.calls[2]; eq(c[2], false); eq(c[4][3], 9)
-        N.reset(); g.line({ 0, 0, 5, 5, 9, 0 }); g.line(1, 2, 3, 4); eq(N.count("polyline"), 2); eq(N.last("polyline")[6], 4)
+        local c = N.calls[1]; eq(c[2], "fill"); eq(c[3], 0); eq(c[8], 9); c = N.calls[2]; eq(c[2], "line"); eq(c[3][3], 9)
+        N.reset(); g.line({ 0, 0, 5, 5, 9, 0 }); g.line(1, 2, 3, 4); eq(N.count("line"), 2); eq(N.last("line")[5], 4)
+        g.line({ 1, 2, 3, 4, 5 }); g.line(1, 2, 1, 2); g.line(1, 2, 3, 4, 1, 2)
         g.line(); g.line(1, 2); g.line({}); g.polygon("fill", {}); g.polygon("line", { 1, 2, 3, 4 })
     end)
     it("circle and ellipse pass radii and segments, however few or many", function()
-        N.reset(); g.circle("line", 5, 6, 7); local c = N.last("ellipse"); eq(c[2], false); eq(c[4], 5); eq(c[6], 7); eq(c[7], 7); eq(c[8], 24)
-        g.ellipse("fill", 5, 6, 7, 8, 40); c = N.last("ellipse"); eq(c[2], true); eq(c[7], 8); eq(c[8], 40)
+        N.reset(); g.circle("line", 5, 6, 7); local c = N.last("circle"); eq(c[2], "line"); eq(c[3], 5); eq(c[5], 7); eq(c[6], nil)
+        g.ellipse("fill", 5, 6, 7, 8, 40); c = N.last("ellipse"); eq(c[2], "fill"); eq(c[6], 8); eq(c[7], 40)
+        g.circle("line", 5, 6, -3); g.circle("fill", 5, 6, 1e6); g.ellipse("line", 5, 6, 0, 4); g.ellipse("line", 5, 6, 4)
         g.circle("fill", 5, 6, 7, 1); g.circle("fill", 5, 6, 7, 1000); g.circle("line", 5, 6, 0)
     end)
-    it("line", function() N.reset(); g.line(0, 0, 10, 10); eq(N.count("polyline"), 1) end)
+    it("line", function() N.reset(); g.line(0, 0, 10, 10); eq(N.count("line"), 1) end)
     it("transform stack push/pop", function()
         N.reset(); g.push(); g.translate(1, 2); g.pop(); eq(N.count("push"), 1); eq(N.count("pop"), 1)
     end)
@@ -293,6 +305,7 @@ describe("love.joystick from the shared module", function()
         pump(0x4000 + 0x8)
         ok(j:isDown(1)); ok(j:isDown(7)); ok(not j:isDown(2))
         ok(j:isGamepadDown("a")); ok(j:isGamepadDown("start")); ok(not j:isGamepadDown("b"))
+        ok(j:isGamepadDown("b", "x", "a")); ok(not j:isGamepadDown("b", "x")); ok(j:isDown(2, 7)); ok(not j:isDown()); ok(not j:isGamepadDown("nope"))
         eq(j:getButtonCount(), 15); eq(j:getAxisCount(), 6); eq(j:getHatCount(), 1)
         pump(0); ok(not j:isDown(1)); ok(not j:isGamepadDown("a"))
     end)
@@ -615,6 +628,49 @@ describe("shared love.math and love.data", function()
         local a, b = love.math.newRandomGenerator(5), love.math.newRandomGenerator(5)
         eq(a:random(), b:random())
     end)
+    it("a RandomGenerator gives the numbers of the shared Lua, from any seed and state", function()
+        local kept = love.math
+        love.math = {}
+        dofile("LOVE-WrapLua/math/random.lua")
+        local lua = love.math
+        love.math = kept
+        for _, seed in ipairs({ 0, 1, 7, 123456, 1700000000, -5, 0.5 }) do
+            local a, b = love.math.newRandomGenerator(seed), lua.newRandomGenerator(seed)
+            for i = 1, 200 do
+                eq(a:random(), b:random()); eq(a:random(6), b:random(6)); eq(a:random(-3, 1000), b:random(-3, 1000))
+                eq(a:random(0.5, 9.25), b:random(0.5, 9.25))
+            end
+            eq(a:getState(), b:getState())
+            eq(a:randomNormal(2, 5), b:randomNormal(2, 5))
+            b:setState(a:getState()); eq(a:random(1e6), b:random(1e6))
+        end
+        local r = love.math.newRandomGenerator(3)
+        ok(not pcall(r.random)); ok(not pcall(r.random, {})); ok(not pcall(r.random, r, "x")); ok(not pcall(r.random, r, 1, {}))
+    end)
+    it("a Transform gives the numbers of the shared Lua", function()
+        local kept = love.math
+        love.math = {}
+        dofile("LOVE-WrapLua/math/transform.lua")
+        local lua = love.math
+        love.math = kept
+        local function same(a, b, what)
+            local m, n = { a:getMatrix() }, { b:getMatrix() }
+            for i = 1, 16 do ok(math.abs(m[i] - n[i]) < 2e-3, what .. " " .. i .. ": want " .. n[i] .. ", got " .. m[i]) end
+        end
+        local a, b = love.math.newTransform(3, 4, 0.7, 2, -3, 5, 6, 0.2, 0.1), lua.newTransform(3, 4, 0.7, 2, -3, 5, 6, 0.2, 0.1)
+        same(a, b, "new")
+        for _, call in ipairs({ { "translate", 5, -7 }, { "rotate", 1.1 }, { "scale", 2 }, { "scale", 0.5, 3 }, { "shear", 0.3, 0.1 }, { "translate", 0.5, 2 } }) do
+            eq(a[call[1]](a, call[2], call[3]), a); b[call[1]](b, call[2], call[3]); same(a, b, call[1])
+        end
+        local x, y = a:transformPoint(3, -2); local u, v = b:transformPoint(3, -2); ok(math.abs(x - u) < 5e-3); ok(math.abs(y - v) < 5e-3)
+        x, y = a:inverseTransformPoint(x, y); ok(math.abs(x - 3) < 5e-3); ok(math.abs(y + 2) < 5e-3)
+        local c, d = a:clone(), b:clone()
+        eq(a:apply(love.math.newTransform(1, 2, 0.5)), a); b:apply(lua.newTransform(1, 2, 0.5)); same(a, b, "apply"); same(c, d, "clone")
+        a:apply(a); b:apply(b); same(a, b, "apply itself")
+        eq(a:setTransformation(1, 2), a); b:setTransformation(1, 2); same(a, b, "setTransformation"); same(a:reset(), b:reset(), "reset")
+        x, y = a:scale(0):inverseTransformPoint(3, 4); eq(x, 3); eq(y, 4)
+        ok(not pcall(a.translate, a, "x", 1)); ok(not pcall(a.translate, {}, 1, 1)); ok(not pcall(a.apply, a, {})); ok(not pcall(a.rotate, a))
+    end)
     it("love.math.newTransform composes", function()
         local t = love.math.newTransform(5, 6, 0, 2, 3)
         local x, y = t:transformPoint(1, 1); eq(x, 7); eq(y, 9)
@@ -720,16 +776,44 @@ describe("audio sources", function()
     end)
 end)
 
+-- What the engine draws is read from the finished frame: row() lists the colours of a piece of a line, lit() writes one character
+-- a pixel, "|" for white. The mock only keeps the calls.
+local function row(y, x0, x1)
+    local px, out = N.screen_rgba(), {}
+    for x = x0, x1 do local i = (y * 480 + x) * 4; out[#out + 1] = px:byte(i + 1) .. "," .. px:byte(i + 2) .. "," .. px:byte(i + 3) end
+    return out
+end
+local function lit(y, x0, x1)
+    local out = row(y, x0, x1)
+    for i, c in ipairs(out) do out[i] = c == "0,0,0" and "." or c == "255,255,255" and "|" or c == "255,0,0" and "r" or c == "0,255,0" and "g" or "?" end
+    return table.concat(out)
+end
+local function picture(fn)
+    love.graphics.present(); love.graphics.clear(0, 0, 0, 1); love.graphics.setColor(1, 1, 1, 1); fn(); love.graphics.setColor(1, 1, 1, 1); love.graphics.present()
+end
+
 describe("api added by extras.lua", function()
     local g = love.graphics
     local function near(a, b) ok(math.abs(a - b) < 1e-9, "want " .. b .. ", got " .. a) end
     it("points draws a square per point, from numbers, a flat table or coloured tables", function()
-        N.reset(); g.setPointSize(3)
-        g.points(10, 20, 30, 40); eq(N.count("fill_rect"), 2)
-        local c = N.last("fill_rect"); near(c[2], 28.5); near(c[3], 38.5); near(c[4], 3)
-        N.reset(); g.points({ 1, 2, 3, 4, 5, 6 }); eq(N.count("fill_rect"), 3)
-        N.reset(); g.points({ { 1, 2, 1, 0, 0, 1 }, { 3, 4 } }); eq(N.count("fill_rect"), 2)
+        N.reset(); g.setPointSize(3); eq(g.getPointSize(), 3); eq(N.last("point_size")[2], 3)
+        g.points(10, 20, 30, 40); eq(N.last("points")[4], 30)
+        g.points({ 1, 2, 3, 4, 5, 6 }); g.points({ { 1, 2, 1, 0, 0, 1 }, { 3, 4 } }); eq(N.count("points"), 3)
+        g.points(); g.points({}); g.points(1)
+        ok(not pcall(g.points, "x", 1)); ok(not pcall(g.points, { { 1 } })); ok(not pcall(g.points, { { 1, 2 }, 3 }))
         g.setPointSize(1); g.setColor(1, 1, 1, 1)
+    end)
+    it("points are squares of the point size, in their own colours, under the transform", function()
+        if not N.PICTURES then return end
+        picture(function()
+            g.setPointSize(3); g.points(11.5, 20.5, 21.5, 20.5); g.points({ 31.5, 20.5 })
+            g.points({ { 41.5, 20.5, 1, 0, 0 }, { 51.5, 20.5, 0, 1, 0, 1 }, { 61.5, 20.5 } })
+            g.setPointSize(1); g.points(71.5, 20.5)
+            g.push(); g.translate(80, 20); g.scale(4); g.points(0.5, 0.5); g.pop()
+        end)
+        eq(lit(20, 9, 13), ".|||."); eq(lit(19, 19, 23), ".|||."); eq(lit(21, 29, 33), ".|||."); eq(lit(18, 9, 33), ("."):rep(25)); eq(lit(22, 9, 33), ("."):rep(25))
+        eq(lit(20, 39, 43), ".rrr."); eq(lit(20, 49, 53), ".ggg."); eq(lit(20, 59, 63), ".ggg."); eq(lit(20, 70, 72), ".|."); eq(lit(23, 79, 84), ".||||.")
+        local cr, cg, cb = g.getColor(); eq(cr, 1); eq(cg, 1); eq(cb, 1)
     end)
     it("line style, join, point size, wireframe, colour mask and depth mode read back", function()
         eq(g.getLineStyle(), "smooth"); g.setLineStyle("rough"); eq(g.getLineStyle(), "rough")
@@ -756,9 +840,44 @@ describe("api added by extras.lua", function()
         eq(g.getStackDepth(), d)
     end)
     it("arc draws an outline and a fill", function()
-        N.reset(); g.arc("line", "open", 100, 100, 20, 0, 3, 8); local c = N.last("arc"); eq(c[2], false); eq(c[4], "open"); eq(c[7], 20); eq(c[9], 3); eq(c[10], 8)
-        N.reset(); g.arc("line", 100, 90, 20, 0, 3); c = N.last("arc"); eq(c[4], "pie"); eq(c[5], 100); eq(c[6], 90); eq(c[10], 20)
-        N.reset(); g.arc("fill", 100, 100, 20, 0, 4, 8); eq(N.last("arc")[2], true); g.arc("fill", 100, 100, 20, 0, 4, 0)
+        N.reset(); g.arc("line", "open", 100, 100, 20, 0, 3, 8); local c = N.last("arc"); eq(c[2], "line"); eq(c[3], "open"); eq(c[6], 20); eq(c[8], 3); eq(c[9], 8)
+        g.arc("line", 100, 90, 20, 0, 3); c = N.last("arc"); eq(c[3], 100); eq(c[4], 90); eq(c[8], nil)
+        g.arc("fill", 100, 100, 20, 0, 4, 8); g.arc("fill", 100, 100, 20, 0, 4, 0); g.arc("line", "closed", 100, 100, 20, 1, 1); g.arc("line", 100, 100, 20, 0, 9)
+        eq(N.count("arc"), 6); ok(not pcall(g.arc, "line", "round", 100, 100, 20, 0, 3))
+    end)
+    if N.PICTURES then
+        it("outlines join as in LOVE: miter, bevel, none", function()
+            local corner = { miter = "||||", bevel = "...|", none = "...." }
+            for join, want in pairs(corner) do
+                picture(function() g.setLineJoin(join); g.setLineWidth(9); g.rectangle("line", 20, 20, 40, 40); g.line(100, 60, 100, 20, 140, 20) end)
+                g.setLineWidth(1); g.setLineJoin("miter")
+                eq(lit(16, 16, 19), want, join); eq(lit(17, 96, 97), join == "miter" and "||" or "..", join)
+                eq(lit(40, 13, 14) .. lit(40, 16, 23) .. lit(40, 25, 26), "..||||||||..", join)
+            end
+        end)
+        it("a line that ends where it starts is closed", function()
+            picture(function() g.setLineWidth(8); g.line(20, 20, 60, 20, 60, 60, 20, 60, 20, 20); g.setLineWidth(1) end)
+            eq(lit(17, 14, 21), "..||||||")
+        end)
+        it("a circle gets more segments the larger it is drawn, an arc its share of them", function()
+            picture(function() g.push(); g.scale(20, 20); g.circle("fill", 0, 0, 13); g.pop() end)
+            eq(lit(34, 252, 256), "|||||")
+            picture(function() g.push(); g.scale(20, 20); g.arc("fill", 0, 0, 13, 0, 1.5707); g.pop() end)
+            eq(lit(34, 252, 256), "|||||")
+        end)
+        it("a filled closed arc has no corner at the centre, a pie has", function()
+            picture(function() g.arc("fill", "closed", 50, 50, 20, 0, 1.5707); g.arc("fill", "pie", 150, 50, 20, 0, 1.5707) end)
+            eq(lit(53, 52, 55), "...."); eq(lit(53, 152, 155), "||||")
+        end)
+    end
+    it("Font:getWidth takes strings, numbers and coloured text, again and again", function()
+        local f, big = g.newFont(12), g.newFont(24)
+        for _ = 1, 3 do
+            local w = f:getWidth("Score 10"); ok(big:getWidth("Score 10") > w * (N.PICTURES and 1.5 or 0.5)); eq(f:getWidth("Score 10"), w)
+            eq(f:getWidth({ { 1, 0, 0 }, "Score ", { 0, 1, 0 }, 10 }), w); eq(f:getWidth(105), f:getWidth("105"))
+            eq(f:getWidth(("Score 10"):rep(9) .. "\n1"), f:getWidth(("Score 10"):rep(9))); eq(f:getWidth("a\0b"), f:getWidth("a"))
+        end
+        ok(not pcall(f.getWidth, {}, "a"))
     end)
     it("a SpriteBatch counts, replays every sprite and clears", function()
         local img = g.newImage("pic.png"); local q = g.newQuad(0, 0, 8, 8, 32, 16)
@@ -940,20 +1059,6 @@ describe("ImageFont", function()
         eq(g.newImageFont(g.newImage("imgfont.png"), "ab"):getWidth("ab"), 5)
         eq(g.newImageFont(love.image.newImageData("imgfont.png"), "ab"):getWidth("ab"), 5)
     end)
-    -- What the engine draws is read from the finished frame; "|" is a white pixel. The mock only keeps the calls.
-    local function row(y, x0, x1)
-        local px, out = N.screen_rgba(), {}
-        for x = x0, x1 do local i = (y * 480 + x) * 4; out[#out + 1] = px:byte(i + 1) .. "," .. px:byte(i + 2) .. "," .. px:byte(i + 3) end
-        return out
-    end
-    local function lit(y, x0, x1)
-        local out = row(y, x0, x1)
-        for i, c in ipairs(out) do out[i] = c == "0,0,0" and "." or c == "255,255,255" and "|" or c == "255,0,0" and "r" or c == "0,255,0" and "g" or "?" end
-        return table.concat(out)
-    end
-    local function picture(fn)
-        g.present(); g.clear(0, 0, 0, 1); g.setColor(1, 1, 1, 1); fn(); g.setColor(1, 1, 1, 1); g.present()
-    end
     it("print, printf and Text go through the engine's font calls", function()
         local f = g.newImageFont("imgfont.png", "ab"); g.setFont(f)
         N.reset(); g.print("ab", 10, 20); eq(N.count("draw"), 0)

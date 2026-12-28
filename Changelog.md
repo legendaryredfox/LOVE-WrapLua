@@ -41,6 +41,20 @@ Balatro on the native backend boots and plays a hand on a PSP-3000. Results and 
   In PPSSPP a line of 19 characters in an image font costs 13 us instead of 358, a wrapped paragraph 0.40 ms instead of 14.1, `mapPixel` over
   32x32 pixels 2.5 ms instead of 34.5, `newImage` of those 0.19 ms instead of 5.8, a value of `noise` 3 us instead of 46. An `ImageData` takes 4
   bytes a pixel instead of about 32. New for image fonts: `"justify"`. `Font:setLineHeight` also counts in `print`.
+- Native PSP backend: outlines join as in LÖVE. `setLineJoin` works (`"miter"`, `"bevel"`, `"none"`); outlines had notches at their
+  corners. Without a segment count, circles, ellipses, arcs and round corners get LÖVE's number for their size on the screen: 15 for a radius of
+  12, 72 for one of 260, instead of always 24. `rectangle` takes its `segments`, a filled `"open"` or `"closed"` arc has no corner at the
+  centre, an arc of a whole turn is a circle, and an unknown draw mode or arc type is an error. `reset` restores the line style, join and point size.
+- Native PSP backend: the shape functions of `love.graphics` are C from the call on (`native/src/shapes.c`), and the engine keeps the widths of
+  the last texts measured. In PPSSPP a filled rectangle costs 2.0 us instead of 3.4, a circle's outline 5 instead of 12, a filled arc 4 instead of
+  13, `Font:getWidth` of the same text 2 instead of 9.
+- `Joystick:isDown` and `isGamepadDown` are cheaper for one button, on every backend.
+- Native PSP backend: `love.graphics.points`, `transformPoint`, `inverseTransformPoint` and the methods of `Transform` and `RandomGenerator` a game
+  calls every frame are C (`native/src/mathobj.c`, `engine.c`), and outlines are cheaper. In PPSSPP a point costs 2 us instead of 9, a circle's outline
+  12 instead of 22, a `Transform` set, applied and drawn with 11 instead of 20, `RandomGenerator:random` 3 instead of 9, with the same numbers.
+- `Transform:getMatrix` returns the matrix row by row, as LÖVE does, and `setMatrix` reads it so; both went by columns. `setMatrix` also takes a
+  layout (`"row"`, `"column"`) and tables. On every backend.
+- `tests/native_psp/bench.lua` splits its cases over six emulators at once (`BENCH_JOBS`): 13 seconds instead of 23, with the same figures.
 - Native PSP backend: `love.data.compress` passes the level on; the shared module dropped it.
 - `lovepsp.lua build` compiles four files at a time.
 - Native PSP backend: garbage is collected while `love.graphics.clear` waits for the screen (`native/src/idlegc.c`). In PPSSPP, with 10000

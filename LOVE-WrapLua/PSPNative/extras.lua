@@ -1,7 +1,7 @@
 -- API the native backend gains from the wrapper's shared modules and from small additions of its own, loaded
 -- after love_psp.lua and shared.lua:
 --   SpriteBatch, ParticleSystem (with size, colour and spin curves)    shared core/spritebatch.lua, core/particles.lua
---   points, line style, line join, point size, colour mask, depth mode, wireframe and friends, intersectScissor,
+--   line style, line join, point size, colour mask, depth mode, wireframe and friends, intersectScissor,
 --   getStackDepth, getStats
 --   love.event.wait, love.math.getRandomState / setRandomState
 --   do-nothing answers for window, mouse, touch, audio effect, system and keyboard functions a game may probe
@@ -184,11 +184,15 @@ end
 function g.getLineStyle() return st.lineStyle end
 function g.setLineJoin(j)
     if j ~= "none" and j ~= "miter" and j ~= "bevel" then error("Invalid line join: " .. tostring(j), 2) end
-    st.lineJoin = j
+    st.lineJoin = j; N.line_join(j)
 end
 function g.getLineJoin() return st.lineJoin end
-function g.setPointSize(size) st.pointSize = size or 1 end
+function g.setPointSize(size) st.pointSize = size or 1; N.point_size(st.pointSize) end
 function g.getPointSize() return st.pointSize end
+do
+    local reset = g.reset
+    function g.reset() reset(); g.setLineStyle("smooth"); g.setLineJoin("miter"); g.setPointSize(1) end
+end
 function g.setWireframe(b) st.wireframe = b and true or false end
 function g.isWireframe() return st.wireframe end
 function g.setColorMask(r, gr, b, a)
@@ -220,33 +224,6 @@ function g.intersectScissor(x, y, w, h)
     local x1, y1 = math.max(x, cx), math.max(y, cy)
     local x2, y2 = math.min(x + w, cx + cw), math.min(y + h, cy + ch)
     g.setScissor(x1, y1, math.max(0, x2 - x1), math.max(0, y2 - y1))
-end
-
--- ── points ───────────────────────────────────────────────────────
--- points(x1, y1, x2, y2, ...), points({ x1, y1, x2, y2, ... }) or points({ {x, y, r, g, b, a}, ... }); each point
--- is a square of the current point size centred on the position.
-function g.points(...)
-    local first = ...
-    local size = st.pointSize
-    local half = size / 2
-    local fill = N.fill_rect
-    if type(first) ~= "table" then
-        local n = select("#", ...)
-        local t = { ... }
-        for i = 1, n - 1, 2 do fill(t[i] - half, t[i + 1] - half, size, size) end
-        return
-    end
-    if type(first[1]) == "table" then                       -- per-point colour
-        local pr, pg, pb, pa = g.getColor()
-        for i = 1, #first do
-            local p = first[i]
-            if p[3] then g.setColor(p[3], p[4], p[5], p[6] or 1) end
-            fill(p[1] - half, p[2] - half, size, size)
-        end
-        g.setColor(pr, pg, pb, pa)
-        return
-    end
-    for i = 1, #first - 1, 2 do fill(first[i] - half, first[i + 1] - half, size, size) end
 end
 
 -- ── event.wait ───────────────────────────────────────────────────

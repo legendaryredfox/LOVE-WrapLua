@@ -58,11 +58,12 @@ native/               C engine for the native PSP backend (src/, Makefile, Lua 5
                       src/balatro/: game-specific fast paths (native.balatro), built only with --game=balatro.
                       src/filejob.c: background file write for love.thread code, and the channel table copy.
                       src/sprite.c: love.graphics.draw for images, canvases and quads, and SpriteBatch storage.
+                      src/shapes.c: rectangle, circle, ellipse, arc, polygon, line, points; segments and line joins as in LÖVE.
                       src/luaalloc.c: Lua's allocator, free lists for blocks up to 256 bytes.
                       src/numstr.c: numbers to text, called by the patched Lua (tostring, .., "%.Nf").
                       src/idlegc.c: garbage collection while a frame waits for the vertical sync.
                       src/text.c: Text objects and coloured text, glyphs placed once and drawn many times.
-                      src/pixels.c: the pixels of an ImageData. src/noise.c: love.math.noise. src/luafield.h: table fields without the API.
+                      src/pixels.c: the pixels of an ImageData. src/noise.c: love.math.noise. src/mathobj.c: hot methods of Transform and RandomGenerator. src/luafield.h: table fields without the API.
                       src/particles.c: the particles of a ParticleSystem (settings stay in core/particles.lua).
 tools/lovepsp.lua     Dev steps in Lua: build the EBOOT, package a game, print a directory manifest, diff two screenshots.
 tests/                See "Running the tests".
@@ -239,7 +240,7 @@ clock, the canvas pool). Run it after changing `love_psp.lua`, `psp_ffi.lua` or 
 both (no mock-only values such as its font metric or exact doubles: the default EBOOT runs single precision numbers).
 
 `lua tests/native_psp/bench.lua [EBOOT.PBP] [game_dir]` runs `tests/games/bench` in PPSSPP and prints what each kind of drawing
-costs in plain LÖVE code (sprites, tile maps, particles, text, shapes). Judge engine work with it. `tests/games/sprites` draws one
+costs in plain LÖVE code (sprites, tile maps, particles, text, shapes), in 13 seconds: the cases are split over `BENCH_JOBS` emulators. Judge engine work with it. `tests/games/sprites` draws one
 scene with every way of placing a sprite and saves `sprites.png`; `tests/games/shapes` does it for shapes, wrapped text and particles, `tests/games/text` for text, `tests/games/imagefont` and `tests/games/imagedata` for those: compare the pictures of two engines with `lovepsp.lua pngdiff`,
 with PPSSPP's software renderer on.
 

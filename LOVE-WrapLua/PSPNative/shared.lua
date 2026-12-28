@@ -2,10 +2,11 @@
 -- backend, and keeps the C engine's fast paths where it has one:
 --   love.math.random / setRandomSeed   the C library's generator (one call), not the Lua L'Ecuyer in math/random.lua
 --   love.math.noise                    native/src/noise.c, over the permutation of math/noise.lua
+--   Transform, RandomGenerator:random  native/src/mathobj.c, on the tables of math/transform.lua and math/random.lua
 --   love.data.encode / decode          base64 through native.b64encode / b64decode
 --   love.data.compress / decompress    zlib through native.deflate / inflate
 --   love.data.hash                     md5 / sha1 / sha2 through native.hash
--- Everything else (triangulate, bezier, Transform, RandomGenerator, colour helpers, pack, unpack,
+-- Everything else (triangulate, bezier, the rest of Transform and RandomGenerator, colour helpers, pack, unpack,
 -- ByteData, gzip and raw deflate) is the shared Lua. The files sit under LOVE-WrapLua/ next to the EBOOT.
 
 local N = native
@@ -23,6 +24,9 @@ love.math = {}
 lv1lua.load("LOVE-WrapLua/math.lua")
 love.math.random, love.math.setRandomSeed = nativeRandom, nativeSeed
 love.math.noise = N.noise(lv1lua.noisePermutation)
+-- native/src/mathobj.c works on the objects of the shared Lua. The generator only on single precision numbers, whose formula it has.
+for name, fn in pairs(N.transform_methods or {}) do getmetatable(love.math.newTransform())[name] = fn end
+if N.rng_random then getmetatable(love.math.newRandomGenerator()).random = N.rng_random end
 
 -- ── love.data ────────────────────────────────────────────────────
 local old = love.data or {}

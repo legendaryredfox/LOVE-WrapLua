@@ -11,4 +11,6 @@ void eng_count_sprites(int n);                                        /* for nat
 /* for pixels.c: a pixel of a texture that is not a canvas, 0 outside; and a new texture on the stack, or 0 and nothing */
 unsigned eng_tex_at(const struct Tex *t, int x, int y);
 int eng_tex_new(lua_State *L, unsigned char *rgba, int w, int h);
+/* for mathobj.c: the current transform times this matrix, or this matrix in its place */
+void eng_transform(const float *m, int replace);
 #endif

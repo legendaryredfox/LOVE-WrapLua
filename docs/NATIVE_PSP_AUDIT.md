@@ -515,6 +515,22 @@ every mode are a contract case on the real engine, against LÖVE's formulas.
 
 Balatro, choosing cards: draw 11.1 to 11.0 ms, update the same.
 
+`love.physics` (2026-12-28) is LÖVE 11.5's module and its Box2D from `native/third_party/love-physics-11.5.tar.gz`, with a patch of two
+hunks, on a small LÖVE core of ours (`native/src/physics/love.{h,cpp}`: types, reference counts, userdata, errors). It adds 0.5 MB to the
+EBOOT and about 330 KB of memory in use; a world takes 103 KB, 100 KB of it Box2D's scratch stack. The Lua table with its 300 functions
+takes 32 KB and is made when a game first reads `love.physics`. C++ exceptions work in the PRX: LÖVE's code needs them, and so do Box2D's assertions.
+1885 lines of results of every method, compared with desktop LÖVE 11.5, differ only where upstream reads out of range, where C++ leaves the
+order of argument checks open and in the text of failed assertions. In PPSSPP:
+
+| Case | Time |
+|---|---|
+| 60 boxes in a pile that never sleeps, one step | 1.85 ms |
+| 60 balls, the same | 1.01 ms |
+| 60 boxes with a `preSolve` callback in Lua | 2.14 ms |
+| `getPosition` and `getAngle` of a body | 3.5 us |
+
+`-O3` for Box2D gains 2% for 22 KB, so it stays at `-O2`; the glue between Lua and Box2D is `-Os`.
+
 Dearest cases left: `push`, a `Transform` set and applied, a sprite and `pop` (8.5 us), `print` of a new text (11 us), `ImageData:getPixel` and `setPixel` (2.4 and 2.8 us).
 
 ## 5. Risks and open items
@@ -548,7 +564,7 @@ Dearest cases left: `push`, a `Transform` set and applied, a sprite and `pop` (8
   case 8.3 names (`HELLO.TXT`, `NEW.LOG`, `A`) for files the game wrote in lower case, so `getDirectoryItems` on the
   save folder does not match what was written. The game folder is listed from the manifest and is not affected. Not
   yet known whether a real memory stick does the same.
-- `PSP_LARGE_MEMORY` and `BUILD_PRX` are set; EBOOT size is about 690 KB.
+- `PSP_LARGE_MEMORY` and `BUILD_PRX` are set; EBOOT size is about 1.4 MB, 0.5 MB of it `love.physics`.
 - Balatro and Gravity Circuit are the only validators. Neither is committed anywhere; the bench harness
   depends on a local Steam copy.
 

@@ -67,6 +67,8 @@ native/               C engine for the native PSP backend (src/, Makefile, Lua 5
                       src/pixels.c: the pixels of an ImageData. src/noise.c: love.math.noise. src/mathobj.c: hot methods of Transform and RandomGenerator. src/luafield.h: table fields without the API.
                       src/particles.c: the particles of a ParticleSystem (settings stay in core/particles.lua).
                       src/zip.c: love.data.compress and decompress, all four formats.
+                      src/physics/: the LÖVE core that LÖVE 11.5's physics module needs (love.h, love.cpp). The module and Box2D are
+                      third_party/love-physics-11.5 (tarball + patch): change them through the patch only.
 tools/lovepsp.lua     Dev steps in Lua: build the EBOOT, package a game, print a directory manifest, diff two screenshots.
 tests/                See "Running the tests".
 LOVE-WrapLua/
@@ -242,7 +244,8 @@ clock, the canvas pool). Run it after changing `love_psp.lua`, `psp_ffi.lua` or 
 both (no mock-only values such as its font metric or exact doubles: the default EBOOT runs single precision numbers).
 
 `tests/native_psp/particle_cases.lua` and `object_cases.lua` hold cases that also pass on desktop LÖVE 11.5; `particles_test.lua` and
-`object_methods_test.lua` run them on every Lua backend, `cases.lua` on the native one. Check a new case with desktop LÖVE first.
+`object_methods_test.lua` run them on every Lua backend, `cases.lua` on the native one. `physics_cases.lua` does it for `love.physics` and runs in
+`device.lua` only, since the mock has no Box2D. Check a new case with desktop LÖVE first.
 
 `lua tests/native_psp/bench.lua [EBOOT.PBP] [game_dir]` runs `tests/games/bench` in PPSSPP and prints what each kind of drawing
 costs in plain LÖVE code (sprites, tile maps, particles, text, shapes), in 13 seconds: the cases are split over `BENCH_JOBS` emulators. Judge engine work with it. `tests/games/sprites` draws one
@@ -302,6 +305,7 @@ assertions run on PUC Lua only: LuaJIT counts trace memory in `collectgarbage("c
 | Feature | Status |
 |---|---|
 | Canvas | Stub: `renderTo(fn)` draws to the screen, drawing the Canvas does nothing (`canvas=false`) |
+| love.physics | Native PSP backend only, as LÖVE 11.5 has it; `nil` elsewhere |
 | Shader / Mesh | Shader is a stub everywhere. Mesh keeps its data everywhere and is drawn only on the native PSP backend, through `native.draw_mesh` (position, texture coordinates, colour; single-tile textures) |
 | Rotation in the stack | Turns what is drawn, not later positions |
 | Shear | Exact for shapes, lines and points; images and text only move |

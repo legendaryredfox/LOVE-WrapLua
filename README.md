@@ -157,6 +157,7 @@ that backend, so calling it errors.
 | love.filesystem | full | full | full | full | full | `mount`/`unmount` directories only; `modtime` is 0 except on the native PSP; 3DS goes through `System.openFile` (lpp-3ds replaces `io`) |
 | love.math | full | full | full | full | full | own RNG, Perlin 1D to 4D, 2D affine transforms, triangulate |
 | love.data | full | full | full | full | full | real hash and deflate/zlib; `pack`/`unpack` need Lua 5.3 |
+| love.physics | none | none | none | none | none | the native PSP backend has all of it: LÖVE 11.5's module and its Box2D are part of the engine |
 | love.timer | full | full | full | full | full | Fixed-timestep updates (`lv1luaconf.updaterate`); PS3 has no timer, so its frame time is assumed and `getTime` is the frame clock |
 | love.window | partial | partial | partial | partial | partial | always fullscreen, `setMode` is a no-op |
 | love.system | full | full | full | full | full | `getOS()` returns `"LOVE-WrapLua"`; battery is native on lpp-vita and 3DS (in steps of 20%), `nobattery` on PS3, `unknown` on OneLua; clipboard is process-local |

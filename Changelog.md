@@ -37,6 +37,9 @@ Balatro on the native backend boots and plays a hand on a PSP-3000. Results and 
 - Native PSP backend: numbers become text in C with integer arithmetic (`native/src/numstr.c`), for `tostring`, `..` and
   `string.format("%.Nf")`. In PPSSPP one takes 4 to 7 us instead of 31 to 33, with the same digits. A tree with the older Lua patch
   has to delete `native/third_party/lua-5.1.5` once; the build says so.
+- **`love.physics` on the native PSP backend**: LÖVE 11.5's module and its Box2D are part of the engine (`native/src/physics`,
+  `native/third_party/love-physics-11.5.tar.gz`), so every world, body, fixture, shape, joint and contact works as on the desktop. In PPSSPP a
+  step with 60 boxes in a pile takes 1.9 ms. The EBOOT grows by 0.5 MB. The other backends still have no `love.physics`.
 - `ParticleSystem` has every method of LÖVE 11, on every backend: emission areas, radial, tangential and linear acceleration, damping, quads,
   offsets, relative rotation, insert mode, `moveTo`, `clone`, `pause` and the getters. **Defaults changed to LÖVE's**: a system starts active, with speed 0
   and centred on its image, and `emit` does nothing on a stopped one. Updating a particle costs 0.2 us instead of 0.4 on the native PSP backend.

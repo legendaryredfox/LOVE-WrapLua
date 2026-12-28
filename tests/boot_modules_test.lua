@@ -111,8 +111,14 @@ local function loadRequire(mode)
     __MODE = mode
     dofile("tests/setup.lua")
     lv1lua.mode    = mode
+    dofile("LOVE-WrapLua/filesystem.lua")
     lv1lua.dataloc = "tests/fixtures/requireroot/"
     __requireModLoads = 0
+    lv1lua.exists = function(path)
+        local f = io.open(path, "rb")
+        if f then f:close() end
+        return f ~= nil
+    end
     dofile("LOVE-WrapLua/core/require.lua")
 end
 
@@ -150,16 +156,32 @@ T.describe("core/require", function()
         T.ok(a == b)
     end)
 
-    T.it("OneLua: an error inside a game module is not reported as 'not found'", function()
-        loadRequire("OneLua")
-        lv1lua.exists = function(p) return p:find("game/broken.lua", 1, true) ~= nil end
-        package.preload["game/broken"] = function() error("inner boom") end
-        local ok, err = pcall(require, "broken")
-        package.preload["game/broken"] = nil
-        package.loaded["game/broken"] = nil
-        T.nok(ok)
-        T.ok(tostring(err):find("inner boom", 1, true), tostring(err))
-    end)
+    for _, mode in ipairs({ "OneLua", "lpp-vita", "PS3" }) do
+        T.it("an error inside a game module is not reported as 'not found' [" .. mode .. "]", function()
+            loadRequire(mode)
+            local ok, err = pcall(require, "broken")
+            T.nok(ok)
+            T.ok(tostring(err):find("inner boom", 1, true), tostring(err))
+            ok, err = pcall(require, "badsyntax")
+            T.nok(ok)
+            T.ok(tostring(err):find("badsyntax.lua:1:", 1, true), tostring(err))
+        end)
+
+        T.it("a folder with an init.lua is a module and gets its name [" .. mode .. "]", function()
+            loadRequire(mode)
+            T.eq(require("libraries.pack").name, "libraries.pack")
+            T.ok(require("libraries/pack") == require("libraries.pack"))
+            T.ok(package.loaded["libraries.pack"] == require("libraries.pack"))
+            package.loaded["libraries.pack"] = nil
+        end)
+
+        T.it("two modules that need each other raise [" .. mode .. "]", function()
+            loadRequire(mode)
+            local ok, err = pcall(require, "loop")
+            T.nok(ok)
+            T.ok(tostring(err):find("loop or previous error loading module 'loop'", 1, true), tostring(err))
+        end)
+    end
 
     T.it("a module that is not in game/ falls back to the interpreter", function()
         loadRequire("lpp-vita")

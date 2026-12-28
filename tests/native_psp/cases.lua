@@ -1153,6 +1153,7 @@ describe("physics", function()
 end)
 
 describe("files as in LÖVE", function() file_cases(it) end)
+describe("archives and data in memory", function() loading_cases(it, true, "default.ttf") end)
 
 -- not on the Lua 5.1 the mock may run in
 local probe = coroutine.create(function() return pcall(coroutine.yield) end)
@@ -1562,7 +1563,7 @@ describe("ImageData getString and encode", function()
         local fd = sample():encode("png")
         eq(fd:type(), "FileData")
         eq(fd:getString():sub(1, 4), "\137PNG")
-        eq(fd:getFilename(), "image.png")
+        eq(fd:getFilename(), "Image.png")
     end)
     it("encode with a filename writes it to the save directory", function()
         local fd = sample():encode("png", "shot.png")

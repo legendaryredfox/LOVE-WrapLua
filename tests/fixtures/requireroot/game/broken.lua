@@ -1,0 +1,1 @@
+error("inner boom")

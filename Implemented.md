@@ -232,8 +232,9 @@ Shared (`sound.lua`), in Lua; the native PSP backend keeps the samples in C (`na
 | getIdentity / setIdentity | ✓ |
 | getSaveDirectory / getUserDirectory / getAppdataDirectory | ✓ |
 | getWorkingDirectory / getRealDirectory / getSourceBaseDirectory / getSource | ✓ |
-| getRequirePath / setRequirePath / getCRequirePath / setCRequirePath | stored only: `require` always resolves into `game/` |
-| mount / unmount | ✓ directories only (looked up in the save folder, then the game folder); a zip archive returns `false` |
+| getRequirePath / setRequirePath / getCRequirePath / setCRequirePath | `require` follows the Lua path through `love.filesystem`; the C path is stored only |
+| mount / unmount | ✓ directories and zip archives (looked up in the save folder, then the game folder), or an archive as a Data; no encrypted files. SDK calls cannot open a file inside an archive: images, fonts and sounds load from one on the native PSP backend only |
+| exists / getSize / getLastModified / isSymlink | ✓ the older names LÖVE 11 keeps |
 | isFused | `true` |
 
 Lookups are cached: the game directory (read-only) for good, the save directory until this module writes,

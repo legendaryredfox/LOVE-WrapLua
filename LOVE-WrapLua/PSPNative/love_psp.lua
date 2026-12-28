@@ -141,7 +141,12 @@ lv1lua.exists = lv1lua.fileio.exists
 love.filesystem = {}
 lv1lua.load("LOVE-WrapLua/filesystem.lua")
 local fs = love.filesystem
-local resolve = lv1lua.core.resolvePath
+-- After the game folder, a module is looked for in the save folder and in mounted folders and archives, as LÖVE does.
+local loaders = package.loaders or package.searchers
+loaders[#loaders + 1] = function(name)
+    local chunk, where = lv1lua.core.findModule(name)
+    return chunk or where
+end
 PSP_FSCOUNT = {}
 for _, name in ipairs({ "read", "write", "append", "getInfo", "createDirectory", "remove", "getDirectoryItems", "load" }) do
     local orig = fs[name]
@@ -299,6 +304,22 @@ end
 
 -- images
 local ImageData = {}; ImageData.__index = ImageData
+-- What LÖVE loads an image or a font from: a file name, a File, or a Data. Returns the path, or nil and the bytes, and the name.
+local function file_source(from)
+    if type(from) == "table" and from.getString then
+        return nil, from:getString(), from.getFilename and from:getFilename() or ""
+    end
+    local name = tostring(type(from) == "table" and from.getFilename and from:getFilename() or from)
+    local path, bytes = lv1lua.core.locateFile(name)
+    if not path then error("Could not open file " .. name .. ". Does not exist.", 0) end
+    return not bytes and path or nil, bytes, name
+end
+local function load_image(from)
+    local path, bytes, name = file_source(from)
+    local tex, w, h = N.image_load(path, bytes)
+    if not tex then error("Could not decode file '" .. name .. "' to ImageData: " .. tostring(w), 0) end
+    return tex, w, h
+end
 local function filtered(object) object:setFilter(unpack(default_filter)); return object end
 function g.newImage(path)
     if type(path) == "table" and getmetatable(path) == ImageData then  -- from love.image.newImageData (shares the texture)
@@ -307,10 +328,7 @@ function g.newImage(path)
         if not tex then error("Could not create the texture (out of memory)", 2) end
         return filtered(setmetatable({ _tex = tex, w = d.w, h = d.h }, Image))
     end
-    local p = type(path) == "string" and (love.filesystem.getInfo(path) and (resolve(path))) or nil
-    if not p then error("Could not open file " .. tostring(path), 2) end
-    local tex, w, h = N.image_load(p)
-    if not tex then error("Could not load image " .. p .. ": " .. tostring(w), 2) end
+    local tex, w, h = load_image(path)
     return filtered(setmetatable({ _tex = tex, w = w, h = h }, Image))
 end
 function ImageData:getWidth() return self.w end
@@ -335,7 +353,7 @@ function ImageData:encode(format, filename)
     local png = N.png_encode(self.w, self.h, self:getString())
     if not png then error("Could not encode the image", 2) end
     if filename then love.filesystem.write(filename, png) end
-    return love.filesystem.newFileData(png, filename or "image.png")
+    return love.filesystem.newFileData(png, filename or "Image.png")
 end
 ImageData.getPointer = noop   -- no FFI: the ffi shim reads what it needs from the string
 ImageData.getFFIPointer = noop
@@ -482,10 +500,10 @@ local font_cache = {}
 function g.newFont(path, size)
     if type(path) == "number" then size = path; path = DEFAULT_FONT end
     size = size or 12
-    local p = resolve(path)
-    if not p then error("Could not open font " .. tostring(path), 2) end
-    local nf, asc, desc, lh = N.font_load(p, size)
-    if not nf then error("font load failed: " .. tostring(asc), 2) end
+    if size <= 0 then error("Invalid TrueType font size: " .. size, 2) end
+    local file, bytes, name = file_source(path or DEFAULT_FONT)
+    local nf, asc, desc, lh = N.font_load(file, size, bytes)
+    if not nf then error("TrueType Font loading error: " .. tostring(asc) .. " (" .. name .. ")", 2) end
     return filtered(setmetatable({ _f = nf, size = size, asc = asc, desc = desc, lh = lh, lineheight = 1 }, Font))
 end
 function g.setFont(f) cur_font = f; N.print_font(f and f._f) end
@@ -505,9 +523,7 @@ local function plain(text)
 end
 function g.newImageFont(src, glyphs, extra)
     local img
-    if type(src) == "string" or getmetatable(src) == ImageData then img = g.newImage(src)
-    elseif getmetatable(src) == Image then img = src
-    else error("newImageFont: expected a filename, an Image or an ImageData", 2) end
+    if getmetatable(src) == Image then img = src else img = g.newImage(src) end
     local font = N.font_image(img._tex, glyphs, extra or 0)
     local h = img.h
     return filtered(setmetatable({ _f = font, _img = img, size = h, asc = h, desc = 0, lh = h, lineheight = 1 }, Font))
@@ -667,17 +683,20 @@ love._begin = function() N.begin_frame() end
 -- gives a silent source and a line in psp_log.txt, so a game that loads its sounds at start keeps running.
 love.audio = {}
 
--- the path of the .mp3 file behind a sound's name, or nil
+-- the path of the .mp3 file behind a sound's name, or nil; a file in a mounted archive has its bytes as a second value
 local function mp3Path(name)
     local sibling = name:gsub("%.[oO][gG][gG]$", ".mp3"):gsub("%.[wW][aA][vV]$", ".mp3")
-    return sibling:lower():match("%.mp3$") and resolve(sibling) or nil
+    if not sibling:lower():match("%.mp3$") then return nil end
+    return lv1lua.core.locateFile(sibling)
 end
 lv1lua.soundEngine = {
     block = N.sound_block, get = N.sound_get, set = N.sound_set, string = N.sound_string, read = N.decoder_read, seek = N.decoder_seek,
     open = function(name, bytes)
         if bytes then return N.decoder_open(nil, bytes) end
-        local path = mp3Path(name)
+        local path
+        path, bytes = mp3Path(name)
         if not path then return nil, "it has no .mp3 file" end
+        if bytes then return N.decoder_open(nil, bytes) end
         return N.decoder_open(path)
     end,
 }
@@ -721,7 +740,11 @@ function love.audio.newSource(from, kind)
     elseif is(from, "File") then name = from:getFilename()
     elseif type(from) ~= "string" then return silent("newSource needs a file name, got " .. type(from)) end
     local h, err
-    local path = not bytes and mp3Path(name)
+    local path
+    if not bytes then
+        path, bytes = mp3Path(name)
+        if bytes then path = nil end
+    end
     if path then h, err = N.audio_new(path, kind == "stream")
     elseif bytes and bytes:sub(1, 4) ~= "RIFF" then h, err = N.audio_new(nil, kind == "stream", bytes)
     else
@@ -1093,15 +1116,25 @@ do
         return fd, err
     end
     love.image = love.image or {}
-    love.image.newImageData = function(a, h)
-        if type(a) == "string" or (type(a) == "table" and a.getString) then   -- path or FileData
-            local p = type(a) == "string" and (love.filesystem.getInfo(a) and resolve(a)) or nil
-            if not p then error("Could not open file " .. tostring(a), 2) end
-            local tex, w, ht = N.image_load(p)
-            if not tex then error("Could not decode image " .. p .. ": " .. tostring(w), 2) end
-            return setmetatable({ _tex = tex, w = w, h = ht }, love.graphics._ImageData)
+    -- newImageData(width, height [, format [, bytes]]), or from a file. The pixels are rgba8 whatever format is asked for.
+    local PIXEL_FORMATS = {}
+    for name in ("r8 rg8 rgba8 srgba8 r16 rg16 rgba16 r16f rg16f rgba16f r32f rg32f rgba32f la8 rgba4 rgb5a1 rgb565 rgb10a2 rg11b10f"):gmatch("%S+") do
+        PIXEL_FORMATS[name] = true
+    end
+    love.image.newImageData = function(a, h, format, bytes)
+        if type(a) ~= "number" then   -- a file name, a File or a Data
+            local tex, w, ht = load_image(a)
+            return setmetatable({ _tex = tex, w = w, h = ht }, ImageData)
         end
-        return setmetatable({ w = a, h = h }, love.graphics._ImageData)      -- blank: size only
+        if not h or a < 1 or h < 1 then error("Invalid image size.", 2) end
+        if format ~= nil and not PIXEL_FORMATS[format] then error("Invalid pixel format: " .. tostring(format), 2) end
+        local data = setmetatable({ w = a, h = h }, ImageData)      -- blank: size only
+        if bytes ~= nil then
+            if type(bytes) ~= "string" then bytes = bytes:getString() end
+            if #bytes ~= a * h * 4 then error("The size of the raw byte string must match the ImageData's actual size in bytes.", 2) end
+            N.pixels_load(data, bytes)
+        end
+        return data
     end
     love.window.minimize = noop
     love.keyboard.getKeyFromScancode = function(sc) return sc end

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### 2026-12-28, zip archives and data in memory
+
+- `love.filesystem.mount` takes zip archives (stored and deflated files), by name or as a Data, on every backend. Reading, listing,
+  `getInfo`, `load`, `lines` and `require` work inside one. Images, fonts and sounds load from one on the native PSP backend only.
+- `require` looks where `love.filesystem` does: save folder, mounts, game folder, along `getRequirePath`. Every backend now finds
+  `folder/init.lua`, passes a module its name, and reports a syntax error in a module as such. Modules that need each other raise.
+- Native PSP backend: `newImage`, `newImageData`, `newFont` and `newImageFont` take a File or a Data, and `newImageData` takes pixels
+  as bytes, with LÖVE's error messages.
+- Added the names LÖVE 11 keeps from 0.10: `love.filesystem.exists`, `getSize`, `getLastModified`, `isSymlink`, `love.math.compress`
+  and `decompress`. `love.filesystem.getExecutablePath` answers with the wrapper's folder.
+
 ### 2026-12-28, love.sound and places for sounds
 
 What desktop LÖVE plays was recorded with OpenAL Soft's wave writer, and the mixer of the native PSP backend is checked against it.

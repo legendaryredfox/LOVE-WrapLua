@@ -254,8 +254,22 @@ function M.canvas_free(tex) assert(tex.canvas, "canvas_free(canvas)"); ncanvas =
 -- Per-file CPU pixels: M.pixels[basename] = { w, h, fn(x, y) -> r, g, b, a (0-255) }; any other file is 32x16 and transparent.
 M.pixels = {}
 local function base(p) return p:match("[^/]+$") end
-function M.image_load(p)
-    rec("image_load", p)
+function M.image_load(p, bytes)
+    rec("image_load", p, bytes)
+    local f = p and io.open(p, "rb")
+    if f then
+        local head = f:read(4)
+        if head == "\137PNG" then
+            local rest = f:read("*a")
+            if rest:match("^%d+x%d+:") then bytes = head .. rest end   -- one png_encode made
+        end
+        f:close()
+    end
+    if bytes then
+        local w, h, data = bytes:match("^\137PNG(%d+)x(%d+):(.*)$")
+        if not w then return nil, "unknown image type" end
+        return { tex = "rgba", data = data, w = tonumber(w) }, tonumber(w), tonumber(h)
+    end
     local px = M.pixels[base(p)]
     if px then return { tex = p }, px[1], px[2] end
     return { tex = p }, 32, 16
@@ -340,7 +354,10 @@ function M.pixels_load(d, str)
 end
 function M.pixels_canvas(d) writable(image_data(d)) end
 function M.pixels_texture(d) writable(image_data(d)); return M.image_from_rgba(d.w, d.h, M.pixels_string(d)) end
-function M.font_load(p, size) rec("font_load", p, size); return { font = p }, size * 0.8, -size * 0.2, size end
+function M.font_load(p, size, bytes)
+    rec("font_load", p, size, bytes)
+    if bytes == "junk" then return nil, "bad font" end
+    return { font = p }, size * 0.8, -size * 0.2, size end
 -- An image font: the glyphs are the columns between those of the colour at the top left. Any other font is 6 pixels a character.
 local CHAR = "[%z\1-\127\194-\244][\128-\191]*"
 function M.font_image(tex, glyphs, extra)

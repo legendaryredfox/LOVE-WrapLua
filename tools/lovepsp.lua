@@ -123,7 +123,7 @@ local function build(opts)
         run(docker .. " make GAME=balatro clean >/dev/null 2>&1")
         write(keyfile, key)
     end
-    must(docker .. " make LUAFLOAT=" .. q(float) .. " OPT=" .. q(opt) .. " GAME=" .. q(game) .. " FPU_TRAPS=" .. q(traps), "make")
+    must(docker .. " make -j4 LUAFLOAT=" .. q(float) .. " OPT=" .. q(opt) .. " GAME=" .. q(game) .. " FPU_TRAPS=" .. q(traps), "make")
     if not exists("native/EBOOT.PBP") then error("native/EBOOT.PBP was not produced", 0) end
     print("built native/EBOOT.PBP (" .. (float == "" and "double" or "float") .. " numbers, " .. opt .. (game ~= "" and ", game " .. game or "") .. (traps ~= "" and ", FPU traps kept on" or "") .. ")")
 end

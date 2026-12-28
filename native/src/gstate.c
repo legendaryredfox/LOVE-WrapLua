@@ -105,11 +105,11 @@ static int name_of(const char *const *list, const char *s) {
     for (int i = 0; list[i]; i++) if (!strcmp(list[i], s)) return i;
     return -1;
 }
-static void test_apply(int clear) {
+static void test_apply(lua_State *L) {
     int v = compare_value < 0 ? 0 : compare_value > 255 ? 255 : compare_value;
     /* PPSSPP lets everything through for "at most 0", which is "equal to 0" */
     EngStencil s = { compare_funcs[compare] == GU_GEQUAL && v == 0 ? GU_EQUAL : compare_funcs[compare], v, GU_KEEP, 0 };
-    eng_stencil(&s, clear);
+    eng_stencil(L, &s, -1);
 }
 static int l_set_stencil_test(lua_State *L) {
     int c = ALWAYS, v = 0;
@@ -121,14 +121,14 @@ static int l_set_stencil_test(lua_State *L) {
     }
     if (c == compare && v == compare_value) return 0;
     compare = c; compare_value = v;
-    if (!drawing_stencil) test_apply(-1);
+    if (!drawing_stencil) test_apply(L);
     return 0;
 }
 static int l_get_stencil_test(lua_State *L) {
     lua_pushstring(L, compare_names[compare]); lua_pushinteger(L, compare_value);
     return 2;
 }
-/* love.graphics.stencil(fn, action, value, keep). A canvas has no stencil: its alpha is where the GE keeps one. */
+/* love.graphics.stencil(fn, action, value, keep) */
 static int l_stencil(lua_State *L) {
     luaL_checktype(L, 1, LUA_TFUNCTION);
     const char *s = luaL_optstring(L, 2, "replace");
@@ -139,14 +139,14 @@ static int l_stencil(lua_State *L) {
         if (!lua_isnoneornil(L, 4)) luaL_checktype(L, 4, LUA_TBOOLEAN);
         if (!lua_toboolean(L, 4)) clear = 0;
     }
-    if (eng_on_canvas()) return 0;
+    if (eng_no_stencil()) return luaL_error(L, "Drawing to the stencil buffer with a Canvas active requires either stencil=true or a custom stencil-type Canvas to be used, in setCanvas.");
     EngStencil write = { GU_ALWAYS, value & 0xFF, action_ops[action], 1 };
-    eng_stencil(&write, clear);
+    eng_stencil(L, &write, clear);
     drawing_stencil = 1;
     lua_settop(L, 1);
     int failed = lua_pcall(L, 0, 0, 0);
     drawing_stencil = 0;
-    test_apply(-1);
+    test_apply(L);
     return failed ? lua_error(L) : 0;
 }
 

@@ -64,6 +64,7 @@ local test_files = {
     "tests/place_test.lua",
     "tests/pngdiff_test.lua",
     "tests/mix_test.lua",
+    "tests/quant_test.lua",
 }
 
 local total_fail = 0

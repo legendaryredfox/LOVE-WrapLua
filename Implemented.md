@@ -81,8 +81,7 @@ defined, so calling it errors.
 | getStats / getRendererInfo / isGammaCorrect / isActive / present | ✓ (stats are all zero) | ✓ | ✓ | ✓ | ✓ |
 | captureScreenshot | stub | stub | ✓ file name only (`System.takeScreenshot`, format from the extension, PNG by default); a callback cannot be served | stub | stub |
 
-The table's five columns are the Lua backends. The native PSP backend also draws canvases (`renderTo`, `Canvas:newImageData`, real alpha), stencils on
-the screen, both filters and the four wrap modes, `setColorMask` and culled meshes, and `getStats` counts there. It has no shaders.
+The table's five columns are the Lua backends. The native PSP backend also draws canvases (`renderTo`, `Canvas:newImageData`, real alpha), stencils, both filters and the four wrap modes, `setColorMask` and culled meshes, and `getStats` counts there. It has no shaders.
 
 On the native PSP backend a SpriteBatch keeps its sprites in the engine, already placed, and drawing it does not enter Lua. So does
 a Text with its glyphs; there `print`, `printf` and Text keep the colours of coloured text, wrapped too, and `printf` can justify.
@@ -439,8 +438,17 @@ records its usual emulator and the areas it gets wrong in
 - **Compressed images** (`love.image.newCompressedData`, `isCompressed`, `newImage`) exist only on the native PSP backend: DDS files, drawn when they hold
   DXT1, DXT3 or DXT5. ImageMagick writes one with `convert a.png -define dds:compression=dxt5 a.dds`. No KTX, PKM, PVR or ASTC files. The GPU does not
   fill the low bits of their colours, so white is 248 and full DXT3 alpha 240.
+- **Canvases of the native PSP backend** are RGBA with 4 bytes per pixel. The GPU draws into video memory only, where 960 KB are free next to the
+  screen: a canvas must fit there by itself, with its width rounded up to a multiple of 64 and neither side over 1024 (640x360 fits, 640x480
+  does not). One that is too large draws nothing, and what a game draws to it goes to the target before it; `psp_log.txt` says so. Any number of canvases
+  works: those that do not fit at the moment wait in RAM and move back when they are drawn to. That copies 546 KB for one of 480x272, so
+  a game that draws to few canvases per frame is faster.
+- **Stencils in a canvas** (`setCanvas({ canvas, stencil = true })`) use the depth buffer. "increment" and "decrement" step from the greatest value in
+  the whole stencil, "invert" writes 255: right for shapes inside each other, not for shapes that only overlap. The depth buffer takes 2 bytes per
+  pixel of the same 960 KB: without room for it (480x300 has it, 640x360 has not) nothing is cut.
 - **Mipmaps** exist only on the native PSP backend, for images and array images. One level is drawn, the closest: `"linear"` between
-  levels works as `"nearest"`. Not used by a Mesh, and not made for a Canvas. They cost memory: a level with more than 256 colours takes 4 bytes per pixel.
+  levels works as `"nearest"`. Not used by a Mesh, and not made for a Canvas. They cost memory: a third more for an image
+  without a palette, up to two thirds more for one of 16 colours. The mipmaps of an image with at most 256 colours have 256 at most too, the closest ones.
 - **`drawInstanced`** draws the mesh as often as asked, every instance in the same place: telling them apart takes a vertex shader.
 - **BMFont files** (`newFont("font.fnt")`), **`Font:setFallbacks`** and **`love.font`** exist only on the native PSP backend. The pages of a BMFont
   become one image. A font takes up to 8 fallbacks, of its own kind. `GlyphData` comes from stb_truetype, whose edges differ from FreeType's

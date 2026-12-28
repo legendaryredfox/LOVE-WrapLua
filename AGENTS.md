@@ -66,7 +66,7 @@ native/               C engine for the native PSP backend (src/, Makefile, Lua 5
                       src/idlegc.c: garbage collection while a frame waits for the vertical sync.
                       src/text.c: print, printf, Text objects and coloured text, glyphs placed once and drawn many times.
                       src/audio.c: the mixer thread, over mp3.c (decoder), mix.c (loops, filter), place.c (how loud in each ear); src/sound.c: love.sound.
-                      src/pixels.c: the pixels of an ImageData. src/dxt.c: the blocks of compressed images. src/noise.c: love.math.noise. src/mathobj.c: hot methods of Transform. src/luafield.h: table fields without the API.
+                      src/pixels.c: the pixels of an ImageData. src/dxt.c: the blocks of compressed images. src/quant.c: 256 colours for a mipmap. src/noise.c: love.math.noise. src/mathobj.c: hot methods of Transform. src/luafield.h: table fields without the API.
                       src/particles.c: the particles of a ParticleSystem (settings stay in core/particles.lua).
                       src/zip.c: love.data.compress and decompress, all four formats.
                       src/physics/: the LÖVE core that LÖVE 11.5's physics module needs (love.h, love.cpp). The module and Box2D are
@@ -243,13 +243,13 @@ commit.
 `mock_native.lua`. `lua tests/native_psp/device.lua [EBOOT.PBP]` runs the same cases on the real engine in PPSSPP
 (RetroArch core under xvfb, needs ffmpeg): a test package boots `tests/native_psp/device_boot.lua`, which records the
 calls `tests/native_psp/recorded.lua` lists and skips cases that need a mock-only control (pad injection, the audio
-clock, the canvas pool). Run it after changing `love_psp.lua`, `psp_ffi.lua` or the engine; write cases that hold on
+clock). Run it after changing `love_psp.lua`, `psp_ffi.lua` or the engine; write cases that hold on
 both (no mock-only values such as its font metric or exact doubles: the default EBOOT runs single precision numbers).
 
 `tests/native_psp/particle_cases.lua` and `object_cases.lua` hold cases that also pass on desktop LÖVE 11.5; `particles_test.lua` and
 `object_methods_test.lua` run them on every Lua backend, `cases.lua` on the native one. `physics_cases.lua` does it for `love.physics` and runs in
 `device.lua` only, since the mock has no Box2D. `state_cases.lua`, `file_cases.lua`, `math_cases.lua` and `picture_cases.lua` (pixels, engine only) also hold
-on the desktop, as do `kept_cases.lua`, `sound_cases.lua` and `loading_cases.lua`, which `kept_test.lua`, `sound_test.lua` and `loading_test.lua` run on every Lua backend, `image_cases.lua`, which `object_methods_test.lua` runs there, and `font_cases.lua`, `texture_cases.lua` and `coroutine_cases.lua`.
+on the desktop, as do `kept_cases.lua`, `sound_cases.lua` and `loading_cases.lua`, which `kept_test.lua`, `sound_test.lua` and `loading_test.lua` run on every Lua backend, `image_cases.lua`, which `object_methods_test.lua` runs there, and `font_cases.lua`, `texture_cases.lua` and `coroutine_cases.lua`, and `canvas_cases.lua` (engine only).
 `native.audio_tap` keeps what the mixer plays; on the desktop, `ALSOFT_CONF` naming a file with `drivers = wave` records LÖVE. Check a new case with desktop LÖVE first.
 
 `lua tests/native_psp/bench.lua [EBOOT.PBP] [game_dir]` runs `tests/games/bench` in PPSSPP and prints what each kind of drawing
@@ -309,7 +309,7 @@ assertions run on PUC Lua only: LuaJIT counts trace memory in `collectgarbage("c
 
 | Feature | Status |
 |---|---|
-| Canvas | Real on the native PSP backend, without a stencil. Elsewhere a stub: `renderTo(fn)` draws to the screen, drawing the Canvas does nothing (`canvas=false`) |
+| Canvas | Real on the native PSP backend, up to 960 KB each (about 640x360), as many as RAM holds. Elsewhere a stub: `renderTo(fn)` draws to the screen, drawing the Canvas does nothing (`canvas=false`) |
 | love.physics | Native PSP backend only, as LÖVE 11.5 has it; `nil` elsewhere |
 | Shader / Mesh | Shader is a stub everywhere. Mesh keeps its data everywhere and is drawn only on the native PSP backend, through `native.draw_mesh` (position, texture coordinates, colour; single-tile textures) |
 | Rotation in the stack | Turns what is drawn, not later positions |

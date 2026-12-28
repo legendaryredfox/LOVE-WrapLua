@@ -25,6 +25,7 @@
 #include "text.h"
 #include "gstate.h"
 #include "dxt.h"
+#include "quant.h"
 
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG
@@ -53,7 +54,8 @@ static unsigned int __attribute__((aligned(64))) gu_list[GU_LIST_WORDS];
 enum { FMT_DXT = 3 };
 /* swz: stored swizzled, in blocks of 16 bytes x 8 rows. The GE's texture cache reads those far faster than plain rows, mostly
    when a big sheet is drawn smaller than it is. Images and glyph pages are; canvases are not (the GE draws into them). */
-typedef struct { int x0, y0, w, h, pw, ph; uint32_t *px; int fmt; const uint32_t *clut; int swz; } Tile;
+/* row: pixels from one row to the next in a canvas, where that is no power of 2; 0 elsewhere, then it is pw. */
+typedef struct { int x0, y0, w, h, pw, ph; uint32_t *px; int fmt; const uint32_t *clut; int swz, row; } Tile;
 /* start of row y in a swizzled texture of rb bytes per row (a multiple of 16); byte xb of the row is at SWZ_X(xb) from it */
 #define SWZ_ROW(rb, y) ((size_t)((y) >> 3) * (rb) * 8 + (size_t)((y) & 7) * 16)
 #define SWZ_X(xb) ((size_t)((xb) >> 4) * 128 + ((xb) & 15))
@@ -62,9 +64,9 @@ static size_t tile_row_bytes(const Tile *k) { return k->fmt == 0 ? (size_t)k->pw
 enum { SMOOTH_MIN = 1, SMOOTH_MAG = 2, SMOOTH = 3, REPEAT_S = 4, REPEAT_T = 8 };
 enum { WRAP_CLAMP, WRAP_REPEAT, WRAP_MIRROR, WRAP_ZERO };
 static struct { int calls, switches, images, canvases, fonts; } stats;   /* the first two count from the start of the frame */
-/* vram_off != 0: canvas (pixels live in VRAM). mip: the texture at half the size, which the environment of this one keeps alive. It is used
+/* surface: not NULL for a canvas. mip: the texture at half the size, which the environment of this one keeps alive. It is used
    when mip_scale is not 0: 1, or less for a picture that stays sharp for longer. level: it is the mipmap of another. */
-typedef struct Tex { int w, h, ntx, nty, sampler, wrap[2]; Tile *tiles; uint32_t *clut; size_t bytes; unsigned vram_off; struct Tex *mip; float mip_scale; int level; } Tex;
+typedef struct Tex { int w, h, ntx, nty, sampler, wrap[2]; Tile *tiles; uint32_t *clut; size_t bytes; struct Surface *surface; struct Tex *mip; float mip_scale; int level; } Tex;
 static size_t tex_bytes_total = 0;
 static int use_palette = 1;          /* native.palette(false) stores everything as RGBA8888 (A/B and fallback) */   /* live texture RAM (pixels + palettes), for telemetry */
 
@@ -76,13 +78,14 @@ static int pow2ge(int n) { int p = 8; while (p < n) p <<= 1; return p; }
 #define VRAM_BASE 0x04000000u
 #define VRAM_POOL_START 0x110000u
 #define VRAM_POOL_END 0x200000u
+#define VRAM_BLOCKS 128
 typedef struct { unsigned off, size; int used; } VBlock;
-static VBlock vblk[32]; static int nvblk = 0;
+static VBlock vblk[VRAM_BLOCKS]; static int nvblk = 0;
 static unsigned vram_alloc(unsigned size) {
     if (!nvblk) { vblk[0].off = VRAM_POOL_START; vblk[0].size = VRAM_POOL_END - VRAM_POOL_START; vblk[0].used = 0; nvblk = 1; }
     size = (size + 2047) & ~2047u;
     for (int i = 0; i < nvblk; i++) if (!vblk[i].used && vblk[i].size >= size) {
-        if (vblk[i].size > size && nvblk < 32) {
+        if (vblk[i].size > size && nvblk < VRAM_BLOCKS) {
             memmove(&vblk[i + 2], &vblk[i + 1], (nvblk - i - 1) * sizeof(VBlock)); nvblk++;
             vblk[i + 1].off = vblk[i].off + size; vblk[i + 1].size = vblk[i].size - size; vblk[i + 1].used = 0;
             vblk[i].size = size;
@@ -99,23 +102,61 @@ static void vram_free(unsigned off) {
         return;
     }
 }
+/* The pixels of a canvas. The GE draws into VRAM only, but it reads from RAM too: a canvas moves to RAM when another one needs its place,
+   and back when it is drawn to. The GE does the copying, in the order of its list, so nothing waits for it. */
+typedef struct Surface {
+    unsigned vram;                 /* its offset there, or 0 */
+    unsigned char *ram;            /* its pixels while it has no VRAM, or while they are behind */
+    int row, rows;                 /* pixels to a row, a multiple of 64; one row and column more than it shows where smoothing reads them */
+    int behind;                    /* it has VRAM to be drawn to, but its pixels are still in RAM */
+    int drawn;                     /* since its edge was last repeated */
+    unsigned used;                 /* when it was last drawn to, counted in targets */
+    Tex *next;                     /* the canvases that have VRAM */
+} Surface;
+static Tex *in_vram = NULL;
+static size_t surface_bytes(const Surface *c) { return (size_t)c->row * c->rows * 4; }
+/* What a stencil keeps for a canvas. Its alpha is where the GE has a stencil, so the depth buffer holds it: all that is drawn has the
+   depth eng_z, and the comparison is that of the test. top: the greatest value that was written, for "increment" and "decrement". */
+static struct { unsigned off, size; const Tex *of; int top; } depth;
+float eng_z = 0;
 static Tex *cur_target = NULL;     /* canvas being drawn to (NULL = screen) */
 static unsigned screen_draw_off = 0;   /* offset of the screen buffer currently drawn to (toggles on swap) */
 static int suppress_draw = 0;      /* nothing is drawn: one of the two below */
 static int no_target = 0;          /* a canvas that could not get VRAM: drop draws instead of corrupting the screen */
 static int no_area = 0;            /* the scissor is empty */
+static int with_stencil = 0;       /* cur_target was set with stencil=true */
 
 static void gpu_wait(void);
 static void gpu_go_on(void);
 static int gpu_reads = 0;          /* the GE has been told to read a texture and may not be done */
+/* RAM the GE may still read or write: it is free once the GE is done with the list */
+#define LATER 32
+static void *later[LATER]; static int nlater = 0;
+static void free_later(void *p) {
+    if (nlater == LATER) { gpu_wait(); gpu_go_on(); }
+    later[nlater++] = p;
+}
+static void free_now(void) { while (nlater) free(later[--nlater]); }
+
+static void vram_leave(Tex *t) {
+    Surface *c = t->surface;
+    if (!c->vram) return;
+    for (Tex **at = &in_vram; *at; at = &(*at)->surface->next) if (*at == t) { *at = c->next; break; }
+    vram_free(c->vram);
+    c->vram = 0;
+}
 static void tex_free(Tex *t) {
     if (!t || !t->tiles) return;
-    if (t->vram_off) stats.canvases--; else if (!t->level) stats.images--;
+    if (t->surface) stats.canvases--; else if (!t->level) stats.images--;
     flush_batch();                       /* pending draws may still point at these pixels */
-    if (gpu_reads && !t->vram_off) { gpu_wait(); gpu_go_on(); }   /* the memory can be written to as soon as it is free */
+    if (gpu_reads && !(t->surface && !t->surface->ram)) { gpu_wait(); gpu_go_on(); }   /* the memory can be written to as soon as it is free */
     bound_px = NULL; bound_clut = NULL;
-    if (t->vram_off) { if (cur_target == t) cur_target = NULL; vram_free(t->vram_off); t->vram_off = 0; }
-    else for (int i = 0; i < t->ntx * t->nty; i++) free(t->tiles[i].px);
+    if (t->surface) {
+        if (cur_target == t) cur_target = NULL;
+        if (depth.of == t) depth.of = NULL;
+        vram_leave(t);
+        free(t->surface->ram); free(t->surface); t->surface = NULL;
+    } else for (int i = 0; i < t->ntx * t->nty; i++) free(t->tiles[i].px);
     free(t->tiles); t->tiles = NULL;
     free(t->clut); t->clut = NULL;
     tex_bytes_total -= t->bytes; t->bytes = 0;
@@ -202,15 +243,17 @@ static int tex_from_rgba(lua_State *L, unsigned char *img, int w, int h) {
         }
     }
     int fmt = (!paletted || !use_palette) ? 0 : npal <= 16 ? 2 : 1;
+    size_t clut = fmt == 2 ? 16 * 4 : 256 * 4;
+    if (fmt == 1 && (size_t)w * h * 3 <= clut) fmt = 0;   /* the palette would take more than it saves */
     Tex *t = tex_new(L, w, h, fmt);
     if (!t) return 0;
     if (fmt) {
-        t->clut = memalign(16, 256 * 4);
+        t->clut = memalign(16, clut);
         if (!t->clut) { tex_free(t); lua_pop(L, 1); return 0; }
-        memset(t->clut, 0, 256 * 4);
+        memset(t->clut, 0, clut);
         memcpy(t->clut, pal, npal * 4);
-        sceKernelDcacheWritebackRange(t->clut, 256 * 4);
-        t->bytes += 256 * 4; tex_bytes_total += 256 * 4;
+        sceKernelDcacheWritebackRange(t->clut, clut);
+        t->bytes += clut; tex_bytes_total += clut;
     }
     /* lookup colour -> index for the conversion pass */
     static uint32_t ck[1024]; static short cv[1024];
@@ -330,13 +373,15 @@ static void mips_link(lua_State *L, int t_at) {
     lua_setfenv(L, t_at);
     mips_follow(t);
 }
-/* Mipmaps for the texture on top of the stack from its pixels, which are lost. Without memory for them it stays without. */
+/* Mipmaps for the texture on top of the stack from its pixels, which are lost. Without memory for them it stays without. Those of an image
+   with a palette get one too: at 4 bytes per pixel they would take more than the image. */
 static void mips_make(lua_State *L, uint32_t *px, int w, int h) {
-    int at = lua_gettop(L);
+    int at = lua_gettop(L), fmt = ((Tex *)lua_touserdata(L, at))->tiles[0].fmt, palette = fmt == 1 || fmt == 2;
     lua_newtable(L);
     for (int i = 1; w > 1 || h > 1; i++) {
         halve(px, w, h);
         w = w > 1 ? w / 2 : 1; h = h > 1 ? h / 2 : 1;
+        if (palette) quantize(px, (size_t)w * h);
         if (!tex_from_rgba(L, (unsigned char *)px, w, h)) { lua_pop(L, 1); return; }
         lua_rawseti(L, -2, i);
     }
@@ -390,7 +435,7 @@ static int l_image_from_rgba(lua_State *L) {
     return 1;
 }
 
-static int tex_readable(const Tex *t, int x, int y) { return t->tiles && !t->vram_off && t->tiles[0].fmt < FMT_DXT && x >= 0 && y >= 0 && x < t->w && y < t->h; }
+static int tex_readable(const Tex *t, int x, int y) { return t->tiles && !t->surface && t->tiles[0].fmt < FMT_DXT && x >= 0 && y >= 0 && x < t->w && y < t->h; }
 unsigned eng_tex_at(const Tex *t, int x, int y) {
     if (!tex_readable(t, x, y)) return 0;
     const Tile *k = &t->tiles[(y / TILE_MAX) * t->ntx + (x / TILE_MAX)];
@@ -484,7 +529,7 @@ static void bind_tile(const Tile *k, int sampler) {
             if (bound_clut != k->clut) { sceGuClutMode(GU_PSM_8888, 0, 0xFF, 0); sceGuClutLoad(k->fmt == 1 ? 32 : 2, k->clut); bound_clut = k->clut; }
             sceGuTexMode(k->fmt == 1 ? GU_PSM_T8 : GU_PSM_T4, 0, 0, k->swz);
         } else sceGuTexMode(GU_PSM_8888, 0, 0, k->swz);
-        sceGuTexImage(0, k->pw, k->ph, k->pw, k->px);
+        sceGuTexImage(0, k->pw, k->ph, k->row ? k->row : k->pw, k->px);
         sceGuTexFlush();
         bound_px = k->px;
     }
@@ -514,8 +559,9 @@ static void wait_flip(void) {
     if (sceDisplayGetVcount() == flip_vcount) sceDisplayWaitVblankStart();
     flip_pending = 0;
 }
+static void target_touch(void);
 static void flush_batch(void) {
-    if ((nbt || nbc || nbg) && !cur_target) wait_flip();
+    if (nbt || nbc || nbg) { if (cur_target) target_touch(); else wait_flip(); }
     if (nbt) {
         bind_tile(&bt_tile, bt_sampler);
         sceGuDrawArray(GU_TRIANGLES, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D, nbt, 0, bt);
@@ -577,7 +623,7 @@ static void emit_quad(const Tile *k, int sampler, float ix0, float iy0, float ix
         q[i].u = us[i]; q[i].v = vs[i]; q[i].color = col;
         q[i].x = m[0] * xs[i] + m[2] * ys[i] + m[4];
         q[i].y = m[1] * xs[i] + m[3] * ys[i] + m[5];
-        q[i].z = 0;
+        q[i].z = eng_z;
     }
     v[0] = q[0]; v[1] = q[1]; v[2] = q[2]; v[3] = q[1]; v[4] = q[3]; v[5] = q[2];
     nbt += 6;
@@ -867,7 +913,7 @@ static int l_draw_mesh(lua_State *L) {
         float f[8];
         for (int k = 0; k < 8; k++) { lua_rawgeti(L, 2, base + k + 1); f[k] = (float)lua_tonumber(L, -1); lua_pop(L, 1); }
         VertT *q = &pv[used++];
-        q->x = M[0] * f[0] + M[2] * f[1] + M[4]; q->y = M[1] * f[0] + M[3] * f[1] + M[5]; q->z = 0;
+        q->x = M[0] * f[0] + M[2] * f[1] + M[4]; q->y = M[1] * f[0] + M[3] * f[1] + M[5]; q->z = eng_z;
         q->u = f[2] * tw; q->v = f[3] * th;
         q->color = pack4(f[4] * cr, f[5] * cg, f[6] * cb, f[7] * ca);
     }
@@ -883,7 +929,7 @@ static int l_draw_mesh(lua_State *L) {
             const VertT *corner[3] = { a, b, c };
             for (int k = 0; k < 3; k++, kept++) {
                 if (t) v[kept] = *corner[k];
-                else { VertC *p = &plain[kept]; p->x = corner[k]->x; p->y = corner[k]->y; p->z = 0; p->color = corner[k]->color; }
+                else { VertC *p = &plain[kept]; p->x = corner[k]->x; p->y = corner[k]->y; p->z = eng_z; p->color = corner[k]->color; }
             }
         }
         if (t) nbt += kept; else nbc += kept;
@@ -921,8 +967,15 @@ static void scissor_apply(void) {
 /* The alpha of a canvas is the GE's stencil, which cannot take the alpha of a pixel: it becomes 255 where something is drawn, stays as it
    is where the blend mode does not change it, and a pixel that would change nothing is not drawn. */
 static void alpha_apply(void) {
+    int on_depth = cur_target && depth.of == cur_target && with_stencil && (stencil.writes || stencil.func != GU_ALWAYS);
+    if (on_depth) {
+        sceGuEnable(GU_DEPTH_TEST);
+        sceGuDepthFunc(stencil.func);
+        sceGuDepthMask(stencil.writes ? 0 : 1);   /* 1 keeps the depth buffer as it is */
+    } else sceGuDisable(GU_DEPTH_TEST);
+    eng_z = on_depth ? stencil.writes ? depth.top : stencil.value : 0;
     if (cur_target) {
-        if (blend.cuts) sceGuEnable(GU_ALPHA_TEST); else sceGuDisable(GU_ALPHA_TEST);
+        if (blend.cuts && !stencil.writes) sceGuEnable(GU_ALPHA_TEST); else sceGuDisable(GU_ALPHA_TEST);
         sceGuStencilFunc(GU_ALWAYS, 0xFF, 0xFF);
         sceGuStencilOp(GU_KEEP, GU_KEEP, blend.keeps_alpha ? GU_KEEP : GU_REPLACE);
     } else {   /* the alpha of the screen is not shown: it is love.graphics' stencil buffer */
@@ -930,7 +983,7 @@ static void alpha_apply(void) {
         sceGuStencilFunc(stencil.func, stencil.value, 0xFF);
         sceGuStencilOp(GU_KEEP, GU_KEEP, stencil.op);
     }
-    sceGuPixelMask(!cur_target && stencil.writes ? 0xFFFFFF : pixel_mask);
+    sceGuPixelMask(!stencil.writes ? pixel_mask : cur_target ? 0xFFFFFFFF : 0xFFFFFF);
 }
 static void blend_apply(void) { sceGuBlendFunc(blend.op, blend.src, blend.dst, blend.src_fix, blend.dst_fix); alpha_apply(); }
 static void state_apply(void) { scissor_apply(); blend_apply(); }
@@ -940,18 +993,30 @@ void eng_scissor(const int *box) {
     if (box) memcpy(scissor_box, box, sizeof scissor_box);
     scissor_apply();
 }
-void eng_stencil(const EngStencil *s, int clear) {
+static int depth_need(lua_State *L);
+static void depth_clear(int value);
+void eng_stencil(lua_State *L, const EngStencil *s, int clear) {
     flush_batch();
     stencil = *s;
-    if (clear >= 0 && !cur_target && !no_area) {
-        wait_flip();
-        sceGuPixelMask(0xFFFFFF);
-        sceGuClearStencil(clear);
-        sceGuClear(GU_STENCIL_BUFFER_BIT);
+    if (!cur_target) {
+        if (clear >= 0 && !no_area) {
+            wait_flip();
+            sceGuPixelMask(0xFFFFFF);
+            sceGuClearStencil(clear);
+            sceGuClear(GU_STENCIL_BUFFER_BIT);
+        }
+    } else if (depth_need(L)) {
+        if (clear >= 0) { depth_clear(clear); depth.top = clear; }
+        if (s->writes) switch (s->op) {
+            case GU_INCR: if (depth.top < 255) depth.top++; break;
+            case GU_DECR: if (depth.top > 0) depth.top--; break;
+            case GU_INVERT: depth.top = 255; break;
+            default: depth.top = s->value;
+        }
     }
     alpha_apply();
 }
-int eng_on_canvas(void) { return cur_target != NULL; }
+int eng_no_stencil(void) { return cur_target != NULL && !with_stencil; }
 void eng_blend(const EngBlend *b) { flush_batch(); blend = *b; blend_apply(); }
 
 /* native.color_mask(r, g, b, a): the channels drawing changes */
@@ -969,73 +1034,234 @@ static int l_begin(lua_State *L) {
     sceGuStart(GU_DIRECT, gu_list);
     batch_reset();
     stats.calls = stats.switches = 0;
-    cur_target = NULL; no_target = 0;
+    cur_target = NULL; no_target = 0; with_stencil = 0;
     bound_px = NULL; bound_clut = NULL; bound_sampler = -1; tex_mode_on = 0;
     sceGuDisable(GU_TEXTURE_2D);   /* the GPU keeps the enable bit across frames: make it match tex_mode_on */
     state_apply();
     return 0;
 }
 static void target_apply(void) {
-    if (cur_target) sceGuDrawBufferList(GU_PSM_8888, (void *)(uintptr_t)cur_target->vram_off, cur_target->tiles[0].pw);
-    else sceGuDrawBufferList(GU_PSM_8888, (void *)(uintptr_t)screen_draw_off, 512);
+    int w = SCR_W, h = SCR_H;
+    if (cur_target) {
+        const Surface *c = cur_target->surface;
+        w = c->row; h = c->rows;
+        sceGuDrawBufferList(GU_PSM_8888, (void *)(uintptr_t)c->vram, c->row);
+    } else sceGuDrawBufferList(GU_PSM_8888, (void *)(uintptr_t)screen_draw_off, 512);
+    sceGuSendCommandi(22, (h - 1) << 10 | (w - 1));   /* REGION2: nothing is drawn beyond it, whatever the scissor says */
 }
 /* sceGuClear always clears 480x272: a canvas gets a rectangle that does not blend instead. alpha_apply() comes after it. */
-static void canvas_fill(float w, float h, unsigned color) {
+static void whole_quad(float w, float h, float z, unsigned color) {
     VertC *v = sceGuGetMemory(4 * sizeof(VertC));
     float xs[4] = {0, w, w, 0}, ys[4] = {0, 0, h, h};
-    for (int i = 0; i < 4; i++) { v[i].x = xs[i]; v[i].y = ys[i]; v[i].z = 0; v[i].color = color; }
-    poly_begin(); sceGuDisable(GU_BLEND); sceGuDisable(GU_ALPHA_TEST);
+    for (int i = 0; i < 4; i++) { v[i].x = xs[i]; v[i].y = ys[i]; v[i].z = z; v[i].color = color; }
+    poly_begin(); sceGuDisable(GU_ALPHA_TEST);
+    sceGuDrawArray(GU_TRIANGLE_FAN, GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D, 4, 0, v);
+}
+static void canvas_fill(float w, float h, unsigned color) {
+    sceGuDisable(GU_BLEND); sceGuDisable(GU_DEPTH_TEST);
     sceGuStencilOp(GU_KEEP, GU_KEEP, GU_REPLACE);
     sceGuStencilFunc(GU_ALWAYS, color >> 24, 0xFF);        /* stencil/alpha := requested alpha */
-    sceGuDrawArray(GU_TRIANGLE_FAN, GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D, 4, 0, v);
+    whole_quad(w, h, 0, color);
     sceGuEnable(GU_BLEND);
+}
+
+/* ---- canvases */
+static unsigned char *surface_at(const Surface *c) { return c->vram && !c->behind ? (unsigned char *)(uintptr_t)(VRAM_BASE + c->vram) : c->ram; }
+static void surface_tiles(Tex *t) {
+    const Surface *c = t->surface;
+    unsigned char *at = surface_at(c);
+    for (int i = 0; i < t->ntx * t->nty; i++) t->tiles[i].px = (uint32_t *)(at + ((size_t)t->tiles[i].y0 * c->row + t->tiles[i].x0) * 4);
+    bound_px = NULL;
+}
+static void surface_copy(const Surface *c, void *from, void *to) {
+    sceGuCopyImage(GU_PSM_8888, 0, 0, c->row, c->rows, c->row, from, 0, 0, c->row, to);
+    sceGuTexSync();
+}
+static void bytes_change(Tex *t, size_t bytes) { tex_bytes_total += bytes - t->bytes; t->bytes = bytes; }
+/* RAM for a surface, which only the GE writes from now on: no line of it may stay in the CPU's cache */
+static unsigned char *surface_ram(const Surface *c, int blank) {
+    size_t size = surface_bytes(c);
+    unsigned char *p = memalign(64, size);
+    if (p && blank) memset(p, 0, size);
+    if (p) sceKernelDcacheWritebackInvalidateRange(p, size);
+    return p;
+}
+/* Its pixels go to RAM and its VRAM is free. 0: there is no memory. */
+static int surface_out(Tex *t) {
+    Surface *c = t->surface;
+    if (!c->behind) {
+        unsigned char *to = surface_ram(c, 0);
+        if (!to) return 0;
+        surface_copy(c, (void *)(uintptr_t)(VRAM_BASE + c->vram), to);
+        c->ram = to;
+        bytes_change(t, surface_bytes(c));
+    }
+    c->behind = 0;
+    vram_leave(t);
+    surface_tiles(t);
+    return 1;
+}
+/* VRAM, from the canvases that were not drawn to for the longest time where there is no more. Only with nothing in the batch. */
+static unsigned vram_make(lua_State *L, unsigned size) {
+    int collected = 0;
+    for (;;) {
+        unsigned off = vram_alloc(size);
+        if (off) return off;
+        if (depth.off && (depth.of != cur_target || !with_stencil)) { vram_free(depth.off); depth.off = depth.size = 0; depth.of = NULL; continue; }
+        Tex *oldest = NULL;
+        for (Tex *t = in_vram; t; t = t->surface->next) if (t != cur_target && (!oldest || (int)(t->surface->used - oldest->surface->used) < 0)) oldest = t;
+        if (!oldest) return 0;
+        if (surface_out(oldest)) continue;
+        if (nlater) { gpu_wait(); gpu_go_on(); continue; }   /* RAM of canvases that moved in */
+        if (collected++) return 0;
+        tex_collect(L);            /* which may have freed `oldest` */
+    }
+}
+static void vram_enter(Tex *t, unsigned off) {
+    t->surface->vram = off;
+    t->surface->next = in_vram;
+    in_vram = t;
+}
+/* Before anything is drawn to cur_target: its pixels are in VRAM. */
+static void target_touch(void) {
+    Surface *c = cur_target->surface;
+    c->drawn = 1;
+    if (!c->behind) return;
+    surface_copy(c, c->ram, (void *)(uintptr_t)(VRAM_BASE + c->vram));
+    free_later(c->ram);
+    c->ram = NULL; c->behind = 0;
+    bytes_change(cur_target, 0);
+    surface_tiles(cur_target);
+}
+/* After the last drawing to cur_target: smoothing reads half a texel beyond the last ones, which repeats its edge as in LÖVE. */
+static void target_leave(void) {
+    Tex *t = cur_target;
+    if (!t) return;
+    Surface *c = t->surface;
+    if (c->behind) surface_out(t);           /* nothing was drawn */
+    if (c->drawn) {
+        void *at = surface_at(c);
+        int across = c->row > t->w, down = c->rows > t->h;
+        if (across) sceGuCopyImage(GU_PSM_8888, t->w - 1, 0, 1, t->h, c->row, at, t->w, 0, c->row, at);
+        if (across && down) sceGuTexSync();
+        if (down) sceGuCopyImage(GU_PSM_8888, 0, t->h - 1, t->w + across, 1, c->row, at, 0, t->h, c->row, at);
+        if (across || down) sceGuTexSync();
+        c->drawn = 0;
+    }
+    cur_target = NULL;
+}
+/* Moves the target to the start of the VRAM and every other canvas out of it, so that what is left is in one piece. */
+static int vram_pack(Tex *target) {
+    while (in_vram) if (!surface_out(in_vram)) break;
+    if (target->surface->vram) return 0;
+    unsigned off = vram_alloc((unsigned)surface_bytes(target->surface));   /* it had as much before */
+    vram_enter(target, off);
+    target->surface->behind = 1;
+    surface_tiles(target);
+    target_apply();
+    return 1;
+}
+/* A stencil is asked for on a canvas: makes the depth buffer its own. 0: it has none, and nothing is cut. */
+static int depth_need(lua_State *L) {
+    if (!with_stencil || (!stencil.writes && stencil.func == GU_ALWAYS)) return 0;
+    const Surface *c = cur_target->surface;
+    unsigned size = (unsigned)(c->row * c->rows * 2);
+    if (depth.of == cur_target) return 1;
+    if (depth.size < size) {
+        if (depth.off) vram_free(depth.off);
+        depth.size = 0;
+        depth.off = vram_make(L, size);
+        if (!depth.off && vram_pack(cur_target)) depth.off = vram_alloc(size);
+        if (!depth.off) return 0;
+        depth.size = size;
+    }
+    depth.of = cur_target; depth.top = 0;
+    sceGuDepthBuffer((void *)(uintptr_t)depth.off, c->row);
+    sceGuScissor(0, 0, c->row, c->rows);
+    depth_clear(0);
+    scissor_apply();
+    return 1;
+}
+static void depth_clear(int value) {
+    if (no_area) return;
+    sceGuEnable(GU_DEPTH_TEST); sceGuDepthFunc(GU_ALWAYS); sceGuDepthMask(0);
+    sceGuPixelMask(0xFFFFFFFF);
+    whole_quad(cur_target->surface->row, cur_target->surface->rows, value, 0);
 }
 /* native.canvas_free(tex): its video memory can hold another canvas. Not for the canvas that is drawn to. */
 static int l_canvas_free(lua_State *L) { tex_free(luaL_checkudata(L, 1, "balatro.tex")); return 0; }
-/* native.canvas_new(w,h) -> tex | nil (no VRAM). RGBA8888, usable as a texture with native.draw. A row takes a power of 2, 64 pixels at least. */
+/* native.canvas_new(w,h) -> tex | nil and why: the GE draws into VRAM only, and it has to fit there. RGBA8888, usable as a texture. */
 static int l_canvas_new(lua_State *L) {
     int w = (int)luaL_checknumber(L, 1), h = (int)luaL_checknumber(L, 2);
-    if (w < 1 || h < 1 || w > 512 || h > 512) { lua_pushnil(L); lua_pushstring(L, "canvas size must be 1..512"); return 2; }
-    int ph = pow2ge(h), stride = pow2ge(w > 64 ? w : 64);
-    unsigned off = vram_alloc((unsigned)stride * ph * 4);
-    if (!off) { lua_pushnil(L); lua_pushstring(L, "out of VRAM"); return 2; }
-    Tex *t = lua_newuserdata(L, sizeof(Tex)); memset(t, 0, sizeof *t);
-    luaL_getmetatable(L, "balatro.tex"); lua_setmetatable(L, -2);
-    t->w = w; t->h = h; t->ntx = t->nty = 1; t->vram_off = off;
-    t->tiles = calloc(1, sizeof(Tile));
-    if (!t->tiles) { t->vram_off = 0; vram_free(off); lua_pushnil(L); lua_pushstring(L, "out of memory"); return 2; }
-    stats.canvases++;
-    Tile *k = &t->tiles[0];
-    k->w = w; k->h = h; k->pw = stride; k->ph = ph; k->px = (uint32_t *)(VRAM_BASE + off);
+    if (w < 1 || h < 1 || w > 1024 || h > 1024) { lua_pushnil(L); lua_pushstring(L, "canvas size must be 1..1024"); return 2; }
+    int last_w = (w - 1) % TILE_MAX + 1, last_h = (h - 1) % TILE_MAX + 1;
+    int row = (w + (last_w < pow2ge(last_w)) + 63) & ~63, rows = h + (last_h < pow2ge(last_h));
+    if (row > 1024 || (unsigned)row * rows * 4 > VRAM_POOL_END - VRAM_POOL_START) { lua_pushnil(L); lua_pushstring(L, "larger than the video memory"); return 2; }
+    tex_room(L);
+    Tex *t = tex_new(L, w, h, 0);
+    Surface *c = t ? calloc(1, sizeof(Surface)) : NULL;
+    if (!c) { if (t) tex_free(t); lua_pushnil(L); lua_pushstring(L, "out of memory"); return 2; }
+    stats.images--; stats.canvases++;
+    t->surface = c;
+    c->row = row; c->rows = rows;
+    for (int i = 0; i < t->ntx * t->nty; i++) { t->tiles[i].swz = 0; t->tiles[i].row = row; }
+    unsigned off = vram_alloc((unsigned)surface_bytes(c));
+    if (!off) {
+        c->ram = surface_ram(c, 1);
+        if (!c->ram) { tex_collect(L); c->ram = surface_ram(c, 1); }
+        if (!c->ram) { tex_free(t); lua_pushnil(L); lua_pushstring(L, "out of memory"); return 2; }
+        bytes_change(t, surface_bytes(c));
+        surface_tiles(t);
+        return 1;
+    }
+    vram_enter(t, off);
+    surface_tiles(t);
     flush_batch();                         /* the memory still holds the canvas that was there before */
     Tex *target = cur_target;
     cur_target = t; target_apply();
-    sceGuScissor(0, 0, stride, ph); sceGuPixelMask(0);
-    canvas_fill(stride, ph, 0);
+    sceGuScissor(0, 0, row, rows); sceGuPixelMask(0);
+    canvas_fill(row, rows, 0);
     cur_target = target; target_apply();
     scissor_apply(); alpha_apply();
     return 1;
 }
-/* native.canvas_set(tex|nil): redirect drawing to a canvas, or back to the screen */
+/* native.canvas_set(tex|nil [, stencil]): redirect drawing to a canvas, or back to the screen */
 static int l_canvas_set(lua_State *L) {
+    static unsigned targets = 0;
     flush_batch();
     Tex *t = lua_isnoneornil(L, 1) ? NULL : (Tex *)luaL_checkudata(L, 1, "balatro.tex");
-    if (t && !t->vram_off) t = NULL;
-    if (cur_target != t) stats.switches++;
-    cur_target = t;
+    if (t && !t->surface) t = NULL;
+    int full = 0;
+    if (cur_target != t) {
+        stats.switches++;
+        target_leave();
+        if (t) {
+            Surface *c = t->surface;
+            c->used = ++targets;
+            if (!c->vram) {
+                unsigned off = vram_make(L, (unsigned)surface_bytes(c));
+                if (off) { vram_enter(t, off); c->behind = 1; } else { t = NULL; full = 1; }
+            }
+        }
+        cur_target = t;
+    }
+    with_stencil = t && lua_toboolean(L, 2);
     target_apply();
     scissor_apply();
+    if (t) depth_need(L);
     alpha_apply();
     bound_px = NULL;                      /* the canvas just rendered must be re-flushed in the texture cache */
-    return 0;
+    return full ? luaL_error(L, "Not enough memory.") : 0;
 }
-/* native.canvas_pixel(tex, x, y) -> r,g,b,a (0..255): CPU read of canvas VRAM (uncached mirror). Only valid after the
+/* where the CPU reads a canvas that the GE wrote: past its cache, and only once the GE is done */
+static const volatile uint32_t *surface_read(const Surface *c) { return (const volatile uint32_t *)((uintptr_t)surface_at(c) | 0x40000000u); }
+/* native.canvas_pixel(tex, x, y) -> r,g,b,a (0..255). Only valid after the
    frame's GE work finished, i.e. after end_frame (love.graphics.present). Debug / ImageData:getPixel. */
 static int l_canvas_pixel(lua_State *L) {
     Tex *t = (Tex *)luaL_checkudata(L, 1, "balatro.tex");
     int x = (int)luaL_checknumber(L, 2), y = (int)luaL_checknumber(L, 3);
-    if (!t->vram_off || x < 0 || y < 0 || x >= t->w || y >= t->h) return 0;
-    uint32_t c = *(volatile uint32_t *)(0x44000000u + t->vram_off + ((unsigned)y * t->tiles[0].pw + x) * 4);
+    if (!t->surface || x < 0 || y < 0 || x >= t->w || y >= t->h) return 0;
+    uint32_t c = surface_read(t->surface)[y * t->surface->row + x];
     lua_pushinteger(L, c & 255); lua_pushinteger(L, c >> 8 & 255); lua_pushinteger(L, c >> 16 & 255); lua_pushinteger(L, c >> 24);
     return 4;
 }
@@ -1046,6 +1272,7 @@ static void gpu_wait(void) {
     sceGuFinish();
     sceGuSync(0, 0);
     gpu_reads = 0;
+    free_now();
 }
 static void gpu_go_on(void) {
     sceGuStart(GU_DIRECT, gu_list);
@@ -1053,10 +1280,10 @@ static void gpu_go_on(void) {
     batch_reset();
 }
 int eng_canvas_read(const Tex *t, int x, int y, int w, int h, uint32_t *to) {
-    if (!t->vram_off) return 0;
+    if (!t->surface) return 0;
     gpu_wait();
-    const volatile uint32_t *from = (const volatile uint32_t *)(0x44000000u + t->vram_off);
-    int stride = t->tiles[0].pw;
+    const volatile uint32_t *from = surface_read(t->surface);
+    int stride = t->surface->row;
     for (int j = 0; j < h; j++) for (int i = 0; i < w; i++) *to++ = from[(y + j) * stride + x + i];
     gpu_go_on();
     return 1;
@@ -1109,7 +1336,16 @@ static int l_clear(lua_State *L) { trace("clear");
     flush_batch();
     if (no_area) return 0;
     if (cur_target) {
+        Surface *c = cur_target->surface;
+        if (c->behind && !scissor_on && !pixel_mask) {   /* what it had is gone: no need to copy it */
+            free_later(c->ram);
+            c->ram = NULL; c->behind = 0;
+            bytes_change(cur_target, 0);
+            surface_tiles(cur_target);
+        }
+        target_touch();
         canvas_fill(cur_target->w, cur_target->h, pack_color(L, 1));
+        if (depth.of == cur_target) { depth_clear(0); if (!scissor_on) depth.top = 0; }
         alpha_apply();
         return 0;
     }
@@ -1126,10 +1362,11 @@ static int l_display_sleep(lua_State *L) { display_sleep = lua_toboolean(L, 1); 
 static int l_end(lua_State *L) {
     trace("finish");
     flush_batch();
-    if (cur_target) { cur_target = NULL; sceGuDrawBufferList(GU_PSM_8888, (void *)(uintptr_t)screen_draw_off, 512); }
+    if (cur_target) { target_leave(); target_apply(); }
     sceGuFinish(); trace("sync");
     sceGuSync(0, 0);
     gpu_reads = 0;
+    free_now();
     trace("vblank");
     wait_flip();   /* a frame that drew nothing: at most one flip in flight */
     trace("swap");
@@ -1611,8 +1848,8 @@ static inline int crisp_at(const Pen *p, const Glyph *g, float pen, float base, 
 }
 #define PAIR(low, high) (((uint32_t)(low) & 0xFFFF) | (uint32_t)(high) << 16)
 static inline void corners(VertG *v, uint32_t uv, uint32_t size, uint32_t color, int x, int y, int w, int h) {
-    v[0].uv = uv; v[0].color = color; v[0].xy = PAIR(x, y); v[0].z = 0;
-    v[1].uv = uv + size; v[1].color = color; v[1].xy = PAIR(x + w, y + h); v[1].z = 0;
+    v[0].uv = uv; v[0].color = color; v[0].xy = PAIR(x, y); v[0].z = (unsigned)eng_z;
+    v[1].uv = uv + size; v[1].color = color; v[1].xy = PAIR(x + w, y + h); v[1].z = (unsigned)eng_z;
 }
 static inline void crisp_put(VertG *v, const Glyph *g, unsigned color, int x, int y, int u0, int v0) {
     corners(v, PAIR(g->u - u0, g->v - v0), PAIR(g->w, g->h), color, x, y, g->w, g->h);
@@ -1791,8 +2028,8 @@ int eng_stamps_draw(Font *f, const Stamps *s, const float *m, unsigned color) {
         VertG *v = glyph_reserve(k), *end = bg + (bg_cap & ~1);
         if (inside) for (; q < last && q->page == page && v < end; q++, v += 2) {
             uint32_t uv = q->uv, size = q->size, xy = origin + q->xy;   /* no part is negative, so the halves do not mix */
-            v[0].uv = uv; v[0].color = color; v[0].xy = xy; v[0].z = 0;
-            v[1].uv = uv + size; v[1].color = color; v[1].xy = xy + size; v[1].z = 0;
+            v[0].uv = uv; v[0].color = color; v[0].xy = xy; v[0].z = (unsigned)eng_z;
+            v[1].uv = uv + size; v[1].color = color; v[1].xy = xy + size; v[1].z = (unsigned)eng_z;
         } else for (; q < last && q->page == page && v < end; q++) {
             int x = left + (int)(q->xy & 0xFFFF), y = top + (int)(q->xy >> 16), w = q->size & 0xFFFF, h = q->size >> 16;
             if (x >= tw || y >= th || x + w <= 0 || y + h <= 0) continue;

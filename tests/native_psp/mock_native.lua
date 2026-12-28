@@ -240,12 +240,10 @@ function M.b64decode(d)
     end
     return table.concat(out)
 end
-local ncanvas = 0
-function M.reset_pool() ncanvas = 0 end
 function M.canvas_new(w, h)
     rec("canvas_new", w, h)
-    if w > 512 or h > 512 or ncanvas >= 2 then return nil, "out of VRAM" end   -- like the 2 x 512x240 VRAM pool
-    ncanvas = ncanvas + 1; return { canvas = true }
+    if w > 1024 or h > 1024 or w * h * 4 > 0xF0000 then return nil, "larger than the video memory" end
+    return { canvas = true }
 end
 local compare, compare_value = "always", 0
 function M.stencil(fn, action, value, keep) assert(type(fn) == "function"); rec("stencil", action or "replace", value or 1, keep); fn() end
@@ -253,7 +251,7 @@ function M.set_stencil_test(mode, value) compare, compare_value = mode or "alway
 function M.get_stencil_test() return compare, compare_value end
 function M.mesh_cull(side) assert(side == 0 or side == 1 or side == -1, "mesh_cull(-1, 0 or 1)") end
 function M.stats(t) for _, name in ipairs({ "drawcalls", "canvasswitches", "images", "canvases", "fonts", "texturememory" }) do t[name] = 0 end return t end
-function M.canvas_free(tex) assert(tex.canvas, "canvas_free(canvas)"); ncanvas = ncanvas - 1 end
+function M.canvas_free(tex) assert(tex.canvas, "canvas_free(canvas)") end
 -- Per-file CPU pixels: M.pixels[basename] = { w, h, fn(x, y) -> r, g, b, a (0-255) }; any other file is 32x16 and transparent.
 M.pixels = {}
 local function base(p) return p:match("[^/]+$") end

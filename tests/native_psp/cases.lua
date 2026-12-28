@@ -483,6 +483,34 @@ describe("threads", function()
         love.thread.getChannel("t_in"):push(21); love.thread._step()
         eq(love.thread.getChannel("t_res"):pop(), 42)
     end)
+    it("timer.sleep in a thread lasts as long as asked", function()
+        if not N.PICTURES then return end
+        local t = love.thread.newThread("love.timer.sleep(0.05)\n"); t:start()
+        local start = love.timer.getTime(); t:wait(); local took = love.timer.getTime() - start
+        ok(took > 0.04 and took < 0.2, took)
+    end)
+    it("a thread that computes for long leaves the main thread its time", function()
+        if not N.PICTURES then return end   -- the engine has the clock for it
+        local out, stop = love.thread.getChannel("t_long"), love.thread.getChannel("t_stop")
+        local t = love.thread.newThread([[
+            local out, stop = love.thread.getChannel("t_long"), love.thread.getChannel("t_stop")
+            local n, sum = 0, 0
+            while not stop:peek() do
+                local good, value = pcall(function() for i = 1, 100 do sum = sum + math.sqrt(i) end if n % 7 == 0 then error("x", 0) end return n end)
+                if good ~= (n % 7 ~= 0) or value ~= (good and n or "x") then error("wrong after a stop") end
+                n = n + 1
+                out:performAtomic(function(ch) ch:clear() for i = 1, 200 do sum = sum + 1 end ch:push(n) end)
+            end
+            out:clear() out:push("end")]])
+        local start = love.timer.getTime(); t:start()
+        local first, before = love.timer.getTime() - start, 0
+        ok(t:isRunning() and first > 0.004 and first < 0.03, first)
+        for _ = 1, 20 do
+            love.thread._step()
+            eq(out:getCount(), 1); local n = out:peek(); ok(n >= before); before = n
+        end
+        ok(before > 10, before); stop:push(true); t:wait(); eq(t:getError(), nil); eq(out:pop(), "end"); stop:clear()
+    end)
 end)
 
 describe("files written by a thread", function()

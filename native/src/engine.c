@@ -1619,6 +1619,7 @@ void pixels_register(lua_State *L);
 void noise_register(lua_State *L);
 void mathobj_register(lua_State *L);
 void random_register(lua_State *L);
+void slice_register(lua_State *L);
 void gstate_register(lua_State *L);
 #ifdef GAME_BALATRO
 int balatro_open(lua_State *L);
@@ -1639,6 +1640,7 @@ int luaopen_native(lua_State *L) {
     noise_register(L);
     mathobj_register(L);
     random_register(L);
+    slice_register(L);
     gstate_register(L);
 #ifdef GAME_BALATRO
     balatro_open(L);

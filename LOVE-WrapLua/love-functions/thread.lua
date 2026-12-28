@@ -2,17 +2,20 @@
 --
 -- There is no OS threading: start(...) runs the thread on a coroutine until it yields or ends, and
 -- love.thread._step(), called once per frame by the main loop, resumes every thread still running. Inside a thread,
--- Channel:demand yields until a value arrives and Channel:supply until its value is read, so producer/consumer
--- code written for LOVE's blocking calls keeps working. On the main thread both return at once.
+-- Channel:demand yields until a value arrives and Channel:supply until its value is read. On the main thread both, and
+-- Thread:wait, run the threads until that happens. Where LOVE would wait for ever, because every thread waits for a
+-- channel too, they return.
 --
 -- lv1lua.threadHooks (optional, read at start): accept(code) returns false to skip a thread, started(co, thread)
--- sees each new coroutine, failed(thread, err) sees each error before love.threaderror does.
+-- sees each new coroutine, resuming(thread) comes before each resume, failed(thread, err) sees each error before
+-- love.threaderror does.
 
 love.thread = {}
 local channels = {}
 -- Registry of spawned threads, keyed by the name or source newThread was given.
 local threads = {}
 local running = {}
+local stepping = false
 local threadOf = setmetatable({}, { __mode = "k" })
 
 local unpack = table.unpack or unpack
@@ -36,6 +39,9 @@ local function copy(v, seen)
     return c
 end
 
+-- Counts the values pushed and taken and the threads that end: a waiting thread can go on only after one of these.
+local traffic = 0
+
 lv1lua.loadOnce("LOVE-WrapLua/core/util.lua")
 local Channel = lv1lua.util.class("Channel")
 
@@ -44,7 +50,7 @@ local function createChannel()
 end
 
 function Channel:push(v)
-    self.last = self.last + 1
+    self.last, traffic = self.last + 1, traffic + 1
     local h = hooks()
     if h.copy and type(v) == "table" then v = h.copy(v, copy) else v = copy(v, {}) end
     self.q[self.last] = v
@@ -55,7 +61,7 @@ function Channel:pop()
     if self.first > self.last then return nil end
     local v = self.q[self.first]
     self.q[self.first] = nil
-    self.first = self.first + 1
+    self.first, traffic = self.first + 1, traffic + 1
     return v
 end
 
@@ -69,7 +75,7 @@ function Channel:getCount() return self.last - self.first + 1 end
 -- Ids stay valid across clear, so a value cleared away counts as read.
 function Channel:clear()
     self.q = {}
-    self.first = self.last + 1
+    self.first, traffic = self.last + 1, traffic + 1
 end
 
 -- hasRead(id) is LOVE's "was the value pushed with this id removed"; with no id it tells whether the channel
@@ -84,34 +90,49 @@ local function now()
     return timer and timer.getTime and timer.getTime() or os.clock()
 end
 
-local function expired(start, timeout)
-    return timeout ~= nil and now() - start >= timeout
+-- Runs every thread once. False when that can change nothing any more: no thread is left, or each of them waits without
+-- a time limit and nothing it may be waiting for happened.
+local function runThreads()
+    if stepping then return false end
+    local before = traffic
+    love.thread._waiting = true   -- the main thread does nothing else meanwhile, so a hook has no reason to work in the background
+    love.thread._step()
+    love.thread._waiting = nil
+    if traffic ~= before then return true end
+    for i = 1, #running do if not running[i].waits then return true end end
+    return false
 end
 
-function Channel:supply(v, timeout)
-    local id = self:push(v)
-    if not inThread() then return true end
-    local start = now()
-    while not self:hasRead(id) do
-        if expired(start, timeout) then return false end
-        coroutine.yield()
+-- Waits until done() answers true: false when the time is over or nothing can bring it about.
+local function waitFor(done, timeout)
+    local thread, start = threadOf[coroutine.running() or false], timeout and now()
+    while not done() do
+        if timeout and now() - start >= timeout then return false end
+        if thread then
+            thread.waits = not timeout
+            coroutine.yield()
+            thread.waits = nil
+        elseif not runThreads() and not timeout then
+            return done()
+        end
     end
     return true
 end
 
+function Channel:supply(v, timeout)
+    local id = self:push(v)
+    return waitFor(function() return self:hasRead(id) end, timeout)
+end
+
 function Channel:demand(timeout)
-    if inThread() then
-        local start = now()
-        while self.first > self.last do
-            if expired(start, timeout) then return nil end
-            coroutine.yield()
-        end
-    end
+    if self.first > self.last then waitFor(function() return self.first <= self.last end, timeout) end
     return self:pop()
 end
 
+-- Not a tail call: a backend that gives threads time slices sees by this function that it must not stop here.
+local function results(...) return ... end
 function Channel:performAtomic(fn, ...)
-    return fn(self, ...)
+    return results(fn(self, ...))
 end
 
 function love.thread.getChannel(name)
@@ -161,7 +182,8 @@ local function compile(self, env)
     if self.code then return compileSource(self.code, "=" .. self.name:sub(1, 40), env) end
     local fs = love.filesystem or {}
     if not fs.load then return nil, "no love.filesystem.load" end
-    local fn, err = fs.load(self.name)
+    local ok, fn, err = pcall(fs.load, self.name)
+    if not ok then return nil, fn end
     if not fn then return nil, err end
     return setEnv(fn, env)
 end
@@ -169,7 +191,7 @@ end
 local Thread = lv1lua.util.class("Thread")
 
 local function fail(self, err)
-    self.running = false
+    self.running, traffic = false, traffic + 1
     self._error = tostring(err)
     local h = hooks()
     if h.failed then h.failed(self, self._error) end
@@ -178,11 +200,13 @@ end
 
 function Thread:_resume()
     if not self.running then return end
+    local h = hooks()
+    if h.resuming then h.resuming(self) end
     local ok, err = coroutine.resume(self.co)
     if not ok then
         fail(self, err)
     elseif coroutine.status(self.co) == "dead" then
-        self.running = false
+        self.running, traffic = false, traffic + 1
     end
 end
 
@@ -207,16 +231,8 @@ function Thread:isRunning() return self.running end
 
 function Thread:getError() return self._error end
 
--- LOVE's wait blocks until the thread ends. Here it resumes the thread until it ends, a bounded number of times:
--- a thread that waits for the main thread would never end.
 function Thread:wait()
-    if inThread() then return end
-    love.thread._waiting = true   -- nothing else runs meanwhile, so a hook has no reason to work in the background
-    for _ = 1, 10000 do
-        if not self.running then break end
-        self:_resume()
-    end
-    love.thread._waiting = nil
+    waitFor(function() return not self.running end)
 end
 
 function love.thread.newThread(src)
@@ -235,10 +251,11 @@ function love.thread.getThread(name)
 end
 
 function love.thread._step()
-    local n = #running
-    if n == 0 then return end
-    local j = 0
-    for i = 1, n do
+    if stepping or #running == 0 then return end
+    stepping = true
+    local i, j = 0, 0
+    while i < #running do   -- a thread may start another, which joins the end of the list
+        i = i + 1
         local t = running[i]
         t:_resume()
         if t.running then
@@ -246,7 +263,8 @@ function love.thread._step()
             running[j] = t
         end
     end
-    for i = #running, j + 1, -1 do running[i] = nil end
+    for k = #running, j + 1, -1 do running[k] = nil end
+    stepping = false
 end
 
 love.thread._inThread = inThread

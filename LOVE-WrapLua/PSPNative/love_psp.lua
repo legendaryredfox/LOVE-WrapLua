@@ -169,10 +169,12 @@ do
     function timer.getDelta() return delta end
     function timer.getAverageDelta() return avg end
     function timer.getFPS() return fps end
-    -- inside a love.thread coroutine, sleeping hands control back to the main loop (threads are cooperative)
-function timer.sleep(s)
-    if love.thread._inThread() then coroutine.yield() else N.sleep(s) end
-end
+    -- inside a love.thread coroutine, sleeping hands control back to the main loop until the time is over
+    function timer.sleep(s)
+        if not love.thread._inThread() then return N.sleep(s) end
+        local start = N.time()
+        repeat coroutine.yield() until N.time() - start >= s
+    end
 end
 
 -- ----------------------------------------------------------------------- system
@@ -801,8 +803,11 @@ lv1lua.threadHooks = {
     accept = function(code) return not (code and code:find("https", 1, true)) end,
     started = function(co, t)
         if PSP_MEMWATCH then debug.sethook(co, PSP_MEMWATCH, "", 20000) end
+        if N.thread_slice and not PSP_MEMWATCH and not PSP_HOOK then N.thread_slice(co) end
         if PSP_HOOK then debug.sethook(co, function() PSP_LOG("[thread " .. t.name:sub(1, 40) .. "]"); PSP_HOOK() end, "", 30000000) end
     end,
+    -- a thread gets 8 ms of a frame; while the main thread waits, all it needs
+    resuming = N.slice_start and function() N.slice_start(not love.thread._waiting and 0.008 or nil) end,
     failed = function(t, err) PSP_LOG("thread error (" .. t.name:sub(1, 40) .. "): " .. tostring(err)) end,
 }
 

@@ -114,12 +114,11 @@ end
 function Font:getWrap(text, wrapWidth)
     local self_ = self
     text = lv1lua.core.plainText(text)
-    local lines = lv1lua.core.wrapText(text, wrapWidth,
-                                       function(s) return self_:getWidth(s) end)
+    local lines, widths = lv1lua.core.wrapText(text, wrapWidth,
+                                               function(s) return self_:getWidth(s) end)
     local widest = 0
-    for i = 1, #lines do
-        local w = self_:getWidth(lines[i])
-        if w > widest then widest = w end
+    for i = 1, #widths do
+        if widths[i] > widest then widest = widths[i] end
     end
     return widest, lines
 end

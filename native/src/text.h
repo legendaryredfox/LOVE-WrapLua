@@ -10,7 +10,6 @@ int eng_utf8(const unsigned char **s);
 /* moves the pen over cp and returns where cp itself goes; *prev is the character before it, 0 at the start of a line */
 float eng_pen(struct Font *f, float *pen, int *prev, int cp);
 float eng_font_width(struct Font *f, const unsigned char *s);                 /* of the widest line */
-int eng_is_blank(int c);
 void eng_wrap_room(lua_State *L, size_t len);                               /* before eng_wrap_line on a text of len bytes */
 /* the next line of s and its width; *s moves on, to NULL after the last line. The line is valid until the next call. */
 const unsigned char *eng_wrap_line(struct Font *f, const unsigned char **s, float limit, float *width);

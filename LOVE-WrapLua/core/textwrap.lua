@@ -17,25 +17,43 @@ function lv1lua.core.plainText(text)
     return table.concat(out)
 end
 
--- Splits `text` into lines no wider than `wrapWidth`. Explicit newlines are
--- honoured (LÖVE breaks on them regardless of the wrap limit), and a single
--- word wider than the limit gets its own line instead of being dropped.
+-- Splits `text` into lines no wider than `wrapWidth`, as LÖVE does: at a newline, after the last blank, or
+-- inside a word that is wider than the limit. A line keeps all its blanks, those at its end do not count in
+-- its width, and a character that is wider than the limit by itself is left out. Returns the lines and
+-- their widths. `measure` is called once per word, and per character only for a word that does not fit.
 function lv1lua.core.wrapText(text, wrapWidth, measure)
-    local lines = {}
-    for paragraph in (tostring(text) .. "\n"):gmatch("(.-)\n") do
-        local cur = ""
-        for word in paragraph:gmatch("%S+") do
-            local candidate = cur == "" and word or (cur .. " " .. word)
-            if cur ~= "" and measure(candidate) > wrapWidth then
-                lines[#lines + 1] = cur
-                cur = word
+    local lines, widths, n = {}, {}, 0
+    local function push(line, width) n = n + 1; lines[n], widths[n] = line, width end
+    for paragraph in (tostring(text):gsub("\r", "") .. "\n"):gmatch("(.-)\n") do
+        local from, at, width = 1, 1, 0
+        while at <= #paragraph do
+            local blanksEnd = paragraph:match("^ +()", at)
+            local wordEnd = not blanksEnd and paragraph:match("^[^ ]+()", at)
+            local grown = wordEnd and measure(paragraph:sub(from, wordEnd - 1))
+            if blanksEnd then
+                at = blanksEnd
+            elseif grown <= wrapWidth then
+                at, width = wordEnd, grown
+            elseif at > from then
+                push(paragraph:sub(from, at - 1), width)
+                from, width = at, 0
             else
-                cur = candidate
+                local first
+                for after in paragraph:sub(from, wordEnd - 1):gmatch("[^\128-\191][\128-\191]*()") do
+                    local charEnd = from + after - 1
+                    first = first or charEnd
+                    grown = measure(paragraph:sub(from, charEnd - 1))
+                    if grown > wrapWidth then break end
+                    at, width = charEnd, grown
+                end
+                push(paragraph:sub(from, at - 1), width)
+                if at == from then at = first or wordEnd end
+                from, width = at, 0
             end
         end
-        lines[#lines + 1] = cur
+        push(paragraph:sub(from), width)
     end
-    return lines
+    return lines, widths
 end
 
 -- Horizontal offset for one line inside the wrap box.

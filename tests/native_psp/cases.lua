@@ -126,19 +126,23 @@ describe("graphics drawing", function()
         local c = N.last("draw")
         if c then eq(c[3], 4); eq(c[4], 2); eq(c[5], 8); eq(c[6], 6); eq(c[7], 1); eq(c[8], 2) end
     end)
-    it("getWrap breaks lines at spaces, keeps empty lines and gives the widest line", function()
+    it("getWrap breaks lines after blanks and inside long words, and gives the widest line", function()
         local f = g.newFont(12)
-        local function wrapped(text, limit)   -- by the widths the font reports
-            local lines, best = {}, 0
-            for para in (text .. "\n"):gmatch("([^\n]*)\n") do
-                local line = ""
-                for word in para:gmatch("%S+") do
-                    local try = line == "" and word or line .. " " .. word
-                    if line ~= "" and f:getWidth(try) > limit then lines[#lines + 1] = line; line = word else line = try end
+        local function wrapped(text, limit)   -- LÖVE's rule, one character at a time, by the widths the font reports
+            local lines, best, line = {}, 0, ""
+            local function push(whole) lines[#lines + 1] = whole; best = math.max(best, f:getWidth((whole:gsub(" +$", "")))) end
+            for c in text:gmatch("[^\128-\191][\128-\191]*") do
+                if c == "\n" then push(line); line = ""
+                else
+                    while c ~= " " and c and f:getWidth(line .. c) > limit do
+                        local kept, rest = line:match("^(.* )(.-)$")
+                        push(kept or line)
+                        if line == "" then c = nil else line = kept and rest or "" end
+                    end
+                    line = line .. (c or "")
                 end
-                lines[#lines + 1] = line
             end
-            for _, line in ipairs(lines) do best = math.max(best, f:getWidth(line)) end
+            push(line)
             return best, lines
         end
         for _, text in ipairs({ "", " ", "\n", "one", "one two\n", "\n\n a  b\tc ", "AVATAR To We. The quick brown fox jumps over it",
@@ -1327,7 +1331,7 @@ describe("ImageFont", function()
                 g.setFont(f); g.printf("a", 0, 0, 20, "center"); g.printf("a", 0, 10, 20.5, "right"); g.printf("a a a b b", 0, 20, 34, "justify")
                 local t = g.newText(f); t:setf("a", 20, "center"); g.draw(t, 0, 40)
             end)
-            eq(lit(2, 0, 14), ".......|||||..."); eq(lit(12, 13, 21), "..|||||.."); eq(lit(22, 0, 32), "||||||||.||||||||.||||||||.|||||."); eq(lit(42, 0, 14), ".......|||||...")
+            eq(lit(2, 0, 14), ".......|||||..."); eq(lit(12, 13, 21), "..|||||.."); eq(lit(22, 0, 32), "||||||||.||||||||.||||||||.||||||"); eq(lit(42, 0, 14), ".......|||||...")
         end
         g.setFont(g.newFont(12))
     end)
@@ -1336,7 +1340,7 @@ describe("ImageFont", function()
         d:setPixel(0, 0, 1, 0, 1, 1); d:setPixel(3, 0, 1, 0, 1, 1)
         for _, x in ipairs({ 1, 2, 4, 5 }) do d:setPixel(x, 0, 1, 1, 1, 1) end
         local f = g.newImageFont(d, "a "); eq(f:getWidth("a a"), 6)
-        local _, lines = f:getWrap("a a a", 6); eq(#lines, 2); eq(lines[1], "a a"); eq(lines[2], "a")
+        local _, lines = f:getWrap("a a a", 6); eq(#lines, 2); eq(lines[1], "a a "); eq(lines[2], "a")
         if not N.PICTURES then return end
         picture(function() g.setFont(f); g.print("a a", 10, 20); g.printf({ { 1, 0, 0 }, "a a" }, 30, 20, 50) end)
         eq(lit(20, 9, 16), ".||||||."); eq(lit(20, 29, 36), ".rrrrrr.")

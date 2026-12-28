@@ -390,19 +390,17 @@ function M.noise(perm)
     local lua = love.math.noise
     return function(x, ...) assert(type(x) == "number", "number expected"); return lua(x, ...) end
 end
+local wrap_text
+do
+    local outer = rawget(_G, "lv1lua")
+    lv1lua = {}
+    dofile(os.getenv("TESTDIR") .. "/../../LOVE-WrapLua/core/textwrap.lua")
+    wrap_text, lv1lua = lv1lua.core.wrapText, outer
+end
 function M.font_wrap(f, s, limit)
     assert(type(s) == "string" and type(limit) == "number", "font_wrap(font, string, number)")
-    local lines, best = {}, 0
-    for para in (s .. "\n"):gmatch("([^\n]*)\n") do
-        local line
-        for word in para:gmatch("%S+") do
-            if line and M.font_width(f, line .. " " .. word) > limit then lines[#lines + 1] = line; line = nil end
-            line = line and line .. " " .. word or word
-        end
-        lines[#lines + 1] = line or ""
-    end
-    for _, line in ipairs(lines) do best = math.max(best, M.font_width(f, line)) end
-    return best, lines
+    local lines, widths = wrap_text(s, limit, function(part) return M.font_width(f, part) end)
+    return math.max(unpack(widths)), lines
 end
 -- native/src/text.c: every item of a Text, or the whole of a text_print, is recorded as one "font_draw" with its plain string.
 local function flat(text)

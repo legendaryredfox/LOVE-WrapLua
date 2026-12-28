@@ -928,12 +928,23 @@ static int glyph_size(float px) {
 }
 #define GLYPH_KEY(cp, q) (((unsigned)(cp) << 6 | (unsigned)(q)) + 1)
 #define GLYPH_SLOT(f, key) (((key) * 2654435761u) >> (f)->shift)
+static Glyph *font_glyph_find(Font *f, int cp, int q);
+/* a tab the font has no glyph for is four blanks wide */
+static Glyph *font_tab(Font *f, Glyph *g, unsigned key) {
+    const Glyph *blank = font_glyph_find(f, ' ', 0);
+    float adv = blank ? blank->adv * 4 : 0;
+    while (g->key) g = g + 1 < f->glyphs + f->hash ? g + 1 : f->glyphs;   /* the blank may have taken the place */
+    g->key = key; g->page = -1; g->adv = adv;
+    return g;
+}
 static Glyph *font_glyph_find(Font *f, int cp, int q) {
+    if (cp == '\r') return NULL;
     unsigned key = GLYPH_KEY(cp, q), h = GLYPH_SLOT(f, key);
     for (int probe = 0; probe < f->hash; probe++, h = (h + 1) & (f->hash - 1)) {
         Glyph *g = &f->glyphs[h];
         if (g->key == key) return g;
         if (!g->key) {
+            if (cp == '\t' && (f->image || !stbtt_FindGlyphIndex(&f->info, cp))) return font_tab(f, g, key);
             if (f->image) return NULL;
             g->key = key; g->page = -1;
             int adv, lsb; stbtt_GetCodepointHMetrics(&f->info, cp, &adv, &lsb);
@@ -1303,9 +1314,8 @@ static int l_font_draw(lua_State *L) {
     return 0;
 }
 
-/* ---- word wrap. Words are joined by one space; a word wider than the limit keeps a line of its own. */
-static int is_blank(int c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
-int eng_is_blank(int c) { return is_blank(c); }
+/* ---- word wrap, as LÖVE does it: a line breaks after its last blank, or inside a word that is wider than the limit. It keeps all its
+   blanks, and the ones at its end do not count in its width. A character that is wider than the limit by itself is left out. */
 static char *line_buf = NULL; static size_t line_cap = 0;
 void eng_wrap_room(lua_State *L, size_t len) {
     if (len + 1 > line_cap) {
@@ -1321,21 +1331,26 @@ static const unsigned char *wrap_begin(lua_State *L, int i) {
 }
 /* puts the next line in line_buf and its width in *width; returns where the text goes on, or NULL after the last line */
 static const unsigned char *wrap_line(Font *f, const unsigned char *s, float limit, float *width) {
-    char *out = line_buf; float w = 0; int prev = 0;
-    for (;;) {
-        while (*s != '\n' && is_blank(*s)) s++;
-        if (!*s || *s == '\n') break;
-        int p = prev; float grown = out == line_buf ? 0 : pen_add(f, w, &p, ' ');
-        const unsigned char *e = s;
-        while (*e && !is_blank(*e)) grown = pen_add(f, grown, &p, utf8_next(&e));
-        if (out != line_buf) {
-            if (grown > limit) { *out = 0; *width = w; return s; }
-            *out++ = ' ';
+    char *out = line_buf, *cut = NULL;            /* cut: after the last blank, where the text goes on from `rest` */
+    const unsigned char *rest = NULL;
+    float w = 0, before = 0; int prev = 0;        /* before: the width up to the last blanks */
+    while (*s && *s != '\n') {
+        const unsigned char *c = s;
+        int cp = utf8_next(&s), p = prev;
+        if (cp == '\r') continue;
+        float grown = pen_add(f, w, &p, cp);
+        if (cp == ' ') { if (prev != ' ') before = w; }
+        else if (grown > limit) {
+            if (out == line_buf) c = s;
+            else if (cut) { out = cut; w = before; c = rest; }
+            *out = 0; *width = w;
+            return c;
         }
-        memcpy(out, s, e - s); out += e - s;
-        w = grown; prev = p; s = e;
+        while (c < s) *out++ = *c++;
+        w = grown; prev = p;
+        if (cp == ' ') { cut = out; rest = s; }
     }
-    *out = 0; *width = w;
+    *out = 0; *width = prev == ' ' ? before : w;
     return *s ? s + 1 : NULL;
 }
 const unsigned char *eng_wrap_line(Font *f, const unsigned char **s, float limit, float *width) {

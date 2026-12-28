@@ -77,6 +77,27 @@ return function(it)
             eq(letters(canvas:newImageData()), (("."):rep(w) .. "|"):rep(canvas:getHeight() - 1) .. ("."):rep(w - 1) .. "R")
         end
     end)
+    it("lines wrap where LÖVE wraps them", function()
+        local data = love.image.newImageData(17, 5)
+        data:mapPixel(function(x) if x == 0 or x == 6 or x == 12 or x == 16 then return 1, 0, 1, 1 end return 1, 1, 1, 1 end)
+        local font = g.newImageFont(data, "ab ")   -- 5, 5 and 3 wide
+        font:setFilter("nearest", "nearest")
+        eq(font:getWidth("\t"), 12); eq(font:getWidth("a\rb"), 10)
+        for _, case in ipairs({ { "a b a b", 18, 13, "a b |a b" }, { "a  b", 11, 5, "a  |b" }, { "a   b", 7, 5, "a   |b" }, { "  a b", 9, 5, "  |a |b" },
+            { "abab a", 12, 10, "ab|ab |a" }, { "abab", 3, 0, "||||" }, { "a\nb", 50, 5, "a|b" }, { "a\n", 50, 5, "a|" }, { "\n\n", 50, 0, "||" },
+            { "", 50, 0, "" }, { " ", 0, 0, " " }, { "a\r\nb", 50, 5, "a|b" }, { "a b ", 10, 5, "a |b " }, { "a abab", 10, 10, "a |ab|ab" },
+            { "a a a b b", 34, 29, "a a a b |b" }, { "a\tb", 50, 22, "a\tb" }, { "   abab", 9, 5, "   |a|b|a|b" } }) do
+            local width, lines = font:getWrap(case[1], case[2])
+            eq(table.concat(lines, "|"), case[4]); eq(width, case[3])
+        end
+        local function row(text, limit, align, y)
+            return (drawn(limit, 6 * 5, function() g.setFont(font); g.printf(text, 0, 0, limit, align) end):gsub("|", "\n"):match((".-\n"):rep(y) .. "(.-)\n"))
+        end
+        eq(row("a a a b b", 34, "justify", 0), "WWWWWWWW WWWWWWWW WWWWWWWW WWWWWWW"); eq(row("a ab", 12, "right", 0), "       WWWWW")
+        eq(row("a ab", 12, "center", 5), " WWWWWWWWWW ")
+        local text = g.newText(font); text:setf({ { 1, 0, 0 }, "ab\r", { 0, 1, 0 }, "a", { 0, 0, 1 }, "b" }, 12, "left")
+        eq((drawn(12, 10, function() g.draw(text) end)), (("RRRRRRRRRR  |"):rep(5) .. ("GGGGGBBBBB  |"):rep(5)):sub(1, -2))
+    end)
     it("a quad beyond the edge of its image shows what the wrap mode says", function()
         local function wrapped(picture, mode, x, y, w, h)
             picture:setWrap(mode)

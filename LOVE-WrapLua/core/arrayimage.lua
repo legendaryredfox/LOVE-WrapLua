@@ -7,8 +7,8 @@ lv1lua.core = lv1lua.core or {}
 
 local ArrayImage = lv1lua.util.class("Image", "Texture", "Drawable")
 for _, name in ipairs({ "getWidth", "getHeight", "getDimensions", "getPixelWidth", "getPixelHeight", "getPixelDimensions", "getDPIScale",
-    "getFilter", "getWrap", "getFormat", "getMipmapFilter" }) do
-    ArrayImage[name] = function(self) return self._layers[1][name](self._layers[1]) end
+    "getFilter", "getWrap", "getFormat", "getMipmapFilter", "getMipmapCount", "isCompressed" }) do
+    ArrayImage[name] = function(self, ...) return self._layers[1][name](self._layers[1], ...) end
 end
 for _, name in ipairs({ "setFilter", "setWrap", "setMipmapFilter", "release" }) do
     ArrayImage[name] = function(self, ...)
@@ -19,8 +19,6 @@ end
 function ArrayImage:getTextureType() return "array" end
 function ArrayImage:getLayerCount() return #self._layers end
 function ArrayImage:getDepth() return 1 end
-function ArrayImage:getMipmapCount() return 1 end
-function ArrayImage:isCompressed() return false end
 function ArrayImage:isReadable() return true end
 function ArrayImage:isFormatLinear() return false end
 function ArrayImage:replacePixels(data, slice, ...)
@@ -49,13 +47,13 @@ function ArrayImage:_draw(quad, ...)
 end
 
 -- newArrayImage({ image, ... } [, settings]), each a file name or whatever newImage takes. A layer may also be a table of its mipmaps,
--- of which only the first is used.
+-- of which only the first is used where newImage does not take one (lv1lua.core.imageLevels).
 function love.graphics.newArrayImage(slices, settings)
     if type(slices) ~= "table" or slices.type then slices = { slices } end
     local layers, w, h = {}, nil, nil
     for i = 1, math.max(1, #slices) do
         local from = slices[i]
-        if type(from) == "table" and not from.type then from = from[1] end
+        if type(from) == "table" and not from.type and (#from < 2 or not lv1lua.core.imageLevels) then from = from[1] end
         if from == nil then error("bad argument #1 to 'newArrayImage' (ImageData expected, got nil)", 2) end
         local image = love.graphics.newImage(from, settings)
         local iw, ih = image:getDimensions()

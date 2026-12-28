@@ -175,7 +175,7 @@ static int l_tex_write(lua_State *L) {
     int x = luaL_checkinteger(L, 3), y = luaL_checkinteger(L, 4), made = lua_toboolean(L, 5);
     const Pixels *p = own(L, 2);
     if (!made) {
-        if (!eng_tex_unpack(L, t)) return 0;
+        if (!eng_tex_unpack(L, 1)) return 0;
         t = lua_touserdata(L, -1);
     } else lua_pushvalue(L, 1);
     eng_tex_write(t, x, y, p->w, p->h, p->px);

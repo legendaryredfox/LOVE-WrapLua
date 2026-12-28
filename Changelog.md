@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### 2026-12-28, compressed images and mipmaps
+
+Native PSP backend:
+
+- DDS files with DXT1, DXT3 and DXT5 load through `newImage`, `love.image.newCompressedData` and `isCompressed`. The GPU draws them as they are: a
+  large picture with many colours takes an eighth of the memory (DXT1) or a quarter. Its white is 248, not 255: the GPU leaves the low
+  bits of these colours empty.
+- `newImage(file, { mipmaps = true })`, a table of mipmaps, and `setMipmapFilter`: an image drawn smaller than it is no longer flickers. The level
+  closest to the size on the screen is drawn, without blending two of them. They are made only when asked for, and a Mesh does not use them.
+- **Images that a game dropped could fill the memory**: Lua's collector counts a texture as a few bytes, so a game that loaded pictures one after
+  another stopped with `outofmem`. The engine now collects when textures have doubled, and before it gives up.
+- The memory of a dropped image is given back only after the GPU has read it.
+
 ### 2026-12-28, text has the size it has in LÖVE
 
 Native PSP backend: the size of a TrueType font is the size of its em, as in LÖVE; it was the height of the whole line. **Text grows**, by 17% with

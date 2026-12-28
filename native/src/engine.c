@@ -24,6 +24,7 @@
 #include "shapes.h"
 #include "text.h"
 #include "gstate.h"
+#include "dxt.h"
 
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG
@@ -47,7 +48,9 @@ static unsigned int __attribute__((aligned(64))) gu_list[GU_LIST_WORDS];
 
 /* ---------------------------------------------------------------- textures */
 /* fmt: 0 = RGBA8888, 1 = 8-bit indices + CLUT (256 entries), 2 = 4-bit indices + CLUT (16 entries). Pixel-art sheets
-   almost always have <= 256 colours, so they are stored paletted (4x / 8x less RAM, and less texture bandwidth). */
+   almost always have <= 256 colours, so they are stored paletted (4x / 8x less RAM, and less texture bandwidth).
+   3, 4, 5 = DXT1, DXT3, DXT5, from a compressed image: blocks the GE reads as they are (dxt.c). */
+enum { FMT_DXT = 3 };
 /* swz: stored swizzled, in blocks of 16 bytes x 8 rows. The GE's texture cache reads those far faster than plain rows, mostly
    when a big sheet is drawn smaller than it is. Images and glyph pages are; canvases are not (the GE draws into them). */
 typedef struct { int x0, y0, w, h, pw, ph; uint32_t *px; int fmt; const uint32_t *clut; int swz; } Tile;
@@ -59,7 +62,9 @@ static size_t tile_row_bytes(const Tile *k) { return k->fmt == 0 ? (size_t)k->pw
 enum { SMOOTH_MIN = 1, SMOOTH_MAG = 2, SMOOTH = 3, REPEAT_S = 4, REPEAT_T = 8 };
 enum { WRAP_CLAMP, WRAP_REPEAT, WRAP_MIRROR, WRAP_ZERO };
 static struct { int calls, switches, images, canvases, fonts; } stats;   /* the first two count from the start of the frame */
-typedef struct Tex { int w, h, ntx, nty, sampler, wrap[2]; Tile *tiles; uint32_t *clut; size_t bytes; unsigned vram_off; } Tex;   /* vram_off != 0: canvas (pixels live in VRAM) */
+/* vram_off != 0: canvas (pixels live in VRAM). mip: the texture at half the size, which the environment of this one keeps alive. It is used
+   when mip_scale is not 0: 1, or less for a picture that stays sharp for longer. level: it is the mipmap of another. */
+typedef struct Tex { int w, h, ntx, nty, sampler, wrap[2]; Tile *tiles; uint32_t *clut; size_t bytes; unsigned vram_off; struct Tex *mip; float mip_scale; int level; } Tex;
 static size_t tex_bytes_total = 0;
 static int use_palette = 1;          /* native.palette(false) stores everything as RGBA8888 (A/B and fallback) */   /* live texture RAM (pixels + palettes), for telemetry */
 
@@ -100,10 +105,14 @@ static int suppress_draw = 0;      /* nothing is drawn: one of the two below */
 static int no_target = 0;          /* a canvas that could not get VRAM: drop draws instead of corrupting the screen */
 static int no_area = 0;            /* the scissor is empty */
 
+static void gpu_wait(void);
+static void gpu_go_on(void);
+static int gpu_reads = 0;          /* the GE has been told to read a texture and may not be done */
 static void tex_free(Tex *t) {
     if (!t || !t->tiles) return;
-    if (t->vram_off) stats.canvases--; else stats.images--;
+    if (t->vram_off) stats.canvases--; else if (!t->level) stats.images--;
     flush_batch();                       /* pending draws may still point at these pixels */
+    if (gpu_reads && !t->vram_off) { gpu_wait(); gpu_go_on(); }   /* the memory can be written to as soon as it is free */
     bound_px = NULL; bound_clut = NULL;
     if (t->vram_off) { if (cur_target == t) cur_target = NULL; vram_free(t->vram_off); t->vram_off = 0; }
     else for (int i = 0; i < t->ntx * t->nty; i++) free(t->tiles[i].px);
@@ -125,10 +134,53 @@ static void texel_copy(const Tile *k, int x, int y, int from_x, int from_y) {
         *b = (*b & ~(15 << shift)) | index << shift;
     }
 }
+/* Images are megabytes that Lua's collector counts as a few bytes each. It runs when they take twice what was left after the last time,
+   and when there is no memory for one more. */
+void collect_now(lua_State *L);   /* idlegc.c */
+static size_t tex_bytes_kept = 0;
+static void tex_collect(lua_State *L) { collect_now(L); tex_bytes_kept = tex_bytes_total; }
+static void tex_room(lua_State *L) { if (tex_bytes_total > tex_bytes_kept * 2 + 2 * 1024 * 1024) tex_collect(L); }
+static void *big_alloc(lua_State *L, size_t size) {
+    void *p = malloc(size);
+    if (!p) { tex_collect(L); p = malloc(size); }
+    return p;
+}
+
 /* A tile is a power of 2 wide and high. A smoothed image reads half a texel beyond its last ones: those repeat its edge. */
 static void repeat_edge(const Tile *k) {
     if (k->pw > k->w) for (int y = 0; y < k->h; y++) texel_copy(k, k->w, y, k->w - 1, y);
     if (k->ph > k->h) for (int x = 0; x < k->w + (k->pw > k->w); x++) texel_copy(k, x, k->h, x, k->h - 1);
+}
+
+/* Pushes an image with its tiles laid out but without pixels, or returns NULL and pushes nothing. */
+static Tex *tex_new(lua_State *L, int w, int h, int fmt) {
+    Tex *t = lua_newuserdata(L, sizeof(Tex));
+    memset(t, 0, sizeof *t);
+    luaL_getmetatable(L, "balatro.tex"); lua_setmetatable(L, -2);
+    t->w = w; t->h = h;
+    t->ntx = (w + TILE_MAX - 1) / TILE_MAX; t->nty = (h + TILE_MAX - 1) / TILE_MAX;
+    t->tiles = calloc(t->ntx * t->nty, sizeof(Tile));
+    if (!t->tiles) { lua_pop(L, 1); return NULL; }
+    stats.images++;
+    for (int ty = 0; ty < t->nty; ty++) for (int tx = 0; tx < t->ntx; tx++) {
+        Tile *k = &t->tiles[ty * t->ntx + tx];
+        k->x0 = tx * TILE_MAX; k->y0 = ty * TILE_MAX;
+        k->w = (w - k->x0 < TILE_MAX) ? w - k->x0 : TILE_MAX;
+        k->h = (h - k->y0 < TILE_MAX) ? h - k->y0 : TILE_MAX;
+        k->fmt = fmt; k->swz = fmt < FMT_DXT;
+        k->pw = pow2ge(k->w); k->ph = pow2ge(k->h);
+        int least = fmt == 0 ? 8 : fmt == 2 || fmt == FMT_DXT ? 32 : 16;   /* texture rows must be 16-byte aligned */
+        if (k->pw < least) k->pw = least;
+    }
+    return t;
+}
+/* memory for the pixels of a tile, all 0; without it the texture is gone from the stack */
+static int tile_alloc(lua_State *L, Tex *t, Tile *k, size_t bytes) {
+    k->px = memalign(16, bytes);
+    if (!k->px) { tex_free(t); lua_pop(L, 1); return 0; }
+    memset(k->px, 0, bytes);
+    t->bytes += bytes; tex_bytes_total += bytes;
+    return 1;
 }
 
 /* Pushes a Tex built from w*h RGBA8888 pixels (img stays the caller's); returns 0 and pushes nothing on out of memory. */
@@ -150,21 +202,15 @@ static int tex_from_rgba(lua_State *L, unsigned char *img, int w, int h) {
         }
     }
     int fmt = (!paletted || !use_palette) ? 0 : npal <= 16 ? 2 : 1;
-    Tex *t = lua_newuserdata(L, sizeof(Tex));
-    memset(t, 0, sizeof *t);
-    luaL_getmetatable(L, "balatro.tex"); lua_setmetatable(L, -2);
-    t->w = w; t->h = h;
-    t->ntx = (w + TILE_MAX - 1) / TILE_MAX; t->nty = (h + TILE_MAX - 1) / TILE_MAX;
-    t->tiles = calloc(t->ntx * t->nty, sizeof(Tile));
-    if (!t->tiles) { lua_pop(L, 1); return 0; }
-    stats.images++;
+    Tex *t = tex_new(L, w, h, fmt);
+    if (!t) return 0;
     if (fmt) {
         t->clut = memalign(16, 256 * 4);
         if (!t->clut) { tex_free(t); lua_pop(L, 1); return 0; }
         memset(t->clut, 0, 256 * 4);
         memcpy(t->clut, pal, npal * 4);
         sceKernelDcacheWritebackRange(t->clut, 256 * 4);
-        t->bytes += 256 * 4;
+        t->bytes += 256 * 4; tex_bytes_total += 256 * 4;
     }
     /* lookup colour -> index for the conversion pass */
     static uint32_t ck[1024]; static short cv[1024];
@@ -172,22 +218,12 @@ static int tex_from_rgba(lua_State *L, unsigned char *img, int w, int h) {
         memset(cv, -1, sizeof cv);
         for (int i = 0; i < npal; i++) { unsigned hsh = (pal[i] * 2654435761u) >> 22; while (cv[hsh] >= 0) hsh = (hsh + 1) & 1023; ck[hsh] = pal[i]; cv[hsh] = (short)i; }
     }
-    for (int ty = 0; ty < t->nty; ty++) for (int tx = 0; tx < t->ntx; tx++) {
-        Tile *k = &t->tiles[ty * t->ntx + tx];
-        k->x0 = tx * TILE_MAX; k->y0 = ty * TILE_MAX;
-        k->w = (w - k->x0 < TILE_MAX) ? w - k->x0 : TILE_MAX;
-        k->h = (h - k->y0 < TILE_MAX) ? h - k->y0 : TILE_MAX;
-        k->fmt = fmt; k->clut = t->clut; k->swz = 1;
-        k->pw = pow2ge(k->w); k->ph = pow2ge(k->h);
-        if (fmt == 1 && k->pw < 16) k->pw = 16;     /* texture rows must be 16-byte aligned */
-        if (fmt == 2 && k->pw < 32) k->pw = 32;
-        size_t bytes = fmt == 0 ? (size_t)k->pw * k->ph * 4 : fmt == 1 ? (size_t)k->pw * k->ph : (size_t)k->pw * k->ph / 2;
-        k->px = memalign(16, bytes);
-        if (!k->px) { tex_free(t); lua_pop(L, 1); return 0; }
-        memset(k->px, 0, bytes);
-        t->bytes += bytes;
+    for (int n = 0; n < t->ntx * t->nty; n++) {
+        Tile *k = &t->tiles[n];
+        k->clut = t->clut;
+        size_t rb = tile_row_bytes(k), bytes = rb * k->ph;
+        if (!tile_alloc(L, t, k, bytes)) return 0;
         unsigned char *dst = (unsigned char *)k->px;
-        size_t rb = tile_row_bytes(k);
         if (fmt == 0) {
             for (int y = 0; y < k->h; y++) {
                 unsigned char *row = dst + SWZ_ROW(rb, y);
@@ -212,8 +248,99 @@ static int tex_from_rgba(lua_State *L, unsigned char *img, int w, int h) {
         repeat_edge(k);
         sceKernelDcacheWritebackRange(k->px, bytes);
     }
-    tex_bytes_total += t->bytes;
     return 1;
+}
+static int tex_from_blocks(lua_State *L, int kind, int w, int h, const unsigned char *blocks) {
+    Tex *t = tex_new(L, w, h, kind == 1 ? FMT_DXT : kind == 3 ? FMT_DXT + 1 : FMT_DXT + 2);
+    if (!t) return 0;
+    for (int n = 0; n < t->ntx * t->nty; n++) {
+        Tile *k = &t->tiles[n];
+        int row = (w + 3) / 4;
+        size_t bytes = (size_t)k->pw * k->ph / 16 * DXT_BLOCK(kind);
+        if (!tile_alloc(L, t, k, bytes)) return 0;
+        dxt_copy((unsigned char *)k->px, k->pw, k->ph, kind, blocks + (size_t)(k->y0 / 4 * row + k->x0 / 4) * DXT_BLOCK(kind), row, k->w, k->h);
+        sceKernelDcacheWritebackRange(k->px, bytes);
+    }
+    return 1;
+}
+static int image_from_rgba(lua_State *L, unsigned char *img, int w, int h) {
+    tex_room(L);
+    if (tex_from_rgba(L, img, w, h)) return 1;
+    tex_collect(L);
+    return tex_from_rgba(L, img, w, h);
+}
+
+/* ---- mipmaps: an image at half its size, at half of that, and so on down to 1 x 1, each a texture of its own. The one closest to the size on
+   the screen is drawn. */
+/* half the size, in place, as OpenGL makes it: the average of 2 x 2 pixels, and between two where a side is odd */
+static void halve(uint32_t *px, int w, int h) {
+    int lw = w > 1 ? w / 2 : 1, lh = h > 1 ? h / 2 : 1;
+    uint32_t *to = px;
+    if (!(w & 1) && !(h & 1)) {
+        for (int y = 0; y < lh; y++) {
+            const uint32_t *a = px + (size_t)y * 2 * w, *b = a + w;
+            for (int x = 0; x < lw; x++, a += 2, b += 2) {
+                uint32_t even = (a[0] & 0xFF00FF) + (a[1] & 0xFF00FF) + (b[0] & 0xFF00FF) + (b[1] & 0xFF00FF) + 0x20002;
+                uint32_t odd = (a[0] >> 8 & 0xFF00FF) + (a[1] >> 8 & 0xFF00FF) + (b[0] >> 8 & 0xFF00FF) + (b[1] >> 8 & 0xFF00FF) + 0x20002;
+                *to++ = (even >> 2 & 0xFF00FF) | (odd >> 2 & 0xFF00FF) << 8;
+            }
+        }
+        return;
+    }
+    for (int y = 0; y < lh; y++) {
+        int fy = (2 * y + 1) * h * 128 / lh - 128, y0 = fy >> 8, y1 = y0 + 1 < h ? y0 + 1 : y0;
+        unsigned v = fy & 255;
+        for (int x = 0; x < lw; x++) {
+            int fx = (2 * x + 1) * w * 128 / lw - 128, x0 = fx >> 8, x1 = x0 + 1 < w ? x0 + 1 : x0;
+            unsigned u = fx & 255;
+            uint32_t a = px[(size_t)y0 * w + x0], b = px[(size_t)y0 * w + x1], c = px[(size_t)y1 * w + x0], d = px[(size_t)y1 * w + x1], out = 0;
+            for (int s = 0; s < 32; s += 8) {
+                unsigned top = (a >> s & 255) * (256 - u) + (b >> s & 255) * u, low = (c >> s & 255) * (256 - u) + (d >> s & 255) * u;
+                out |= (top * (256 - v) + low * v + 32768) >> 16 << s;
+            }
+            *to++ = out;
+        }
+    }
+}
+static void wrap_flags(Tex *t) {
+    t->sampler &= SMOOTH;
+    if (t->tiles && t->ntx == 1 && t->wrap[0] == WRAP_REPEAT && t->w == t->tiles[0].pw) t->sampler |= REPEAT_S;
+    if (t->tiles && t->nty == 1 && t->wrap[1] == WRAP_REPEAT && t->h == t->tiles[0].ph) t->sampler |= REPEAT_T;
+}
+/* The mipmaps wrap as their image does. What they show is made smaller, so its filter for that is the one of both their directions. */
+static void mips_follow(const Tex *t) {
+    for (Tex *m = t->mip; m; m = m->mip) {
+        m->sampler = t->sampler & SMOOTH_MIN ? SMOOTH : 0;
+        memcpy(m->wrap, t->wrap, sizeof m->wrap);
+        wrap_flags(m);
+    }
+}
+/* takes the table on top of the stack, its textures at half the size and so on from 1, as the mipmaps of the texture at index t_at */
+static void mips_link(lua_State *L, int t_at) {
+    Tex *t = lua_touserdata(L, t_at), *last = t;
+    for (int i = 1; ; i++) {
+        lua_rawgeti(L, -1, i);
+        Tex *m = lua_touserdata(L, -1);
+        lua_pop(L, 1);
+        last->mip = m;
+        if (!m) break;
+        if (!m->level) { m->level = i; stats.images--; }
+        last = m;
+    }
+    lua_setfenv(L, t_at);
+    mips_follow(t);
+}
+/* Mipmaps for the texture on top of the stack from its pixels, which are lost. Without memory for them it stays without. */
+static void mips_make(lua_State *L, uint32_t *px, int w, int h) {
+    int at = lua_gettop(L);
+    lua_newtable(L);
+    for (int i = 1; w > 1 || h > 1; i++) {
+        halve(px, w, h);
+        w = w > 1 ? w / 2 : 1; h = h > 1 ? h / 2 : 1;
+        if (!tex_from_rgba(L, (unsigned char *)px, w, h)) { lua_pop(L, 1); return; }
+        lua_rawseti(L, -2, i);
+    }
+    mips_link(L, at);
 }
 
 /* The whole file at `path`, or a copy of the string at `arg` when there is no path. NULL with nil and a message on the stack. */
@@ -221,7 +348,7 @@ static unsigned char *file_bytes(lua_State *L, const char *path, int arg, size_t
     unsigned char *buf;
     if (!path) {
         const char *bytes = luaL_checklstring(L, arg, len);
-        buf = malloc(*len + 1);
+        buf = big_alloc(L, *len + 1);
         if (buf) memcpy(buf, bytes, *len);
         else { lua_pushnil(L); lua_pushstring(L, "out of memory"); }
         return buf;
@@ -229,21 +356,23 @@ static unsigned char *file_bytes(lua_State *L, const char *path, int arg, size_t
     FILE *f = fopen(path, "rb");
     if (!f) { lua_pushnil(L); lua_pushfstring(L, "cannot open %s", path); return NULL; }
     fseek(f, 0, SEEK_END); *len = ftell(f); fseek(f, 0, SEEK_SET);
-    buf = malloc(*len + 1);
+    buf = big_alloc(L, *len + 1);
     if (!buf || fread(buf, 1, *len, f) != *len) { free(buf); buf = NULL; lua_pushnil(L); lua_pushstring(L, "read error"); }
     fclose(f);
     return buf;
 }
-/* native.image_load(path) or (nil, bytes) -> texture, width, height, or nil and a message */
+/* native.image_load(path or nil, bytes, mipmaps) -> texture, width, height, or nil and a message */
 static int l_image_load(lua_State *L) { trace("imgload");
     size_t len;
     unsigned char *buf = file_bytes(L, luaL_optstring(L, 1, NULL), 2, &len);
     if (!buf) return 2;
     int w, h, n;
     unsigned char *img = stbi_load_from_memory(buf, (int)len, &w, &h, &n, 4);
+    if (!img && !strcmp(stbi_failure_reason(), "outofmem")) { tex_collect(L); img = stbi_load_from_memory(buf, (int)len, &w, &h, &n, 4); }
     free(buf);
     if (!img) { lua_pushnil(L); lua_pushfstring(L, "decode failed: %s", stbi_failure_reason()); return 2; }
-    if (!tex_from_rgba(L, img, w, h)) { stbi_image_free(img); lua_pushnil(L); lua_pushstring(L, "out of memory"); return 2; }
+    if (!image_from_rgba(L, img, w, h)) { stbi_image_free(img); lua_pushnil(L); lua_pushstring(L, "out of memory"); return 2; }
+    if (lua_toboolean(L, 3)) mips_make(L, (uint32_t *)img, w, h);
     stbi_image_free(img);
     lua_pushinteger(L, w); lua_pushinteger(L, h);
     return 3;
@@ -252,16 +381,16 @@ static int l_image_from_rgba(lua_State *L) {
     int w = (int)luaL_checknumber(L, 1), h = (int)luaL_checknumber(L, 2);
     size_t len; const char *str = luaL_checklstring(L, 3, &len);
     if (w < 1 || h < 1 || len != (size_t)w * h * 4) { lua_pushnil(L); lua_pushstring(L, "bad size"); return 2; }
-    unsigned char *img = malloc(len);
+    unsigned char *img = big_alloc(L, len);
     if (!img) { lua_pushnil(L); lua_pushstring(L, "out of memory"); return 2; }
     memcpy(img, str, len);
-    int ok = tex_from_rgba(L, img, w, h);
+    int ok = image_from_rgba(L, img, w, h);
     free(img);
     if (!ok) { lua_pushnil(L); lua_pushstring(L, "out of memory"); return 2; }
     return 1;
 }
 
-static int tex_readable(const Tex *t, int x, int y) { return t->tiles && !t->vram_off && x >= 0 && y >= 0 && x < t->w && y < t->h; }
+static int tex_readable(const Tex *t, int x, int y) { return t->tiles && !t->vram_off && t->tiles[0].fmt < FMT_DXT && x >= 0 && y >= 0 && x < t->w && y < t->h; }
 unsigned eng_tex_at(const Tex *t, int x, int y) {
     if (!tex_readable(t, x, y)) return 0;
     const Tile *k = &t->tiles[(y / TILE_MAX) * t->ntx + (x / TILE_MAX)];
@@ -273,7 +402,43 @@ unsigned eng_tex_at(const Tex *t, int x, int y) {
     else { unsigned char b = row[SWZ_X(lx / 2)]; c = k->clut[(lx & 1) ? (b >> 4) : (b & 15)]; }
     return c;
 }
-int eng_tex_new(lua_State *L, unsigned char *rgba, int w, int h) { return tex_from_rgba(L, rgba, w, h); }
+int eng_tex_new(lua_State *L, unsigned char *rgba, int w, int h) { return image_from_rgba(L, rgba, w, h); }
+/* native.tex_blocks(kind, width, height, bytes, from) -> texture, or nil: a DXT1, DXT3 or DXT5 image (kind 1, 3, 5) whose blocks are in the string
+   after `from` bytes */
+static int l_tex_blocks(lua_State *L) {
+    int kind = luaL_checkinteger(L, 1), w = luaL_checkinteger(L, 2), h = luaL_checkinteger(L, 3), from = luaL_checkinteger(L, 5);
+    size_t len;
+    const char *bytes = luaL_checklstring(L, 4, &len);
+    if ((kind != 1 && kind != 3 && kind != 5) || w < 1 || h < 1 || from < 0 || from + (double)((w + 3) / 4) * ((h + 3) / 4) * DXT_BLOCK(kind) > len) return luaL_error(L, "tex_blocks: bad size");
+    tex_room(L);
+    if (tex_from_blocks(L, kind, w, h, (const unsigned char *)bytes + from)) return 1;
+    tex_collect(L);
+    return tex_from_blocks(L, kind, w, h, (const unsigned char *)bytes + from);
+}
+/* native.tex_mips(tex [, { textures }]): its mipmaps, from the one at half the size on, or made from its pixels */
+static int l_tex_mips(lua_State *L) {
+    Tex *t = luaL_checkudata(L, 1, "balatro.tex");
+    lua_settop(L, 2);
+    if (lua_istable(L, 2)) {
+        for (int i = 1; lua_rawgeti(L, 2, i), !lua_isnil(L, -1); i++) { luaL_checkudata(L, -1, "balatro.tex"); lua_pop(L, 1); }
+        lua_pop(L, 1);
+        mips_link(L, 1);
+        return 0;
+    }
+    lua_pop(L, 1);
+    uint32_t *px = big_alloc(L, (size_t)t->w * t->h * 4);
+    if (!px) return 0;
+    for (int y = 0; y < t->h; y++) for (int x = 0; x < t->w; x++) px[y * t->w + x] = eng_tex_at(t, x, y);
+    mips_make(L, px, t->w, t->h);
+    free(px);
+    return 0;
+}
+/* native.tex_mip_filter(tex, on, sharpness): the mipmaps are used; each 1 of sharpness keeps the image for one halving more */
+static int l_tex_mip_filter(lua_State *L) {
+    Tex *t = luaL_checkudata(L, 1, "balatro.tex");
+    t->mip_scale = lua_toboolean(L, 2) ? powf(4, -(float)luaL_optnumber(L, 3, 0)) : 0;
+    return 0;
+}
 static int l_tex_pixel(lua_State *L) {
     Tex *t = luaL_checkudata(L, 1, "balatro.tex");
     int x = (int)luaL_checknumber(L, 2), y = (int)luaL_checknumber(L, 3);
@@ -285,15 +450,15 @@ static int l_tex_pixel(lua_State *L) {
 static int l_tex_filter(lua_State *L) {
     Tex *t = luaL_checkudata(L, 1, "balatro.tex");
     t->sampler = (t->sampler & ~SMOOTH) | (lua_toboolean(L, 2) ? SMOOTH_MIN : 0) | (lua_toboolean(L, 3) ? SMOOTH_MAG : 0);
+    mips_follow(t);
     return 0;
 }
 /* native.tex_wrap(tex, across, down): 0 clamp, 1 repeat, 2 mirroredrepeat, 3 clampzero */
 static int l_tex_wrap(lua_State *L) {
     Tex *t = luaL_checkudata(L, 1, "balatro.tex");
     t->wrap[0] = luaL_checkinteger(L, 2); t->wrap[1] = luaL_checkinteger(L, 3);
-    t->sampler &= SMOOTH;
-    if (t->tiles && t->ntx == 1 && t->wrap[0] == WRAP_REPEAT && t->w == t->tiles[0].pw) t->sampler |= REPEAT_S;
-    if (t->tiles && t->nty == 1 && t->wrap[1] == WRAP_REPEAT && t->h == t->tiles[0].ph) t->sampler |= REPEAT_T;
+    wrap_flags(t);
+    mips_follow(t);
     return 0;
 }
 
@@ -312,8 +477,10 @@ static unsigned pack_color(lua_State *L, int i) {
 }
 static void bind_tile(const Tile *k, int sampler) {
     if (!tex_mode_on) { sceGuEnable(GU_TEXTURE_2D); tex_mode_on = 1; }
+    gpu_reads = 1;
     if (bound_px != k->px) {
-        if (k->fmt) {
+        if (k->fmt >= FMT_DXT) sceGuTexMode(GU_PSM_DXT1 + k->fmt - FMT_DXT, 0, 0, 0);
+        else if (k->fmt) {
             if (bound_clut != k->clut) { sceGuClutMode(GU_PSM_8888, 0, 0xFF, 0); sceGuClutLoad(k->fmt == 1 ? 32 : 2, k->clut); bound_clut = k->clut; }
             sceGuTexMode(k->fmt == 1 ? GU_PSM_T8 : GU_PSM_T4, 0, 0, k->swz);
         } else sceGuTexMode(GU_PSM_8888, 0, 0, k->swz);
@@ -610,8 +777,7 @@ static void draw_outside(const Tex *t, float sx, float sy, float ex, float ey, c
             emit_quad(k, sampler, a.u0 - k->x0, b.u0 - k->y0, a.u1 - k->x0, b.u1 - k->y0, a.p0, b.p0, a.p1, b.p1, m, col);
     }
 }
-void eng_draw_region(const Tex *t, const float *rect, const float *m, unsigned col) {
-    if (suppress_draw || !t->tiles) return;
+static void draw_region(const Tex *t, const float *rect, const float *m, unsigned col) {
     float sx = rect[0], sy = rect[1], ex = sx + rect[2], ey = sy + rect[3];
     if (sx < 0 || sy < 0 || ex > t->w || ey > t->h) { draw_outside(t, sx, sy, ex, ey, m, col); return; }
     int sampler = sampler_for(t, sx, sy, m);
@@ -622,6 +788,31 @@ void eng_draw_region(const Tex *t, const float *rect, const float *m, unsigned c
         if (ix1 <= ix0 || iy1 <= iy0) continue;
         emit_quad(k, sampler, ix0 - tx0, iy0 - ty0, ix1 - tx0, iy1 - ty0, ix0 - sx, iy0 - sy, ix1 - sx, iy1 - sy, m, col);
     }
+}
+
+/* the level whose pixels are closest in size to those of the screen, along the side where they are the smallest there */
+static const Tex *mip_for(const Tex *t, const float *m) {
+    float det = m[0] * m[3] - m[1] * m[2];
+    if (det == 0) return t;
+    float across = m[3] * m[3] + m[1] * m[1], down = m[0] * m[0] + m[2] * m[2];
+    float texels = (across > down ? across : down) / (det * det) * t->mip_scale;   /* to a pixel, squared */
+    for (float limit = 2; texels > limit && t->mip && t->mip->tiles; limit *= 4) t = t->mip;
+    return t;
+}
+void eng_draw_region(const Tex *t, const float *rect, const float *m, unsigned col) {
+    if (suppress_draw || !t->tiles) return;
+    if (t->mip && t->mip_scale > 0) {
+        const Tex *l = mip_for(t, m);
+        if (l != t) {
+            float kx = (float)l->w / t->w, ky = (float)l->h / t->h, right = rect[0] + rect[2], bottom = rect[1] + rect[3];
+            float part[4] = { rect[0] * kx, rect[1] * ky, rect[2] * kx, rect[3] * ky }, n[6] = { m[0] / kx, m[1] / kx, m[2] / ky, m[3] / ky, m[4], m[5] };
+            if (right == t->w) part[2] = l->w - part[0];
+            if (bottom == t->h) part[3] = l->h - part[1];
+            draw_region(l, part, n, col);
+            return;
+        }
+    }
+    draw_region(t, rect, m, col);
 }
 
 /* native.draw(tex, qx,qy,qw,qh, [x,y,r,sx,sy,ox,oy]) with current matrix+colour */
@@ -854,6 +1045,7 @@ static void gpu_wait(void) {
     flush_batch();
     sceGuFinish();
     sceGuSync(0, 0);
+    gpu_reads = 0;
 }
 static void gpu_go_on(void) {
     sceGuStart(GU_DIRECT, gu_list);
@@ -869,20 +1061,25 @@ int eng_canvas_read(const Tex *t, int x, int y, int w, int h, uint32_t *to) {
     gpu_go_on();
     return 1;
 }
-/* A copy of an image's texture that can be written to, on the stack: 4 bytes per pixel, no palette. 0 and nothing without memory. */
-int eng_tex_unpack(lua_State *L, const Tex *t) {
-    uint32_t *px = malloc((size_t)t->w * t->h * 4);
+/* A copy of the image's texture at stack index `at` that can be written to, on the stack: 4 bytes per pixel, no palette. 0 and nothing without memory. */
+int eng_tex_unpack(lua_State *L, int at) {
+    const Tex *t = lua_touserdata(L, at);
+    uint32_t *px = big_alloc(L, (size_t)t->w * t->h * 4);
     if (!px) return 0;
     for (int y = 0; y < t->h; y++) for (int x = 0; x < t->w; x++) px[y * t->w + x] = eng_tex_at(t, x, y);
     int palette = use_palette;
     use_palette = 0;
-    int ok = tex_from_rgba(L, (unsigned char *)px, t->w, t->h);
+    int ok = image_from_rgba(L, (unsigned char *)px, t->w, t->h);
     use_palette = palette;
     free(px);
     if (!ok) return 0;
     Tex *copy = lua_touserdata(L, -1);
     copy->sampler = t->sampler;
     memcpy(copy->wrap, t->wrap, sizeof copy->wrap);
+    copy->mip = t->mip; copy->mip_scale = t->mip_scale; copy->level = t->level;
+    if (copy->level) stats.images--;
+    lua_getfenv(L, at);   /* which holds the mipmaps */
+    lua_setfenv(L, -2);
     return 1;
 }
 /* Writes w x h pixels into such a texture from (x, y) on. */
@@ -932,6 +1129,7 @@ static int l_end(lua_State *L) {
     if (cur_target) { cur_target = NULL; sceGuDrawBufferList(GU_PSM_8888, (void *)(uintptr_t)screen_draw_off, 512); }
     sceGuFinish(); trace("sync");
     sceGuSync(0, 0);
+    gpu_reads = 0;
     trace("vblank");
     wait_flip();   /* a frame that drew nothing: at most one flip in flight */
     trace("swap");
@@ -1854,7 +2052,7 @@ void engine_gu_init(void) {
 
 int physics_open(lua_State *L);   /* src/physics/love.cpp */
 static const luaL_Reg funcs[] = {
-    {"image_load", l_image_load}, {"image_from_rgba", l_image_from_rgba}, {"tex_filter", l_tex_filter}, {"tex_wrap", l_tex_wrap}, {"color_mask", l_color_mask}, {"tex_pixel", l_tex_pixel}, {"draw", l_draw}, {"draw_mesh", l_draw_mesh}, {"b64encode", l_b64encode}, {"b64decode", l_b64decode}, {"set_color", l_set_color}, {"get_color", l_get_color}, {"stack_methods", l_stack_methods},
+    {"image_load", l_image_load}, {"image_from_rgba", l_image_from_rgba}, {"tex_filter", l_tex_filter}, {"tex_wrap", l_tex_wrap}, {"tex_blocks", l_tex_blocks}, {"tex_mips", l_tex_mips}, {"tex_mip_filter", l_tex_mip_filter}, {"color_mask", l_color_mask}, {"tex_pixel", l_tex_pixel}, {"draw", l_draw}, {"draw_mesh", l_draw_mesh}, {"b64encode", l_b64encode}, {"b64decode", l_b64decode}, {"set_color", l_set_color}, {"get_color", l_get_color}, {"stack_methods", l_stack_methods},
     {"prep_draw", l_prep_draw}, {"origin", l_origin}, {"reset_stack", l_reset_stack}, {"translate", l_translate}, {"scale", l_scale}, {"rotate", l_rotate},
     {"stack_depth", l_stack_depth}, {"shear", l_shear}, {"get_matrix", l_get_matrix}, {"set_matrix", l_set_matrix}, {"mul_matrix", l_mul_matrix}, {"transform_point", l_transform_point}, {"inverse_transform_point", l_inverse_transform_point},
     {"begin_frame", l_begin}, {"clear", l_clear}, {"end_frame", l_end},

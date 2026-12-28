@@ -13,7 +13,7 @@ void eng_count_sprites(int n);                                        /* for nat
 unsigned eng_tex_at(const struct Tex *t, int x, int y);
 int eng_canvas_read(const struct Tex *t, int x, int y, int w, int h, uint32_t *to);   /* 0: not a canvas */
 int eng_tex_new(lua_State *L, unsigned char *rgba, int w, int h);
-int eng_tex_unpack(lua_State *L, const struct Tex *t);                /* a copy that eng_tex_write can write to, or 0 and nothing */
+int eng_tex_unpack(lua_State *L, int at);                /* a copy that eng_tex_write can write to, or 0 and nothing */
 void eng_tex_write(struct Tex *t, int x, int y, int w, int h, const uint32_t *from);
 #ifdef LUAFIELD_H
 struct Tex *eng_tex_of(const Table *object);                          /* sprite.c: the texture of an Image or Canvas, or NULL */

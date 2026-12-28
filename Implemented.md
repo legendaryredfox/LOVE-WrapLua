@@ -130,8 +130,8 @@ integers, so a bare handle would raise on any method call.
 | getPixelWidth / getPixelHeight / getPixelDimensions / getDPIScale | ✓ (`1`) | |
 | getFilter / setFilter | ✓ starts at the default filter | OL: `image.setfilter`; LPP: `Graphics.setImageFilters`; elsewhere tracked |
 | getWrap / setWrap | tracked | no SDK samples outside a quad |
-| getMipmapFilter / setMipmapFilter | no mipmaps (`nil` / no-op) | |
-| getTextureType / getFormat / isCompressed / isReadable / getMipmapCount | `"2d"` / `"rgba8"` / false / true / 1 | |
+| getMipmapFilter / setMipmapFilter | no mipmaps (`nil` / no-op); ✓ on the native PSP backend | |
+| getTextureType / getFormat / isCompressed / isReadable / getMipmapCount | `"2d"` / `"rgba8"` / false / true / 1; the real format and mipmaps on the native PSP backend | |
 | replacePixels | no-op; whole or in part on the native PSP backend | |
 | release | ✓ true once | LPP and 3DS free the texture (`Graphics.freeImage`) |
 
@@ -436,6 +436,11 @@ records its usual emulator and the areas it gets wrong in
   512x512). No other SDK here gives Lua arbitrary vertices.
 - **`love.physics`** exists only on the native PSP backend, where LÖVE's Box2D is part of the engine. Elsewhere it is `nil`.
 - **Not there on any backend**: `love.video`, cube and volume images.
+- **Compressed images** (`love.image.newCompressedData`, `isCompressed`, `newImage`) exist only on the native PSP backend: DDS files, drawn when they hold
+  DXT1, DXT3 or DXT5. ImageMagick writes one with `convert a.png -define dds:compression=dxt5 a.dds`. No KTX, PKM, PVR or ASTC files. The GPU does not
+  fill the low bits of their colours, so white is 248 and full DXT3 alpha 240.
+- **Mipmaps** exist only on the native PSP backend, for images and array images. One level is drawn, the closest: `"linear"` between
+  levels works as `"nearest"`. Not used by a Mesh, and not made for a Canvas. They cost memory: a level with more than 256 colours takes 4 bytes per pixel.
 - **`drawInstanced`** draws the mesh as often as asked, every instance in the same place: telling them apart takes a vertex shader.
 - **BMFont files** (`newFont("font.fnt")`), **`Font:setFallbacks`** and **`love.font`** exist only on the native PSP backend. The pages of a BMFont
   become one image. A font takes up to 8 fallbacks, of its own kind. `GlyphData` comes from stb_truetype, whose edges differ from FreeType's

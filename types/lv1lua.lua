@@ -31,6 +31,10 @@ lv1luaconf = {}
 ---@field imageLayer fun(texture: table, layer: integer): table The image of one layer of an array image; raises LÖVE's error when there is none.
 ---@field quadLayer fun(quad: any): integer The layer a quad shows, 1 for anything else.
 ---@field readBMFont fun(text: string): table The metrics, pages, characters and kerning pairs of a BMFont file (core/bmfont.lua).
+---@field isDDS fun(bytes: string): boolean Whether they are a DDS file with a compressed image (core/compressed.lua).
+---@field newCompressedData fun(bytes: string): love.CompressedImageData The compressed image in a DDS file; raises LÖVE's error for anything else.
+---@field isCompressedData fun(object: any): boolean
+---@field imageLevels? boolean newImage of this backend takes a table of mipmaps.
 ---@field dropFilesystemCache fun() Forgets every cached save-folder answer.
 ---@field saveGraphics fun(): table The love.graphics state push("all") saves (core/savestate.lua).
 ---@field restoreGraphics fun(saved: table)

@@ -267,6 +267,7 @@ function M.image_load(p, bytes)
             if rest:match("^%d+x%d+:") then bytes = head .. rest end   -- one png_encode made
         end
         f:close()
+        if head == "DDS " then bytes = head end
     end
     if bytes then
         local w, h, data = bytes:match("^\137PNG(%d+)x(%d+):(.*)$")
@@ -277,6 +278,18 @@ function M.image_load(p, bytes)
     if px then return { tex = p }, px[1], px[2] end
     return { tex = p }, 32, 16
 end
+-- textures with mipmaps keep them in mips
+function M.tex_blocks(kind, w, h, bytes, from)
+    assert(kind == 1 or kind == 3 or kind == 5, "tex_blocks(1, 3 or 5, ...)")
+    assert(from + math.ceil(w / 4) * math.ceil(h / 4) * (kind == 1 and 8 or 16) <= #bytes, "tex_blocks: bad size")
+    return { tex = "blocks", w = w }
+end
+function M.tex_mips(tex, mips)
+    assert(type(tex) == "table", "tex_mips(texture, mips)")
+    for _, mip in ipairs(mips or {}) do assert(type(mip) == "table", "tex_mips(texture, mips)") end
+    tex.mips = mips or true
+end
+function M.tex_mip_filter(tex, on, sharpness) assert(type(tex) == "table" and type(on) == "boolean" and type(sharpness) == "number", "tex_mip_filter(texture, on, sharpness)") end
 function M.image_from_rgba(w, h, str)
     if #str ~= w * h * 4 then return nil, "bad size" end
     return { tex = "rgba", data = str, w = w }

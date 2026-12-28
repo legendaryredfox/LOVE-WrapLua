@@ -80,6 +80,7 @@ lv1luaconf = { keyconf = "XB", imgscale = false, resscale = false }
 -- tests exercise the same lv1lua.load / loadOnce that modules use on-device —
 -- e.g. data.lua lazily pulling in vendor/sha2 and vendor/LibDeflate.
 dofile("LOVE-WrapLua/core/loader.lua")
+lv1lua.loadOnce("LOVE-WrapLua/core/util.lua")   -- before a suite points dataloc elsewhere, as script.lua does at boot
 
 -- ── love namespace (fresh each load) ─────────────────────────────
 love = {

@@ -1,3 +1,4 @@
+lv1lua.loadOnce('LOVE-WrapLua/core/util.lua')
 love.data = {}
 
 -- Base64 alphabet
@@ -47,6 +48,25 @@ local function tostr(v)
     return tostring(v)
 end
 
+-- The class of an object that holds its bytes as a string in _data.
+local function dataClass(name)
+    local class = lv1lua.util.class(name, 'Data')
+    function class:getString()  return self._data end
+    function class:getSize()    return #self._data end
+    function class:getPointer() return nil end   -- no FFI on consoles
+    class.getFFIPointer = class.getPointer
+    function class:clone()
+        local copy = setmetatable({}, class)
+        for k, v in pairs(self) do copy[k] = v end
+        return copy
+    end
+    return class
+end
+
+-- What compress returns for the container "data": it knows its format.
+local CompressedData = dataClass('CompressedData')
+function CompressedData:getFormat() return self._format end
+
 local box
 
 function love.data.encode(containerType, format, data, linelength)
@@ -92,6 +112,7 @@ function love.data.hash(hashfunc, data)
     return hexdec(sha()[fn](tostr(data)))
 end
 
+local FORMATS = { deflate = true, zlib = true, gzip = true, lz4 = true }
 local _warnedFmt = {}
 local function warnFmt(format)
     if _warnedFmt[format] then return end
@@ -110,53 +131,63 @@ function box(containerType, s)
 end
 
 -- love.data.compress(container, format, rawstring, level)
--- Real DEFLATE/zlib via LibDeflate. LÖVE's 'gzip' and 'lz4' formats have no
+-- The container "data" gives a CompressedData. Real DEFLATE/zlib via LibDeflate. LÖVE's 'gzip' and 'lz4' formats have no
 -- encoder here; they fall back to 'deflate' (round-trips within this wrapper,
 -- but is not byte-compatible with those two desktop formats — see vendor notes).
 function love.data.compress(containerType, format, rawstring, level)
     format = format or 'deflate'
+    if containerType == 'data' then
+        local s = love.data.compress('string', format, rawstring, level)
+        return setmetatable({ _data = s, _format = format }, CompressedData)
+    end
     local D, cfg = deflate(), nil
     if type(level) == 'number' and level >= 1 and level <= 9 then
         cfg = { level = level }
     end
     if format == 'zlib' then
-        return box(containerType, D:CompressZlib(tostr(rawstring), cfg))
+        return (D:CompressZlib(tostr(rawstring), cfg))
+    end
+    if not FORMATS[format] then
+        error(("Invalid compressed data format '%s', expected one of: 'lz4', 'zlib', 'gzip', 'deflate'"):format(tostring(format)), 2)
     end
     if format ~= 'deflate' then warnFmt(format) end
-    return box(containerType, D:CompressDeflate(tostr(rawstring), cfg))
+    return (D:CompressDeflate(tostr(rawstring), cfg))
 end
 
--- love.data.decompress(container, format, data). `format` must match what
+-- love.data.decompress(container, format, data), or (container, compressedData). `format` must match what
 -- compress produced ('zlib' or 'deflate'/'gzip'/'lz4' → deflate here).
 function love.data.decompress(containerType, format, data)
+    if type(format) == 'table' then format, data = format:getFormat(), format end
+    if containerType == 'data' then return love.data.newByteData(love.data.decompress('string', format, tostr(data))) end
     local D = deflate()
     local raw = tostr(data)
     local out = (format == 'zlib') and D:DecompressZlib(raw)
                                     or  D:DecompressDeflate(raw)
-    return box(containerType, out or '')
+    return out or error("Could not decompress zlib/gzip-compressed data.", 2)
 end
 
 -- ByteData object
-local ByteData = {}
-ByteData.__index = ByteData
+local ByteData = dataClass('ByteData')
 
-function love.data.newByteData(size_or_data)
-    local bd = setmetatable({}, ByteData)
-    if type(size_or_data) == 'number' then
-        bd._data = string.rep('\0', size_or_data)
-    else
-        bd._data = tostring(size_or_data)
+-- newByteData(size), or a string or Data [, offset, size]
+function love.data.newByteData(source, offset, size)
+    if type(source) == 'number' then
+        if source <= 0 then error('Data size must be a positive number.', 2) end
+        return setmetatable({ _data = string.rep('\0', source) }, ByteData)
     end
-    return bd
+    local s = tostr(source)
+    if offset then s = s:sub(offset + 1, size and offset + size) end
+    return setmetatable({ _data = s }, ByteData)
 end
 
-function ByteData:getString()    return self._data end
-function ByteData:getSize()      return #self._data end
-function ByteData:getPointer()   return nil end  -- no FFI on consoles
-
+-- A view holds a copy: nothing here writes into a Data after it is made.
+local DataView = dataClass('DataView')
 function love.data.newDataView(data, offset, size)
-    local s = type(data) == 'string' and data or data:getString()
-    return love.data.newByteData(s:sub(offset + 1, offset + size))
+    local s = tostr(data)
+    if offset < 0 or size <= 0 or offset + size > #s then
+        error("Offset and size of Data View must fit within the original Data's size.", 2)
+    end
+    return setmetatable({ _data = s:sub(offset + 1, offset + size) }, DataView)
 end
 
 -- Lua 5.3 and later have string.pack; Lua 5.1 and LuaJIT, which every console runs, use data/pack.lua.

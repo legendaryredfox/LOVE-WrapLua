@@ -112,8 +112,7 @@ end
 
 -- ── RandomGenerator objects ──────────────────────────────────────
 -- The state words are fields of the object, so a backend can put a faster method in the class.
-local RandomGenerator = {}
-RandomGenerator.__index = RandomGenerator
+local RandomGenerator = lv1lua.util.class("RandomGenerator")
 
 function love.math.newRandomGenerator(seed1, seed2)
     return setmetatable(_newState(seed1, seed2), RandomGenerator)

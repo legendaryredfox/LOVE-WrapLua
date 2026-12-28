@@ -11,6 +11,10 @@ void eng_count_sprites(int n);                                        /* for nat
 /* for pixels.c: a pixel of a texture that is not a canvas, 0 outside; and a new texture on the stack, or 0 and nothing */
 unsigned eng_tex_at(const struct Tex *t, int x, int y);
 int eng_tex_new(lua_State *L, unsigned char *rgba, int w, int h);
+#ifdef LUAFIELD_H
+struct Tex *eng_tex_of(const Table *object);                          /* sprite.c: the texture of an Image or Canvas, or NULL */
+void eng_quad_rect(lua_State *L, const Table *quad, int arg, float *rect);   /* sprite.c: its viewport; arg is for the error */
+#endif
 /* for mathobj.c: the current transform times this matrix, or this matrix in its place */
 void eng_transform(const float *m, int replace);
 #endif

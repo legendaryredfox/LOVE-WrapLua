@@ -1,6 +1,6 @@
 -- API the native backend gains from the wrapper's shared modules and from small additions of its own, loaded
 -- after love_psp.lua and shared.lua:
---   SpriteBatch, ParticleSystem (with size, colour and spin curves)    shared core/spritebatch.lua, core/particles.lua
+--   SpriteBatch, ParticleSystem    shared core/spritebatch.lua, core/particles.lua
 --   line style, line join, point size, colour mask, depth mode, wireframe and friends, push("all"),
 --   getStackDepth, getStats
 --   love.event.wait, love.math.getRandomState / setRandomState
@@ -33,6 +33,12 @@ if N.batch_new then
         self._color = r and { r, gr, b, a or 1 } or nil
         N.batch_color(self, r, gr, b, a)
     end
+    function SpriteBatch:setDrawRange(first, count)
+        if first ~= nil and (first < 1 or (count or 0) < 1) then error("Invalid draw range.", 2) end
+        self._first, self._count = first, first and count
+        N.batch_range(self, first or 0, count or 0)
+    end
+    function SpriteBatch:getDrawRange() return self._first, self._count end
     function SpriteBatch:getColor() if self._color then return unpack(self._color, 1, 4) end end
     function SpriteBatch:type() return "SpriteBatch" end
     function SpriteBatch:typeOf(t) return t == "SpriteBatch" or t == "Drawable" or t == "Object" end
@@ -45,120 +51,28 @@ end
 -- ── ParticleSystem ───────────────────────────────────────────────
 -- The shared object keeps the settings; the particles live, move and are drawn in the engine (native/src/particles.c).
 if N.particles_new then
-    local new = g.newParticleSystem
-    local count, emit, update, draw, clear = N.particles_count, N.particles_emit, N.particles_update, N.particles_draw, N.particles_clear
-    function g.newParticleSystem(image, buffer)
-        local ps = new(image, buffer)
-        ps._particles = N.particles_new()
-        ps.getCount, ps.emit, ps.update, ps._draw, ps.reset = count, emit, update, draw, clear
-        return ps
-    end
+    local class = lv1lua.core.ParticleSystem
+    class._storage = N.particles_new
+    class.getCount, class.emit, class.update, class._draw, class._clear =
+        N.particles_count, N.particles_emit, N.particles_update, N.particles_draw, N.particles_clear
 end
 
 -- ── Mesh ─────────────────────────────────────────────────────────
--- Vertices live in one flat table (x, y, u, v, r, g, b, a per vertex) that native.draw_mesh reads directly. Only the
--- default vertex format is supported; a texture must be a single tile (up to 512x512).
+-- The shared object (core/mesh.lua) keeps the vertices in the flat table native.draw_mesh reads. A texture must be a single tile (up to
+-- 512x512).
+lv1lua.load("LOVE-WrapLua/core/mesh.lua")
 local MESH_MODES = { fan = 1, strip = 2, triangles = 3 }
-local Mesh = {}; Mesh.__index = Mesh
-local MESH_DEFAULT = { 0, 0, 0, 0, 1, 1, 1, 1 }
 
-local function isDefaultFormat(f)
-    return type(f[1]) == "table" and f[1][1] == "VertexPosition" and f[1][3] == 2 and f[2] and f[2][1] == "VertexTexCoord"
-        and f[2][3] == 2 and f[3] and f[3][1] == "VertexColor" and f[3][3] == 4 and f[4] == nil
-end
-
-local function writeVertex(flat, i, v)
-    local base = (i - 1) * 8
-    for k = 1, 8 do
-        local x = v[k]
-        if x == nil then x = MESH_DEFAULT[k] end
-        flat[base + k] = x
+local function meshPoints(flat, map, first, last)
+    local list = {}
+    for i = first, last do
+        local at = ((map and map[i] or i) - 1) * 8
+        list[#list + 1] = { flat[at + 1], flat[at + 2], flat[at + 5], flat[at + 6], flat[at + 7], flat[at + 8] }
     end
+    g.points(list)
 end
 
-function g.newMesh(a, b, c, d)
-    local vertices, mode = a, b
-    if type(a) == "table" and type(a[1]) == "table" and type(a[1][1]) == "string" then
-        if not isDefaultFormat(a) then
-            error("love.graphics.newMesh: only the default vertex format (VertexPosition, VertexTexCoord, VertexColor) is supported", 2)
-        end
-        vertices, mode = b, c
-    end
-    mode = mode or "fan"
-    if not MESH_MODES[mode] then error("Invalid mesh draw mode: " .. tostring(mode), 2) end
-    local flat, count = {}, 0
-    if type(vertices) == "number" then
-        count = vertices
-        for i = 1, count do writeVertex(flat, i, MESH_DEFAULT) end
-    elseif type(vertices) == "table" then
-        count = #vertices
-        for i = 1, count do writeVertex(flat, i, vertices[i]) end
-    else
-        error("love.graphics.newMesh: expected a vertex table or a vertex count", 2)
-    end
-    return lv1lua.util.registerDrawObject(setmetatable({ _flat = flat, _n = count, _mode = mode }, Mesh))
-end
-
-function Mesh:type() return "Mesh" end
-function Mesh:typeOf(t) return t == "Mesh" or t == "Drawable" or t == "Object" end
-function Mesh:getVertexCount() return self._n end
-function Mesh:setDrawMode(m)
-    if not MESH_MODES[m] then error("Invalid mesh draw mode: " .. tostring(m), 2) end
-    self._mode = m
-end
-function Mesh:getDrawMode() return self._mode end
-function Mesh:setTexture(t) self._tex = t end
-function Mesh:getTexture() return self._tex end
-function Mesh:setVertex(i, ...)
-    if i < 1 or i > self._n then error("Invalid vertex index: " .. tostring(i), 2) end
-    local v = ...
-    if type(v) ~= "table" then v = { ... } end
-    writeVertex(self._flat, i, v)
-end
-function Mesh:getVertex(i)
-    if i < 1 or i > self._n then error("Invalid vertex index: " .. tostring(i), 2) end
-    local f, base = self._flat, (i - 1) * 8
-    return f[base + 1], f[base + 2], f[base + 3], f[base + 4], f[base + 5], f[base + 6], f[base + 7], f[base + 8]
-end
-function Mesh:setVertices(list, start)
-    start = start or 1
-    if start < 1 or start + #list - 1 > self._n then error("Too many vertices for this Mesh", 2) end
-    for i = 1, #list do writeVertex(self._flat, start + i - 1, list[i]) end
-end
-function Mesh:getVertices()
-    local out = {}
-    for i = 1, self._n do out[i] = { self:getVertex(i) } end
-    return out
-end
-function Mesh:setVertexMap(map, ...)
-    if map == nil then self._map = nil; return end
-    if type(map) ~= "table" then map = { map, ... } end
-    local copy = {}
-    for i = 1, #map do
-        local vi = map[i]
-        if vi < 1 or vi > self._n then error("Invalid vertex map value: " .. tostring(vi), 2) end
-        copy[i] = vi
-    end
-    self._map = copy
-end
-function Mesh:getVertexMap()
-    if not self._map then return nil end
-    local out = {}
-    for i = 1, #self._map do out[i] = self._map[i] end
-    return out
-end
-function Mesh:setDrawRange(min, count)
-    if min == nil then self._min, self._count = nil, nil; return end
-    self._min, self._count = min, count
-end
-function Mesh:getDrawRange() return self._min, self._count end
-function Mesh:setAttributeEnabled() end
-function Mesh:isAttributeEnabled() return true end
-function Mesh:attachAttribute() end
-function Mesh:detachAttribute() end
-function Mesh:flush() end
-function Mesh:release() self._flat = {}; self._n = 0; return true end
-function Mesh:_draw(...)
+function lv1lua.core.Mesh:_draw(...)
     local tex = self._tex
     if tex ~= nil then
         if tex._null then return end
@@ -169,7 +83,8 @@ function Mesh:_draw(...)
     local first, last = 1, total
     if self._min then first = self._min; last = math.min(total, first + (self._count or total) - 1) end
     g.push(); N.place(...)
-    N.draw_mesh(tex, self._flat, MESH_MODES[self._mode], map, first, last)
+    if self._mode == "points" then meshPoints(self._flat, map, first, last)
+    else N.draw_mesh(tex, self._flat, MESH_MODES[self._mode], map, first, last) end
     g.pop()
 end
 
@@ -248,6 +163,12 @@ do
     end
 end
 
+-- ── graphics and image functions with one answer here ────────────
+local mipmapFilter, mipmapSharpness = "linear", 0
+function g.setDefaultMipmapFilter(filter, sharpness) mipmapFilter, mipmapSharpness = filter, sharpness or 0 end
+function g.getDefaultMipmapFilter() return mipmapFilter, mipmapSharpness end
+function love.image.isCompressed() return false end
+
 -- ── stubs a game may probe ───────────────────────────────────────
 local w = love.window
 for _, name in ipairs({ "close", "maximize", "restore", "requestAttention", "setPosition", "setDisplaySleepEnabled" }) do
@@ -260,6 +181,7 @@ w.isMinimized = w.isMinimized or function() return false end
 w.isDisplaySleepEnabled = w.isDisplaySleepEnabled or function() return false end
 w.getDisplayName = w.getDisplayName or function() return "PSP" end
 w.getDisplayOrientation = w.getDisplayOrientation or function() return "landscape" end
+w.getNativeDPIScale = w.getNativeDPIScale or function() return 1 end
 w.getIcon = w.getIcon or function() return nil end
 
 local m = love.mouse
@@ -273,6 +195,7 @@ love.touch.getPressure = love.touch.getPressure or function() return 0 end
 
 local a = love.audio
 for _, name in ipairs({ "getActiveEffects", "setEffect", "setMixWithSystem" }) do a[name] = a[name] or noop end
+a.getSourceCount = a.getActiveSourceCount
 a.getEffect = a.getEffect or function() return nil end
 a.getDopplerScale = a.getDopplerScale or function() return 1 end
 a.getMaxSceneEffects = a.getMaxSceneEffects or function() return 0 end

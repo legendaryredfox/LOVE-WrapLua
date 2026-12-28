@@ -27,6 +27,9 @@ lv1luaconf = {}
 ---@field saveGraphics fun(): table The love.graphics state push("all") saves (core/savestate.lua).
 ---@field restoreGraphics fun(saved: table)
 ---@field closeOpenFiles fun() Closes every newFile handle still open (love.event.quit).
+---@field ParticleSystem table The class of particle systems (core/particles.lua); a backend may replace its emit, update, getCount, _clear and _draw.
+---@field Mesh table The class of meshes (core/mesh.lua); a backend that draws them sets its _draw.
+---@field placeSources fun(Source: table) Adds the settings of a Source no backend plays to a class (core/sourceplace.lua).
 
 ---@class lv1lua.Gfx
 ---@field transform table The software transform stack (core/transform.lua).
@@ -74,7 +77,7 @@ lv1luaconf = {}
 ---@field current table Active graphics state: font, color, colorRGBA, bgcolor, canvas, blendMode.
 ---@field gfx lv1lua.Gfx
 ---@field core lv1lua.Core
----@field util table
+---@field util table core/util.lua; util.class(name, ...) makes a class with type, typeOf and release.
 ---@field fileio? lv1lua.FileIO File seam (3DS rebinds io; the native PSP backend answers through its C calls).
 ---@field threadHooks? lv1lua.ThreadHooks Backend hooks love.thread reads when a thread starts.
 ---@field noisePermutation? integer[] The table of love.math.noise, entries 0 to 511, for a backend that computes the noise itself.

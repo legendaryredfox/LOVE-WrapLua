@@ -74,6 +74,8 @@ local done, err = xpcall(function()
     dofile("shared.lua")
     dofile("extras.lua")
     real.begin_frame()
+    particle_cases = dofile("particle_cases.lua")
+    object_cases = dofile("object_cases.lua")
     dofile("cases.lua")
 end, function(e) return debug.traceback(tostring(e), 2) end)
 if not done then out("CRASH " .. tostring(err)) end

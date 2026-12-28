@@ -1,4 +1,4 @@
--- love.math: polygon and curve helpers.
+-- love.math: polygon helpers.
 
 function love.math.isConvex(vertices)
     local n = #vertices / 2
@@ -78,43 +78,4 @@ function love.math.triangulate(polygon)
         triangles[#triangles+1] = {a[1],a[2], b[1],b[2], c[1],c[2]}
     end
     return triangles
-end
-
--- De Casteljau evaluation; no subdivision caching, so render() is O(2^depth).
-function love.math.newBezierCurve(...)
-    local pts = type(select(1,...)) == 'table' and select(1,...) or {...}
-    local curve = {}
-    curve._pts = pts
-    function curve:evaluate(t)
-        local p = {}
-        for i = 1, #self._pts do p[i] = self._pts[i] end
-        local n = #p / 2
-        for step = 1, n-1 do
-            for i = 1, (n - step) * 2, 2 do
-                p[i]   = p[i]   + t * (p[i+2] - p[i])
-                p[i+1] = p[i+1] + t * (p[i+3] - p[i+1])
-            end
-        end
-        return p[1], p[2]
-    end
-    function curve:render(depth)
-        depth = depth or 5
-        local res = {}
-        local steps = 2^depth
-        for i = 0, steps do
-            local x, y = self:evaluate(i / steps)
-            res[#res+1] = x; res[#res+1] = y
-        end
-        return res
-    end
-    function curve:getControlPoint(i)
-        return self._pts[(i-1)*2+1], self._pts[(i-1)*2+2]
-    end
-    function curve:getControlPointCount()
-        return #self._pts / 2
-    end
-    function curve:getDegree()
-        return #self._pts / 2 - 1
-    end
-    return curve
 end

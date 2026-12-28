@@ -1063,8 +1063,8 @@ describe("api added by extras.lua", function()
     end)
     it("a ParticleSystem emits at its rate, stops at its buffer, resets and draws with every curve", function()
         local ps = g.newParticleSystem(g.newImage("pic.png"), 100)
-        ps:setParticleLifetime(1, 2); ps:setEmissionRate(10); ps:update(1); eq(ps:getCount(), 0)
-        ps:start(); ps:update(0.25); eq(ps:getCount(), 2); ps:update(0.25); eq(ps:getCount(), 5)
+        ps:pause(); ps:setParticleLifetime(1, 2); ps:setEmissionRate(10); ps:update(1); eq(ps:getCount(), 0)
+        ps:start(); ps:update(0.25); eq(ps:getCount(), 2); ps:update(0.3); eq(ps:getCount(), 5)
         ps:emit(500); eq(ps:getCount(), 100); ps:stop(); ps:update(0.1); eq(ps:getCount(), 100)
         ps:setSizes(1, 2, 0); ps:setColors(1, 1, 1, 1, 0, 0, 0, 0); ps:setSizeVariation(1); ps:setRotation(1, 2); ps:setSpin(1)
         local d = g.getStackDepth(); g.setColor(0.5, 1, 1, 1); N.draw_calls(); g.draw(ps, 5, 5, 1, 2, 2); eq(N.draw_calls(), 100)
@@ -1099,6 +1099,64 @@ describe("api added by extras.lua", function()
     end)
 end)
 
+describe("objects", function()
+    local g = love.graphics
+    object_cases({
+        it = it, source = love.audio.newSource("tone.mp3"), zip = N.PICTURES and { "zlib", "gzip", "deflate", "lz4" },
+        image = function(w, h) return g.newImage(love.image.newImageData(w, h)) end,
+        drawn = function(fn) N.draw_calls(); fn(); return N.draw_calls() end,
+    })
+    it("the space between two characters", function()
+        local f = g.newFont(12)
+        eq(f:getKerning("a", "b"), f:getWidth("ab") - f:getWidth("a") - f:getWidth("b")); eq(f:getKerning(97, 98), f:getKerning("a", "b"))
+    end)
+    it("functions with one answer here", function()
+        eq(g.getDefaultMipmapFilter(), "linear"); g.setDefaultMipmapFilter("nearest", 1); eq(select(2, g.getDefaultMipmapFilter()), 1); g.setDefaultMipmapFilter("linear")
+        eq(love.image.isCompressed("pic.png"), false); eq(love.window.getNativeDPIScale(), 1); eq(love.audio.getSourceCount(), love.audio.getActiveSourceCount())
+        eq(love.image.newImageData(4, 2):getSize(), 32)
+    end)
+end)
+
+describe("ParticleSystem", function()
+    local g = love.graphics
+    local env = { it = it, pixels = N.PICTURES }
+    function env.image(w, h)
+        local d = love.image.newImageData(w, h)
+        d:mapPixel(function(x) if w > 8 and w < 40 and x >= w / 2 then return 0, 1, 0, 1 end return 1, 1, 1, 1 end)
+        local img = g.newImage(d); img:setFilter("nearest", "nearest")
+        return img
+    end
+    if N.PICTURES then
+        local dark = ("\0\0\0\255"):rep(128)
+        function env.see(ps, ...)
+            local args, n, color = { ... }, select("#", ...), { g.getColor() }
+            picture(function() g.setColor(color); g.draw(ps, unpack(args, 1, n)) end)
+            g.setColor(color)
+            local px, b = N.screen_rgba(), nil
+            for y = 0, 127 do
+                local line = px:sub(y * 1920 + 1, y * 1920 + 512)
+                if line ~= dark then
+                    for x = 0, 127 do
+                        local r, gg, bb = line:byte(x * 4 + 1, x * 4 + 3)
+                        if r + gg + bb > 0 then
+                            b = b or { x, y, x + 1, y + 1 }
+                            b[1], b[3], b[4] = math.min(b[1], x), math.max(b[3], x + 1), y + 1
+                        end
+                    end
+                end
+            end
+            if b then
+                local at = math.floor((b[2] + b[4]) / 2) * 1920 + math.floor((b[1] + b[3]) / 2) * 4
+                for k = 1, 3 do b[4 + k] = px:byte(at + k) / 255 end
+            end
+            return b
+        end
+    else
+        env.see = particle_draws
+    end
+    particle_cases(env)
+end)
+
 describe("Mesh", function()
     local g = love.graphics
     local function tri() return g.newMesh({ { 0, 0, 0, 0, 1, 0, 0, 1 }, { 10, 0, 1, 0, 0, 1, 0, 1 }, { 0, 10, 0, 1 } }, "triangles") end
@@ -1109,11 +1167,11 @@ describe("Mesh", function()
         eq(x, 0); eq(y, 10); eq(u, 0); eq(v, 1); eq(r, 1); eq(gg, 1); eq(b, 1); eq(a, 1)
         eq(m:type(), "Mesh"); ok(m:typeOf("Mesh")); ok(m:typeOf("Drawable"))
     end)
-    it("newMesh(count) makes white vertices at the origin and the default mode is fan", function()
+    it("newMesh(count) makes empty vertices at the origin and the default mode is fan", function()
         local m = g.newMesh(4)
         eq(m:getVertexCount(), 4); eq(m:getDrawMode(), "fan")
         local x, y, u, v, r, gg, b, a = m:getVertex(2)
-        eq(x, 0); eq(y, 0); eq(r, 1); eq(a, 1)
+        eq(x, 0); eq(y, 0); eq(r, 0); eq(a, 0)
     end)
     it("an unknown draw mode raises", function()
         ok(not pcall(g.newMesh, 3, "quads"))
@@ -1163,8 +1221,9 @@ describe("Mesh", function()
         N.reset(); g.draw(m, 10, 20, 0, 2, 2); eq(N.count("draw_mesh"), 1)
         local x, y = g.transformPoint(0, 0); eq(x, 3); eq(y, 4); eq(g.getStackDepth(), depth + 1); g.pop()
     end)
-    it("a vertex format other than the default raises", function()
-        ok(not pcall(g.newMesh, { { "VertexPosition", "float", 3 } }, 3))
+    it("points, one for each vertex of the range", function()
+        local m = g.newMesh({ { 1, 2, 0, 0, 1, 0, 0 }, { 3, 4 }, { 5, 6 } }, "points"); m:setDrawRange(2, 9)
+        N.reset(); g.draw(m); eq(N.count("draw_mesh"), 0); eq(N.count("points"), 1)
     end)
 end)
 

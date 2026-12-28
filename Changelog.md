@@ -37,6 +37,18 @@ Balatro on the native backend boots and plays a hand on a PSP-3000. Results and 
 - Native PSP backend: numbers become text in C with integer arithmetic (`native/src/numstr.c`), for `tostring`, `..` and
   `string.format("%.Nf")`. In PPSSPP one takes 4 to 7 us instead of 31 to 33, with the same digits. A tree with the older Lua patch
   has to delete `native/third_party/lua-5.1.5` once; the build says so.
+- `ParticleSystem` has every method of LÖVE 11, on every backend: emission areas, radial, tangential and linear acceleration, damping, quads,
+  offsets, relative rotation, insert mode, `moveTo`, `clone`, `pause` and the getters. **Defaults changed to LÖVE's**: a system starts active, with speed 0
+  and centred on its image, and `emit` does nothing on a stopped one. Updating a particle costs 0.2 us instead of 0.4 on the native PSP backend.
+- Native PSP backend: `love.data.compress` and `decompress` know `gzip`, `deflate` and `lz4` in C (`native/src/zip.c`), and desktop LÖVE reads the
+  result. Data compressed with `deflate` came back empty with single precision numbers, and `gzip` and `lz4` were deflate under another name.
+- `love.data.compress("data", ...)` returns a CompressedData and `decompress` takes one. An unknown format and damaged data raise, as in LÖVE.
+- `Mesh` takes any vertex format, `setVertexAttribute`, `attachAttribute`, `setAttributeEnabled`, draw ranges and the mode `"points"`. A mesh made
+  from a vertex count starts with every number at 0, as in LÖVE. Only the native PSP backend draws it.
+- `BezierCurve` has every method of LÖVE 11 and renders the same points; `Transform:inverse`; `SpriteBatch:setDrawRange` and `getDrawRange`.
+- The settings of a `Source` no console plays (position, cone, rolloff, volume limits, filter and others) are kept and read back.
+- Every object of the wrapper answers `type`, `typeOf` and `release`. New: `File:getExtension`, `clone` of Data objects, `Font:getKerning` on the native
+  PSP backend, `Joystick:getGUID`, `getDeviceInfo` and `getConnectedIndex`.
 - Native PSP backend: image fonts, the pixels of an `ImageData` and `love.math.noise` are C (`native/src/engine.c`, `pixels.c`, `noise.c`).
   In PPSSPP a line of 19 characters in an image font costs 13 us instead of 358, a wrapped paragraph 0.40 ms instead of 14.1, `mapPixel` over
   32x32 pixels 2.5 ms instead of 34.5, `newImage` of those 0.19 ms instead of 5.8, a value of `noise` 3 us instead of 46. An `ImageData` takes 4

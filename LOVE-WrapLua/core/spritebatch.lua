@@ -52,13 +52,27 @@ function love.graphics.newSpriteBatch(image, maxsprites, usage)
     end
     function sb:getColor() if self._color then return unpack(self._color, 1, 4) end end
     function sb:attachAttribute() end
+    function sb:getTexture() return image end
+    function sb:setTexture(texture) image = texture; self._image = texture end
+    function sb:getBufferSize() return self._maxsprites end
+    -- draws only `n` sprites from the one with this index on; without arguments, all of them
+    function sb:setDrawRange(first, n)
+        if first ~= nil and (first < 1 or (n or 0) < 1) then error("Invalid draw range.", 2) end
+        self._first, self._count = first, first and n
+    end
+    function sb:getDrawRange() return self._first, self._count end
+    function sb:type() return "SpriteBatch" end
+    function sb:typeOf(t) return t == "SpriteBatch" or t == "Drawable" or t == "Object" end
+    function sb:release() self:clear(); return true end
     local function replay()
         local lg = love.graphics
         local draw = lg.draw
         local qs, xs, ys, rs, sxs, sys, oxs, oys = qs, xs, ys, rs, sxs, sys, oxs, oys
         local br, bg, bb, ba
         if colored then br, bg, bb, ba = lg.getColor() end
-        for i = 1, count do
+        local first, last = sb._first or 1, count
+        if sb._count then last = math.min(count, first + sb._count - 1) end
+        for i = first, last do
             if colored then
                 local c = cs[i]
                 if c then lg.setColor(br * c[1], bg * c[2], bb * c[3], ba * c[4]) else lg.setColor(br, bg, bb, ba) end

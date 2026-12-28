@@ -56,6 +56,19 @@ function util.resetWarnings()
     _warned = {}
 end
 
+-- The class table of a LÖVE object: a metatable with its own __index and the methods of love.Object. The names after the first are
+-- the types it also is, apart from Object.
+function util.class(name, ...)
+    local is = { [name] = true, Object = true }
+    for _, parent in ipairs({ ... }) do is[parent] = true end
+    local class = {}
+    class.__index = class
+    function class:type() return name end
+    function class:typeOf(t) return is[t] == true end
+    function class:release() return true end
+    return class
+end
+
 -- Drawables written in Lua (SpriteBatch, Text, Mesh, ParticleSystem) replay
 -- themselves through love.graphics.draw instead of hitting a native blit. Each
 -- backend's draw has to tell them apart from a native image, and probing for a

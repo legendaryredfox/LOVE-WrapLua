@@ -9,7 +9,7 @@
  * of those objects, and other(object, ...) draws anything else, a Text without glyphs of its own included.
  * native.batch_new() returns the storage of a batch. The rest take the batch object, a table that holds it in _batch and the
  * texture's object in _image: batch_add(sb, [quad,] x, y, r, sx, sy, ox, oy) -> index, batch_set(sb, index, ...),
- * batch_clear(sb), batch_count(sb), batch_color(sb [, r, g, b, a]), batch_draw(sb, x, y, r, sx, sy, ox, oy), batch_release(sb).
+ * batch_clear(sb), batch_count(sb), batch_color(sb [, r, g, b, a]), batch_range(sb, first, count) with 0 for all, batch_draw(sb, x, y, r, sx, sy, ox, oy), batch_release(sb).
  * native.draw_calls() returns the sprites drawn since the last call, those of a batch or a ParticleSystem included. */
 #define LUA_CORE
 #include <stdlib.h>
@@ -24,11 +24,11 @@ static const char *const key_names[K_COUNT] = { "_tex", "x", "y", "w", "h", "_ba
 static TString *K[K_COUNT];
 
 static const Table *tex_meta, *batch_meta;
-static struct Tex *tex_of(const Table *object) {
+struct Tex *eng_tex_of(const Table *object) {
     const TValue *v = field(object, K[K_tex]);
     return ttisuserdata(v) && uvalue(v)->metatable == tex_meta ? (struct Tex *)(rawuvalue(v) + 1) : NULL;
 }
-static void rect_of(lua_State *L, const Table *object, int arg, float *r) {
+void eng_quad_rect(lua_State *L, const Table *object, int arg, float *r) {
     for (int i = 0; i < 4; i++) {
         const TValue *v = field(object, K[K_x + i]);
         if (!ttisnumber(v)) luaL_argerror(L, arg, "a quad without a numeric viewport");
@@ -49,10 +49,10 @@ static int draw_any(lua_State *L) {
         if (canvas || mt == hvalue(&curr_func(L)->c.upvalue[0])) {
             const TValue *q = arg_at(L, 2);
             int quad = ttistable(q) && hvalue(q)->metatable == hvalue(&curr_func(L)->c.upvalue[2]);
-            struct Tex *t = tex_of(object);
+            struct Tex *t = eng_tex_of(object);
             float r[4] = { 0, 0, 0, 0 };
             if (!t) return canvas ? 0 : luaL_argerror(L, 1, "an image without a texture");   /* a canvas that got no memory draws nothing */
-            if (quad) rect_of(L, hvalue(q), 2, r);
+            if (quad) eng_quad_rect(L, hvalue(q), 2, r);
             else eng_tex_size(t, &r[2], &r[3]);
             float m[6];
             eng_place(L, quad ? 3 : 2, m);
@@ -79,7 +79,7 @@ static int l_draw_object(lua_State *L) {
 
 /* ---- SpriteBatch */
 typedef struct { float rect[4], m[6], color[4]; int whole, colored; } Sprite;   /* whole: the texture's full size when it is drawn */
-typedef struct { Sprite *s; int n, cap; float color[4]; int colored; } Batch;
+typedef struct { Sprite *s; int n, cap; float color[4]; int colored, first, count; } Batch;   /* first 0: draw every sprite */
 
 static int l_batch_new(lua_State *L) {
     Batch *b = lua_newuserdata(L, sizeof(Batch));
@@ -103,7 +103,7 @@ static Batch *batch_arg(lua_State *L) {
 static void sprite_from(lua_State *L, const Batch *b, int i, Sprite *s) {
     const TValue *q = arg_at(L, i);
     s->whole = !ttistable(q) || ttisnil(field(hvalue(q), K[K_x]));   /* a table without x is a Transform */
-    if (!s->whole) rect_of(L, hvalue(q), i++, s->rect);
+    if (!s->whole) eng_quad_rect(L, hvalue(q), i++, s->rect);
     eng_local(L, i, s->m);
     s->colored = b->colored;
     memcpy(s->color, b->color, sizeof s->color);
@@ -148,17 +148,23 @@ static int l_batch_color(lua_State *L) {
     for (int i = 0; b->colored && i < 4; i++) b->color[i] = (float)(i == 3 ? luaL_optnumber(L, 5, 1) : luaL_checknumber(L, 2 + i));
     return 0;
 }
+static int l_batch_range(lua_State *L) {
+    Batch *b = batch_arg(L);
+    b->first = luaL_checkinteger(L, 2); b->count = luaL_checkinteger(L, 3);
+    return 0;
+}
 static int l_batch_draw(lua_State *L) {
     Batch *b = batch_arg(L);
     const TValue *image = field(hvalue(L->base), K[K_image]);
-    struct Tex *t = ttistable(image) ? tex_of(hvalue(image)) : NULL;
+    struct Tex *t = ttistable(image) ? eng_tex_of(hvalue(image)) : NULL;
     if (!t) return 0;
     float at[6], full[4] = { 0, 0, 0, 0 };
     eng_place(L, 2, at);
     eng_tex_size(t, &full[2], &full[3]);
     unsigned plain = eng_color(1, 1, 1, 1);
-    calls += b->n;
-    for (int i = 0; i < b->n; i++) {
+    int from = b->first > 0 ? b->first - 1 : 0, to = b->first > 0 && b->count < b->n - from ? from + b->count : b->n;
+    if (to > from) calls += to - from;
+    for (int i = from; i < to; i++) {
         const Sprite *s = &b->s[i];
         const float *l = s->m;
         float m[6] = { at[0] * l[0] + at[2] * l[1], at[1] * l[0] + at[3] * l[1], at[0] * l[2] + at[2] * l[3], at[1] * l[2] + at[3] * l[3],
@@ -170,7 +176,7 @@ static int l_batch_draw(lua_State *L) {
 
 static const luaL_Reg funcs[] = {
     {"draw_object", l_draw_object}, {"draw_calls", l_draw_calls}, {"batch_new", l_batch_new}, {"batch_add", l_batch_add}, {"batch_set", l_batch_set},
-    {"batch_clear", l_batch_clear}, {"batch_release", l_batch_release}, {"batch_count", l_batch_count}, {"batch_color", l_batch_color}, {"batch_draw", l_batch_draw}, {NULL, NULL}
+    {"batch_clear", l_batch_clear}, {"batch_release", l_batch_release}, {"batch_count", l_batch_count}, {"batch_color", l_batch_color}, {"batch_range", l_batch_range}, {"batch_draw", l_batch_draw}, {NULL, NULL}
 };
 /* with the module table on top of the stack, after "balatro.tex" exists */
 void sprite_register(lua_State *L) {

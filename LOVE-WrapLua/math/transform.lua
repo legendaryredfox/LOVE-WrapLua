@@ -5,8 +5,7 @@
 
 local _unpack = table.unpack or unpack
 
-local Transform = {}
-Transform.__index = Transform
+local Transform = lv1lua.util.class("Transform")
 
 function love.math.newTransform(x, y, angle, sx, sy, ox, oy, kx, ky)
     local t = setmetatable({}, Transform)
@@ -109,6 +108,17 @@ function Transform:inverseTransformPoint(x, y)
     local ix = (m[5]*(x-m[7]) - m[4]*(y-m[8])) / det
     local iy = (m[1]*(y-m[8]) - m[2]*(x-m[7])) / det
     return ix, iy
+end
+
+-- the Transform that undoes this one; that of a flat one is the unit
+function Transform:inverse()
+    local m, t = self._m, love.math.newTransform()
+    local det, i = m[1]*m[5] - m[2]*m[4], t._m
+    if det ~= 0 then
+        i[1], i[2], i[4], i[5] = m[5]/det, -m[2]/det, -m[4]/det, m[1]/det
+        i[7], i[8] = -(i[1]*m[7] + i[4]*m[8]), -(i[2]*m[7] + i[5]*m[8])
+    end
+    return t
 end
 
 function Transform:getMatrix()

@@ -66,6 +66,7 @@ native/               C engine for the native PSP backend (src/, Makefile, Lua 5
                       src/text.c: print, printf, Text objects and coloured text, glyphs placed once and drawn many times.
                       src/pixels.c: the pixels of an ImageData. src/noise.c: love.math.noise. src/mathobj.c: hot methods of Transform and RandomGenerator. src/luafield.h: table fields without the API.
                       src/particles.c: the particles of a ParticleSystem (settings stay in core/particles.lua).
+                      src/zip.c: love.data.compress and decompress, all four formats.
 tools/lovepsp.lua     Dev steps in Lua: build the EBOOT, package a game, print a directory manifest, diff two screenshots.
 tests/                See "Running the tests".
 LOVE-WrapLua/
@@ -76,12 +77,12 @@ LOVE-WrapLua/
                       textwrap, font (face cache over gfx.fontHooks), text (printf), image,
                       savestate (what push("all") saves), state (colour/line/blend/filter/stencil), primitives (over 4 prim hooks),
                       polyfill (even-odd fill), texinset, objects (Canvas/Shader/SpriteBatch/Text),
-                      particles, mesh (stub), audio (over lv1lua.audio.hooks), capabilities,
+                      particles, mesh (data only; the native PSP backend draws it), audio (over lv1lua.audio.hooks), sourceplace, capabilities,
                       input (key edges/repeat/joystick), timestep (fixed step, stats, clock),
                       runtime (platform detect, screen size, love namespace), config (conf.lua,
                       lv1luaconf, buttons), modules (loads backend + shared), require (into game/),
                       callbacks (key-to-gamepad bridge).
-  math.lua -> math/{random,noise,transform,geometry,color}.lua   shared, pure Lua
+  math.lua -> math/{random,noise,transform,geometry,bezier,color}.lua   shared, pure Lua
   filesystem.lua, data.lua (+vendor/), window.lua (always fullscreen), joystick.lua,
   system.lua (guarded SDK probes), love-functions/thread.lua (coroutine threads + channels)
   vendor/             sha2.lua, LibDeflate.lua (see vendor/README.md)
@@ -240,6 +241,9 @@ calls `tests/native_psp/recorded.lua` lists and skips cases that need a mock-onl
 clock, the canvas pool). Run it after changing `love_psp.lua`, `psp_ffi.lua` or the engine; write cases that hold on
 both (no mock-only values such as its font metric or exact doubles: the default EBOOT runs single precision numbers).
 
+`tests/native_psp/particle_cases.lua` and `object_cases.lua` hold cases that also pass on desktop LÖVE 11.5; `particles_test.lua` and
+`object_methods_test.lua` run them on every Lua backend, `cases.lua` on the native one. Check a new case with desktop LÖVE first.
+
 `lua tests/native_psp/bench.lua [EBOOT.PBP] [game_dir]` runs `tests/games/bench` in PPSSPP and prints what each kind of drawing
 costs in plain LÖVE code (sprites, tile maps, particles, text, shapes), in 13 seconds: the cases are split over `BENCH_JOBS` emulators. Judge engine work with it. `tests/games/sprites` draws one
 scene with every way of placing a sprite and saves `sprites.png`; `tests/games/shapes` does it for shapes, wrapped text and particles, `tests/games/text` for text, `tests/games/imagefont` and `tests/games/imagedata` for those: compare the pictures of two engines with `lovepsp.lua pngdiff`,
@@ -298,7 +302,7 @@ assertions run on PUC Lua only: LuaJIT counts trace memory in `collectgarbage("c
 | Feature | Status |
 |---|---|
 | Canvas | Stub: `renderTo(fn)` draws to the screen, drawing the Canvas does nothing (`canvas=false`) |
-| Shader / Mesh | Shader is a stub everywhere. Mesh is a stub except on the native PSP backend, where `native.draw_mesh` draws it (default vertex format, single-tile textures) |
+| Shader / Mesh | Shader is a stub everywhere. Mesh keeps its data everywhere and is drawn only on the native PSP backend, through `native.draw_mesh` (position, texture coordinates, colour; single-tile textures) |
 | Rotation in the stack | Turns what is drawn, not later positions |
 | Shear | Exact for shapes, lines and points; images and text only move |
 | OneLua draws | Scaled / mirrored copy per sheet; a rotated quad turns the whole copy; quads tint alpha only |

@@ -521,6 +521,7 @@ function g.newFont(path, size)
     if not nf then error("TrueType Font loading error: " .. tostring(asc) .. " (" .. name .. ")", 2) end
     return filtered(setmetatable({ _f = nf, size = size, asc = asc, desc = desc, lh = lh, lineheight = 1 }, Font))
 end
+lv1lua.nativeFont = { wrap = function(fields) return filtered(setmetatable(fields, Font)) end, source = file_source, newFont = g.newFont }
 function g.setFont(f) cur_font = f; N.print_font(f and f._f) end
 function g.setNewFont(path, size) g.setFont(g.newFont(path, size)); return cur_font end
 function g.getFont()
@@ -545,14 +546,19 @@ function g.newImageFont(src, glyphs, extra)
 end
 -- The engine measures strings and numbers itself (native/src/text.c).
 Font.getWidth = N.font_width_method(function(self, text) return N.font_width(self._f, plain(text)) end)
-function Font:getHeight() return floor(self.asc - self.desc + 0.5) end
+function Font:getHeight() return self.height or floor(self.asc - self.desc + 0.5) end
 function Font:getAscent() return self.asc end
 function Font:getDescent() return self.desc end
 function Font:getBaseline() return self.asc end
 function Font:getLineHeight() return self.lineheight end
 function Font:setLineHeight(h) self.lineheight = h; N.font_line_height(self._f, h) end
-function Font:hasGlyphs(text)
-    return N.font_has(self._f, plain(text))
+-- each argument is a string or the number of a character
+function Font:hasGlyphs(...)
+    for i = 1, select("#", ...) do
+        local text = select(i, ...)
+        if not N.font_has(self._f, type(text) == "number" and love.utf8.char(text) or plain(text)) then return false end
+    end
+    return true
 end
 -- Text is made of glyphs of the size it is drawn at, so the filter shows where it is turned or stretched, and "nearest" where it is
 -- drawn larger than the font.
@@ -563,7 +569,16 @@ function Font:setFilter(...)
 end
 function Font:getFilter() return self.min, self.mag, self.anisotropy end
 function Font:getDPIScale() return 1 end
-function Font:setFallbacks() end
+-- Characters the font lacks come from these fonts, in this order.
+function Font:setFallbacks(...)
+    local list = { ... }
+    for i, font in ipairs(list) do
+        if (font._img == nil) ~= (self._img == nil) then error("Font fallbacks must be of the same font type.", 2) end
+        list[i] = font._f
+    end
+    N.font_fallbacks(self._f, list)
+    self._fallbacks = { ... }
+end
 -- the space a pair of characters gets beyond their widths; characters may be numbers, as in LÖVE
 function Font:getKerning(a, b)
     if type(a) == "number" then a = love.utf8.char(a) end
@@ -581,7 +596,7 @@ end
 -- `items` lists what was added: setFont lays it out again.
 function g.newText(font, text)
     local glyphs, w, lines = N.text_new(font._f, text)
-    return setmetatable({ font = font, _text = glyphs, only = text, w = w or 0, h = lines and floor(font.asc - font.desc + 0.5) * lines or 0 }, Text)
+    return setmetatable({ font = font, _text = glyphs, only = text, w = w or 0, h = lines and font:getHeight() * lines or 0 }, Text)
 end
 g.newTextBatch = g.newText
 local function place(self, text, limit, align, ...)

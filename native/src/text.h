@@ -6,6 +6,7 @@ struct Glyph;
 typedef struct { const struct Glyph *g; int cp; float x, y; } GlyphAt;   /* a character and its pen position; y is the baseline */
 struct Font *eng_font(lua_State *L, int arg);
 void eng_font_lines(const struct Font *f, float *ascent, float *height);   /* the first baseline, and the step to the next */
+unsigned eng_font_version(const struct Font *f);                            /* changes when its glyphs are not those of before */
 int eng_utf8(const unsigned char **s);
 /* moves the pen over cp and returns where cp itself goes; *prev is the character before it, 0 at the start of a line */
 float eng_pen(struct Font *f, float *pen, int *prev, int cp);

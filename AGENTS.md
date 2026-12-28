@@ -80,7 +80,7 @@ LOVE-WrapLua/
                       transform (software stack), transformapi (love.graphics transform + scissor),
                       textwrap, font (face cache over gfx.fontHooks), text (printf), image,
                       savestate (what push("all") saves), state (colour/line/blend/filter/stencil), primitives (over 4 prim hooks),
-                      polyfill (even-odd fill), texinset, arrayimage (layers, drawLayer), objects (Canvas/Shader/SpriteBatch/Text),
+                      polyfill (even-odd fill), texinset, arrayimage (layers, drawLayer), bmfont (.fnt files), objects (Canvas/Shader/SpriteBatch/Text),
                       particles, mesh (data only; the native PSP backend draws it), audio (over lv1lua.audio.hooks), sourceplace, capabilities,
                       input (key edges/repeat/joystick), timestep (fixed step, stats, clock),
                       kept (settings nothing on a console uses, for their getters), archive (zip files for love.filesystem.mount),
@@ -95,7 +95,7 @@ LOVE-WrapLua/
                       imagedraw.lua (draw for both), audio (2 channels), keyboard (+OSK),
                       timer, whileloop (draw/update/controls + touch), event, touch/mouse (Vita)
   PSPNative/          native PSP backend, Lua side: love_psp.lua (the `love.*` layer over the C module
-                      `native`), boot.lua, psp_ffi.lua (ffi shim for LuaJIT-style games)
+                      `native`), boot.lua, fonts.lua (BMFont files, love.font), psp_ffi.lua (ffi shim for LuaJIT-style games)
   lpp-vita/, PS3/     graphics.lua + graphics/{state,image,draw,font,text,primitives,info},
                       audio, keyboard, timer, whileloop, event
   3DS/                same, plus graphics/scissor.lua, text (deferred CPU print), fileio.lua
@@ -249,7 +249,7 @@ both (no mock-only values such as its font metric or exact doubles: the default 
 `tests/native_psp/particle_cases.lua` and `object_cases.lua` hold cases that also pass on desktop LÖVE 11.5; `particles_test.lua` and
 `object_methods_test.lua` run them on every Lua backend, `cases.lua` on the native one. `physics_cases.lua` does it for `love.physics` and runs in
 `device.lua` only, since the mock has no Box2D. `state_cases.lua`, `file_cases.lua`, `math_cases.lua` and `picture_cases.lua` (pixels, engine only) also hold
-on the desktop, as do `kept_cases.lua`, `sound_cases.lua` and `loading_cases.lua`, which `kept_test.lua`, `sound_test.lua` and `loading_test.lua` run on every Lua backend, and `coroutine_cases.lua`.
+on the desktop, as do `kept_cases.lua`, `sound_cases.lua` and `loading_cases.lua`, which `kept_test.lua`, `sound_test.lua` and `loading_test.lua` run on every Lua backend, `image_cases.lua`, which `object_methods_test.lua` runs there, and `font_cases.lua` and `coroutine_cases.lua`.
 `native.audio_tap` keeps what the mixer plays; on the desktop, `ALSOFT_CONF` naming a file with `drivers = wave` records LÖVE. Check a new case with desktop LÖVE first.
 
 `lua tests/native_psp/bench.lua [EBOOT.PBP] [game_dir]` runs `tests/games/bench` in PPSSPP and prints what each kind of drawing

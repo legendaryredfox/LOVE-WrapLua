@@ -385,9 +385,45 @@ function M.font_image(tex, glyphs, extra)
         while x < w and not spacer(x) do x = x + 1 end
         if x > start then ranges[#ranges + 1] = x - start end
     end
-    local f, n = { font = tex, adv = {} }, 0
-    for ch in glyphs:gmatch(CHAR) do n = n + 1; f.adv[ch] = (ranges[n] or 0) + extra end
+    local f, n = { font = tex, adv = {}, info = {} }, 0
+    for ch in glyphs:gmatch(CHAR) do n = n + 1; f.adv[ch] = (ranges[n] or 0) + extra; f.info[ch] = { ranges[n] or 0, px and px[2] or 3, f.adv[ch], 0, 0, nil, 0, 0 } end
     return f
+end
+-- glyphs: 8 numbers each, the character first and its advance last; kernings: 3 each
+local function utf8_char(c) if c < 128 then return string.char(c) end return string.char(192 + math.floor(c / 64), 128 + c % 64) end
+function M.font_bitmap(tex, ascent, height, glyphs, kernings)
+    assert(tex.tex and type(ascent) == "number" and type(height) == "number" and #glyphs % 8 == 0 and #kernings % 3 == 0, "font_bitmap(texture, ascent, height, glyphs, kernings)")
+    local f = { font = tex, adv = {}, kern = {}, info = {} }
+    for i = 1, #glyphs, 8 do
+        local _, x, y, w, h, bx, by, advance = unpack(glyphs, i, i + 7)
+        local ch = utf8_char(glyphs[i])
+        f.adv[ch] = advance; f.info[ch] = { w, h, advance, bx, -by, nil, x, y }
+    end
+    for i = 1, #kernings, 3 do f.kern[utf8_char(kernings[i]) .. utf8_char(kernings[i + 1])] = kernings[i + 2] end
+    return f
+end
+function M.font_fallbacks(f, list)
+    for _, other in ipairs(list) do assert(other.font and not other.adv == not f.adv, "font_fallbacks(font, fonts of the same kind)") end
+    f.fallbacks = list
+end
+local function advance_of(f, ch)
+    if f.adv[ch] then return f.adv[ch] end
+    for _, other in ipairs(f.fallbacks or {}) do if other.adv[ch] then return other.adv[ch] end end
+end
+local function kerning_of(f, a, b)
+    if f.adv[a] and f.adv[b] then return f.kern and f.kern[a .. b] or 0 end
+    for _, other in ipairs(f.fallbacks or {}) do if other.adv[a] and other.adv[b] then return other.kern and other.kern[a .. b] or 0 end end
+    return 0
+end
+function M.font_info(f)
+    local n = 0
+    for _ in pairs(f.adv or {}) do n = n + 1 end
+    return f.adv and 0 or 6, f.adv and n or 256
+end
+function M.font_glyph(f, code)
+    assert(f.font and type(code) == "number", "font_glyph(font, character)")
+    if not f.adv then return 5, 7, 6, 0, 7, ("\255\0"):rep(35) end
+    return unpack(f.info[utf8_char(code)] or { 0, 0, 0, 0, 0, nil, 0, 0 }, 1, 8)
 end
 function M.font_line_height(f, factor) assert(f.font and type(factor) == "number", "font_line_height(font, number)") end
 -- Font:getWidth for strings and numbers; other(font, text) measures anything else
@@ -403,7 +439,14 @@ function M.font_width(f, s)
     s = s:match("^%Z*")
     for line in s:gmatch("[^\n]+") do
         local w = #line * 6
-        if f.adv then w = 0; for ch in line:gmatch(CHAR) do w = w + (f.adv[ch] or 0) end end
+        if f.adv then
+            local last
+            w = 0
+            for ch in line:gmatch(CHAR) do
+                local advance = advance_of(f, ch)
+                if advance then w = w + advance + (last and kerning_of(f, last, ch) or 0); last = ch end
+            end
+        end
         best = math.max(best, w)
     end
     return best
@@ -418,7 +461,7 @@ function M.print_object(other)
     end
 end
 function M.font_has(f, s)
-    if f.adv then for ch in s:gmatch(CHAR) do if ch ~= "\n" and not f.adv[ch] then return false end end end
+    if f.adv then for ch in s:gmatch(CHAR) do if ch ~= "\n" and not advance_of(f, ch) then return false end end end
     return true
 end
 -- native/src/noise.c: the shared Lua under another name

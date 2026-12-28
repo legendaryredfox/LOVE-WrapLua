@@ -30,6 +30,7 @@ lv1luaconf = {}
 ---@field isArrayImage fun(texture: any): boolean
 ---@field imageLayer fun(texture: table, layer: integer): table The image of one layer of an array image; raises LÖVE's error when there is none.
 ---@field quadLayer fun(quad: any): integer The layer a quad shows, 1 for anything else.
+---@field readBMFont fun(text: string): table The metrics, pages, characters and kerning pairs of a BMFont file (core/bmfont.lua).
 ---@field dropFilesystemCache fun() Forgets every cached save-folder answer.
 ---@field saveGraphics fun(): table The love.graphics state push("all") saves (core/savestate.lua).
 ---@field restoreGraphics fun(saved: table)

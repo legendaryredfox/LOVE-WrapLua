@@ -184,11 +184,15 @@ end
 function g.getLineStyle() return st.lineStyle end
 function g.setLineJoin(j)
     if j ~= "none" and j ~= "miter" and j ~= "bevel" then error("Invalid line join: " .. tostring(j), 2) end
-    st.lineJoin = j
+    st.lineJoin = j; N.line_join(j)
 end
 function g.getLineJoin() return st.lineJoin end
 function g.setPointSize(size) st.pointSize = size or 1; N.point_size(st.pointSize) end
 function g.getPointSize() return st.pointSize end
+do
+    local reset = g.reset
+    function g.reset() reset(); g.setLineStyle("smooth"); g.setLineJoin("miter"); g.setPointSize(1) end
+end
 function g.setWireframe(b) st.wireframe = b and true or false end
 function g.isWireframe() return st.wireframe end
 function g.setColorMask(r, gr, b, a)

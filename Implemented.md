@@ -54,7 +54,7 @@ defined, so calling it errors.
 | setBlendMode / getBlendMode | tracked | ✓ `add` / `subtract` on whole images | tracked | ✓ all eight modes (`gfx.BlendFunction`) | tracked |
 | isBlendModeSupported(mode) *(wrapper extension)* | ✓ | ✓ | ✓ | ✓ | ✓ |
 | setLineWidth / getLineWidth | ✓ | ✓ | ✓ | ✓ thick lines | ✓ |
-| setLineStyle / setLineJoin / setPointSize | tracked | tracked | tracked | tracked | tracked |
+| setLineStyle / setLineJoin / setPointSize; the native PSP backend draws the join and the point size | tracked | tracked | tracked | tracked | tracked |
 | newFont / setFont / getFont / setNewFont | ✓ TTF, cached per face and size | ✓ PGF system face, size varies | ✓ TTF | ✓ TTF (`gfx.FontAddTTF`), metrics estimated | ✓ TTF |
 | print(text, x, y) | ✓ follows the transform stack; coloured text prints one segment per colour | ✓ | ✓ | ✓ | ✓ printed after the frame, always on top |
 | printf(text, x, y, limit, align) | ✓ wrap, left / center / right; coloured text draws in the current colour | ✓ | ✓ | ✓ | ✓ |

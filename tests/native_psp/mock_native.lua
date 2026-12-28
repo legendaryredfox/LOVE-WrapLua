@@ -75,9 +75,34 @@ function M.clear(r, g, b, a)
     return rec("clear", r, g, b, a)
 end
 function M.end_frame(...) screen = drawing; return rec("end_frame", ...) end
-for _, n in ipairs({ "tex_filter", "draw", "polygon", "polyline", "ellipse", "arc", "round_rect", "fill_rect", "point_size", "draw_mesh", "prep_draw", "begin_frame", "scissor", "blend", "font_draw", "font_printf", "cpu", "exit", "tex_mem", "palette", "canvas_set", "suppress" }) do
+for _, n in ipairs({ "tex_filter", "draw", "line_width", "line_join", "point_size", "draw_mesh", "prep_draw", "begin_frame", "scissor", "blend", "font_draw", "font_printf", "cpu", "exit", "tex_mem", "palette", "canvas_set", "suppress" }) do
     M[n] = function(...) return rec(n, ...) end
 end
+-- native/src/shapes.c. The mock checks the arguments and records them; it draws nothing.
+local function numbers(name, first, last, ...)
+    for i = first, last do
+        local v = select(i, ...)
+        assert(tonumber(v), ("bad argument #%d to '%s' (number expected, got %s)"):format(i, name, type(v)))
+    end
+end
+local function mode_of(mode) assert(mode == "fill" or mode == "line", "Invalid draw mode '" .. tostring(mode) .. "'") end
+for name, last in pairs({ rectangle = 5, circle = 4, ellipse = 4 }) do
+    M[name] = function(...) mode_of((...)); numbers(name, 2, last, ...); return rec(name, ...) end
+end
+function M.arc(...)
+    local mode, kind = ...
+    mode_of(mode)
+    if type(kind) == "string" then
+        assert(kind == "pie" or kind == "open" or kind == "closed", "Invalid arc mode '" .. kind .. "'"); numbers("arc", 3, 7, ...)
+    else numbers("arc", 2, 6, ...) end
+    return rec("arc", ...)
+end
+local function coordinates(list, ...)
+    if type(list) ~= "table" then list = { list, ... } end
+    for i = 1, #list - #list % 2 do assert(tonumber(list[i]), "coordinate " .. i .. " is not a number") end
+end
+function M.polygon(mode, ...) mode_of(mode); coordinates(...); return rec("polygon", mode, ...) end
+function M.line(...) coordinates(...); return rec("line", ...) end
 local cr, cg, cb, ca = 1, 1, 1, 1
 -- native/src/sprite.c. Every sprite is recorded as a "draw" with the arguments of native.draw; a batch places its sprites inside
 -- the transform of the draw and multiplies its colours into the current one.
@@ -264,8 +289,17 @@ function M.font_image(tex, glyphs, extra)
     return f
 end
 function M.font_line_height(f, factor) assert(f.font and type(factor) == "number", "font_line_height(font, number)") end
+-- Font:getWidth for strings and numbers; other(font, text) measures anything else
+function M.font_width_method(other)
+    return function(font, text)
+        assert(type(font) == "table" and font._f, "Font expected")
+        if type(text) == "string" or type(text) == "number" then return M.font_width(font._f, tostring(text)) end
+        return other(font, text)
+    end
+end
 function M.font_width(f, s)
     local best = 0
+    s = s:match("^%Z*")
     for line in s:gmatch("[^\n]+") do
         local w = #line * 6
         if f.adv then w = 0; for ch in line:gmatch(CHAR) do w = w + (f.adv[ch] or 0) end end

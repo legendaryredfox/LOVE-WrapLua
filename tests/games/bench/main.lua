@@ -125,6 +125,7 @@ end)
 case("image font, printf a paragraph", 1, imagefont, function() g.setFont(imgfont); g.printf(LONG, 10, 10, 300, "center"); g.setFont(font) end)
 case("image font, getWidth", 100, imagefont, function() for _ = 1, 100 do imgfont:getWidth("the quick brown fox") end end)
 case("Font:getWidth", 100, nil, function() for _ = 1, 100 do font:getWidth("The quick brown fox") end end)
+case("Font:getWidth, changing numbers", 100, nil, function() n = n + 1; for i = 1, 100 do font:getWidth(n * 1000 + i) end end)
 local dots
 case("points, one call each", 200, nil, function() for i = 1, 200 do g.points(i, i) end end)
 case("points, a table of 200", 200, function() dots = {}; for i = 1, 200 do dots[i] = { rnd(W), rnd(H) } end end, function() g.points(dots) end)

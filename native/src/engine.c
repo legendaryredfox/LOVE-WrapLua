@@ -20,6 +20,7 @@
 #include "lauxlib.h"
 #include "fpu.h"
 #include "sprite.h"
+#include "shapes.h"
 #include "text.h"
 
 #define STB_IMAGE_IMPLEMENTATION
@@ -242,7 +243,6 @@ static int l_tex_filter(lua_State *L) {
 
 /* ------------------------------------------------------------------ drawing */
 typedef struct { float u, v; unsigned int color; float x, y, z; } VertT;
-typedef struct { unsigned int color; float x, y, z; } VertC;
 
 static int bound_linear = -1;
 static int tex_mode_on = 0;
@@ -509,213 +509,12 @@ static int l_draw(lua_State *L) {
     return 0;
 }
 
-/* ---- shapes: points in local coords, gathered in one buffer and then filled or stroked */
-static float *pts = NULL; static int pts_cap = 0;
-static float *pts_reserve(lua_State *L, int n) {
-    if (n > pts_cap) {
-        float *grown = realloc(pts, (size_t)n * 2 * sizeof(float));
-        if (!grown) { luaL_error(L, "not enough memory for a shape of %d points", n); return NULL; }
-        pts = grown; pts_cap = n;
-    }
-    return pts;
-}
-/* a fan from the first point: right for a convex shape, and for a pie that starts at its centre */
-static void fill_points(int n) {
-    if (suppress_draw || n < 3) return;
-    unsigned col = pack4(cur_r, cur_g, cur_b, cur_a);
-    VertC *v = col_reserve((n - 2) * 3);
-    VertC first, prev, cur;
-    float m[6]; memcpy(m, M, sizeof m);   /* a copy: writing vertices could change M, for all the compiler knows */
-    for (int i = 0; i < n; i++) {
-        float x = pts[2 * i], y = pts[2 * i + 1];
-        cur.x = m[0] * x + m[2] * y + m[4]; cur.y = m[1] * x + m[3] * y + m[5]; cur.z = 0; cur.color = col;
-        if (i == 0) first = cur;
-        else if (i >= 2) { *v++ = first; *v++ = prev; *v++ = cur; }
-        prev = cur;
-    }
-    nbc += (n - 2) * 3;
-}
-static inline void put_quad(VertC *v, unsigned col, float x0, float y0, float x1, float y1, float x2, float y2, float x3, float y3) {
-    v[0].color = col; v[0].x = x0; v[0].y = y0; v[0].z = 0;
-    v[1].color = col; v[1].x = x1; v[1].y = y1; v[1].z = 0;
-    v[2].color = col; v[2].x = x2; v[2].y = y2; v[2].z = 0;
-    v[3].color = col; v[3].x = x0; v[3].y = y0; v[3].z = 0;
-    v[4].color = col; v[4].x = x2; v[4].y = y2; v[4].z = 0;
-    v[5].color = col; v[5].x = x3; v[5].y = y3; v[5].z = 0;
-}
-/* one quad per segment, lw wide in local coords */
-static void stroke_points(int n, int closed, float lw) {
-    int segs = closed ? n : n - 1;
-    if (suppress_draw || n < 2) return;
-    unsigned col = pack4(cur_r, cur_g, cur_b, cur_a);
-    VertC *v = col_reserve(segs * 6);
-    const float *p = pts;
-    float m0 = M[0], m1 = M[1], m2 = M[2], m3 = M[3], m4 = M[4], m5 = M[5], half = lw / 2;
-    float ax = p[0], ay = p[1], sax = m0 * ax + m2 * ay + m4, say = m1 * ax + m3 * ay + m5;   /* sax, say: a on the screen */
-    int quads = 0;
-    for (int i = 1; i <= segs; i++) {
-        const float *b = i < n ? &p[2 * i] : p;
-        float bx = b[0], by = b[1], dx = bx - ax, dy = by - ay, len = sqrtf(dx * dx + dy * dy);
-        if (len == 0) continue;
-        float k = half / len, nx = -dy * k, ny = dx * k, ox = m0 * nx + m2 * ny, oy = m1 * nx + m3 * ny;
-        float sbx = m0 * bx + m2 * by + m4, sby = m1 * bx + m3 * by + m5;
-        put_quad(v, col, sax + ox, say + oy, sbx + ox, sby + oy, sbx - ox, sby - oy, sax - ox, say - oy);
-        v += 6; quads++;
-        ax = bx; ay = by; sax = sbx; say = sby;
-    }
-    nbc += quads * 6;
-}
-static void shape(int fill, int n, float lw) { if (fill) fill_points(n); else stroke_points(n, 1, lw); }
-/* the points of argument i: a flat table {x1, y1, ...}, or this and the following arguments; returns how many */
-static int pts_args(lua_State *L, int i) {
-    int table = lua_istable(L, i), count = (table ? (int)lua_objlen(L, i) : lua_gettop(L) - i + 1) & ~1;
-    if (count <= 0) return 0;
-    float *p = pts_reserve(L, count / 2);
-    for (int k = 0; k < count; k++) {
-        if (table) lua_rawgeti(L, i, k + 1); else lua_pushvalue(L, i + k);
-        if (!lua_isnumber(L, -1)) return luaL_error(L, "coordinate %d is not a number", k + 1);
-        p[k] = (float)lua_tonumber(L, -1);
-        lua_pop(L, 1);
-    }
-    return count / 2;
-}
-/* cos and sin of k/n of a turn, kept per n */
-#define CIRCLE_MAX 256
-static const float *circle_points(lua_State *L, int n) {
-    static float *kept[CIRCLE_MAX + 1];
-    if (!kept[n]) {
-        kept[n] = malloc((size_t)n * 2 * sizeof(float));
-        if (!kept[n]) { luaL_error(L, "not enough memory for a circle"); return NULL; }
-        for (int k = 0; k < n; k++) {
-            double a = 2 * 3.14159265358979 * k / n;
-            kept[n][2 * k] = (float)cos(a); kept[n][2 * k + 1] = (float)sin(a);
-        }
-    }
-    return kept[n];
-}
-static int seg_count(lua_State *L, int i, int low) {
-    lua_Number n = luaL_checknumber(L, i);
-    return n < low ? low : n > CIRCLE_MAX ? CIRCLE_MAX : (int)n;
-}
-/* native.polygon(fill, line width, points): convex when filled. points: a flat table, or the coordinates themselves */
-static int l_polygon(lua_State *L) {
-    float lw = luaL_checknumber(L, 2);
-    shape(lua_toboolean(L, 1), pts_args(L, 3), lw);
-    return 0;
-}
-/* native.polyline(line width, points) */
-static int l_polyline(lua_State *L) {
-    float lw = luaL_checknumber(L, 1);
-    stroke_points(pts_args(L, 2), 0, lw);
-    return 0;
-}
-/* native.ellipse(fill, line width, x, y, rx, ry, segments) */
-static int l_ellipse(lua_State *L) {
-    float lw = luaL_checknumber(L, 2), x = luaL_checknumber(L, 3), y = luaL_checknumber(L, 4), rx = luaL_checknumber(L, 5), ry = luaL_checknumber(L, 6);
-    int n = seg_count(L, 7, 3);
-    const float *c = circle_points(L, n);
-    float *p = pts_reserve(L, n);
-    for (int k = 0; k < n; k++) { p[2 * k] = x + c[2 * k] * rx; p[2 * k + 1] = y + c[2 * k + 1] * ry; }
-    shape(lua_toboolean(L, 1), n, lw);
-    return 0;
-}
-/* native.arc(fill, line width, type, x, y, radius, angle1, angle2, segments): type "pie", "open" or "closed"; a filled arc is a pie */
-static int l_arc(lua_State *L) {
-    int fill = lua_toboolean(L, 1);
-    const char *type = luaL_checkstring(L, 3);
-    float lw = luaL_checknumber(L, 2), x = luaL_checknumber(L, 4), y = luaL_checknumber(L, 5), r = luaL_checknumber(L, 6);
-    float a1 = luaL_checknumber(L, 7), a2 = luaL_checknumber(L, 8);
-    int segs = seg_count(L, 9, 1), pie = fill || type[0] == 'p', n = 0;
-    float *p = pts_reserve(L, segs + 2);
-    if (pie) { p[0] = x; p[1] = y; n = 1; }
-    for (int k = 0; k <= segs; k++, n++) {
-        float a = a1 + (a2 - a1) * k / segs;
-        p[2 * n] = x + vfpu_cosf(a) * r; p[2 * n + 1] = y + vfpu_sinf(a) * r;
-    }
-    if (fill) fill_points(n); else stroke_points(n, type[0] != 'o', lw);
-    return 0;
-}
-/* native.round_rect(fill, line width, x, y, w, h [, rx, ry]): no radius gives square corners */
-static int l_round_rect(lua_State *L) {
-    float lw = luaL_checknumber(L, 2), x = luaL_checknumber(L, 3), y = luaL_checknumber(L, 4), w = luaL_checknumber(L, 5), h = luaL_checknumber(L, 6);
-    float rx = fminf(luaL_optnumber(L, 7, 0), w / 2), ry = fminf(luaL_optnumber(L, 8, rx), h / 2);
-    int n = 0;
-    float *p = pts_reserve(L, 28);
-    if (rx <= 0) {
-        float square[8] = {x, y, x + w, y, x + w, y + h, x, y + h};
-        memcpy(p, square, sizeof square); n = 4;
-    } else {
-        const float *c = circle_points(L, 24);
-        float cx[4] = {x + w - rx, x + rx, x + rx, x + w - rx}, cy[4] = {y + h - ry, y + h - ry, y + ry, y + ry};
-        for (int corner = 0; corner < 4; corner++) for (int k = 0; k <= 6; k++, n++) {
-            const float *u = &c[2 * ((corner * 6 + k) % 24)];
-            p[2 * n] = cx[corner] + u[0] * rx; p[2 * n + 1] = cy[corner] + u[1] * ry;
-        }
-    }
-    shape(lua_toboolean(L, 1), n, lw);
-    return 0;
-}
-static void quad4(const float *px, const float *py) {
-    if (suppress_draw) return;
-    unsigned col = pack4(cur_r, cur_g, cur_b, cur_a);
-    VertC *v = col_reserve(6), q[4];
-    for (int i = 0; i < 4; i++) {
-        q[i].x = M[0] * px[i] + M[2] * py[i] + M[4]; q[i].y = M[1] * px[i] + M[3] * py[i] + M[5]; q[i].z = 0; q[i].color = col;
-    }
-    v[0] = q[0]; v[1] = q[1]; v[2] = q[2]; v[3] = q[0]; v[4] = q[2]; v[5] = q[3];
-    nbc += 6;
-}
-static int l_fill_rect(lua_State *L) {
-    float x = luaL_checknumber(L, 1), y = luaL_checknumber(L, 2), w = luaL_checknumber(L, 3), h = luaL_checknumber(L, 4);
-    float px[4] = {x, x + w, x + w, x}, py[4] = {y, y, y + h, y + h};
-    quad4(px, py); return 0;
-}
-/* love.graphics.points: points(x1, y1, ...), points({x1, y1, ...}) or points({{x, y [, r, g, b [, a]]}, ...}). A point is a square,
-   point_size wide in local coords. One without a colour takes that of the point before it, the first one the current colour. */
-static float point_size = 1;
-static int l_point_size(lua_State *L) { point_size = luaL_checknumber(L, 1); return 0; }
-static float point_field(lua_State *L, int i, int k, int n) {
-    lua_rawgeti(L, i, k);
-    if (!lua_isnumber(L, -1) && !(k == 6 && lua_isnil(L, -1))) return luaL_error(L, "value %d of point %d is not a number", k, n);
-    float v = lua_isnil(L, -1) ? 1 : (float)lua_tonumber(L, -1);
-    lua_pop(L, 1);
-    return v;
-}
-static int l_points(lua_State *L) {
-    int coloured = 0, n;
-    if (lua_istable(L, 1)) { lua_rawgeti(L, 1, 1); coloured = lua_istable(L, -1); lua_settop(L, 1); }
-    unsigned col = pack4(cur_r, cur_g, cur_b, cur_a);
-    unsigned *cols = NULL;
-    if (coloured) {
-        /* the colours stay in the buffer behind the coordinates until everything is read: an error must leave no half batch */
-        n = (int)lua_objlen(L, 1);
-        float *p = pts_reserve(L, n + (n + 1) / 2);
-        cols = (unsigned *)(p + 2 * n);
-        for (int i = 0; i < n; i++) {
-            lua_rawgeti(L, 1, i + 1);
-            if (!lua_istable(L, 2)) return luaL_error(L, "point %d is not a table", i + 1);
-            p[2 * i] = point_field(L, 2, 1, i + 1); p[2 * i + 1] = point_field(L, 2, 2, i + 1);
-            lua_rawgeti(L, 2, 3);
-            if (!lua_isnil(L, -1)) {
-                float r = point_field(L, 2, 3, i + 1), g = point_field(L, 2, 4, i + 1), b = point_field(L, 2, 5, i + 1);
-                col = pack4(r, g, b, point_field(L, 2, 6, i + 1));
-            }
-            cols[i] = col;
-            lua_settop(L, 1);
-        }
-    } else n = pts_args(L, 1);
-    if (suppress_draw || n < 1) return 0;
-    VertC *v = col_reserve(n * 6);
-    const float *p = pts;
-    float m0 = M[0], m1 = M[1], m2 = M[2], m3 = M[3], m4 = M[4], m5 = M[5], h = point_size / 2;
-    float ax = (m0 + m2) * h, ay = (m1 + m3) * h, bx = (m0 - m2) * h, by = (m1 - m3) * h;   /* centre to the corners (h, h) and (h, -h) */
-    for (int i = 0; i < n; i++, v += 6) {
-        float x = p[2 * i], y = p[2 * i + 1], sx = m0 * x + m2 * y + m4, sy = m1 * x + m3 * y + m5;
-        put_quad(v, cols ? cols[i] : col, sx - ax, sy - ay, sx + bx, sy + by, sx + ax, sy + ay, sx - bx, sy - by);
-    }
-    nbc += n * 6;
-    return 0;
-}
+/* ---- for shapes.c */
+VertC *eng_shape(int most) { return suppress_draw ? NULL : col_reserve(most); }
+void eng_shape_end(int used) { nbc += used; }
+unsigned eng_pack(float r, float g, float b, float a) { return pack4(r, g, b, a); }
+const float *eng_matrix(void) { return M; }
+
 /* native.draw_mesh(tex|nil, flat, mode, map|nil, first, last): LOVE's Mesh. `flat` holds 8 numbers per vertex
    (x, y, u, v, r, g, b, a; u and v in 0..1, colour in 0..1), `mode` is 1 fan, 2 strip, 3 triangles. `map` is an
    optional 1-based vertex map; first..last (1-based) picks the entries drawn. The vertex colour is multiplied by the
@@ -929,6 +728,7 @@ typedef struct Font {
 
 static int font_gc(lua_State *L) {
     Font *f = luaL_checkudata(L, 1, "balatro.font");
+    text_forget(f);
     for (int i = 0; i < f->npages; i++) free(f->pages[i].tile.px);
     free(f->pages); free(f->glyphs); free(f->kern); free(f->data); f->pages = NULL; f->glyphs = NULL; f->kern = NULL; f->data = NULL;
     return 0;
@@ -1057,16 +857,17 @@ static float pen_add(Font *f, float w, int *prev, int cp) {
     return w;
 }
 
-static int l_font_width(lua_State *L) { trace("fwidth");
-    Font *f = luaL_checkudata(L, 1, "balatro.font");
-    const unsigned char *s = (const unsigned char *)luaL_checkstring(L, 2);
+float eng_font_width(Font *f, const unsigned char *s) {
     float w = 0, best = 0; int prev = 0;
     while (*s) {
         int cp = utf8_next(&s);
         if (cp == '\n') { if (w > best) best = w; w = 0; prev = 0; continue; }
         w = pen_add(f, w, &prev, cp);
     }
-    lua_pushnumber(L, w > best ? w : best);
+    return w > best ? w : best;
+}
+static int l_font_width(lua_State *L) { trace("fwidth");
+    lua_pushnumber(L, eng_font_width(luaL_checkudata(L, 1, "balatro.font"), (const unsigned char *)luaL_checkstring(L, 2)));
     return 1;
 }
 static int l_font_has(lua_State *L) {
@@ -1546,8 +1347,7 @@ void engine_gu_init(void) {
 }
 
 static const luaL_Reg funcs[] = {
-    {"image_load", l_image_load}, {"image_from_rgba", l_image_from_rgba}, {"tex_filter", l_tex_filter}, {"tex_pixel", l_tex_pixel}, {"draw", l_draw}, {"polygon", l_polygon}, {"polyline", l_polyline}, {"ellipse", l_ellipse}, {"arc", l_arc}, {"round_rect", l_round_rect},
-    {"fill_rect", l_fill_rect}, {"points", l_points}, {"point_size", l_point_size}, {"draw_mesh", l_draw_mesh}, {"b64encode", l_b64encode}, {"b64decode", l_b64decode}, {"set_color", l_set_color}, {"get_color", l_get_color}, {"push", l_push}, {"pop", l_pop},
+    {"image_load", l_image_load}, {"image_from_rgba", l_image_from_rgba}, {"tex_filter", l_tex_filter}, {"tex_pixel", l_tex_pixel}, {"draw", l_draw}, {"draw_mesh", l_draw_mesh}, {"b64encode", l_b64encode}, {"b64decode", l_b64decode}, {"set_color", l_set_color}, {"get_color", l_get_color}, {"push", l_push}, {"pop", l_pop},
     {"prep_draw", l_prep_draw}, {"origin", l_origin}, {"reset_stack", l_reset_stack}, {"translate", l_translate}, {"scale", l_scale}, {"rotate", l_rotate},
     {"stack_depth", l_stack_depth}, {"shear", l_shear}, {"get_matrix", l_get_matrix}, {"set_matrix", l_set_matrix}, {"mul_matrix", l_mul_matrix}, {"transform_point", l_transform_point}, {"inverse_transform_point", l_inverse_transform_point},
     {"begin_frame", l_begin}, {"clear", l_clear}, {"end_frame", l_end}, {"scissor", l_scissor}, {"blend", l_blend},
@@ -1560,6 +1360,7 @@ void audio_register(lua_State *L);
 void hash_register(lua_State *L);
 void filejob_register(lua_State *L);
 void sprite_register(lua_State *L);
+void shapes_register(lua_State *L);
 void particles_register(lua_State *L);
 void text_register(lua_State *L);
 void pixels_register(lua_State *L);
@@ -1576,6 +1377,7 @@ int luaopen_native(lua_State *L) {
     hash_register(L);
     filejob_register(L);
     sprite_register(L);
+    shapes_register(L);
     particles_register(L);
     text_register(L);
     pixels_register(L);

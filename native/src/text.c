@@ -8,14 +8,15 @@
  * text_add(t, text, limit, align, line height, x, y, r, sx, sy, ox, oy) -> width, lines: text is a string, a number or a LÖVE
  *   coloured text; limit nil does not wrap; align is "center", "right", "justify", or anything else for left.
  * text_set(t, text) -> width, lines: that text alone, not wrapped. text_clear(t), text_font(t, font): the second also clears.
+ * font_width_method(other) returns Font:getWidth: other(font, text) measures what is neither a string nor a number.
  * text_print(font, text, limit, align, line height, x, ...) draws without keeping anything. */
 #define LUA_CORE
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include "lua.h"
 #include "lauxlib.h"
-#include "lobject.h"
-#include "lstate.h"
+#include "luafield.h"
 #include "sprite.h"
 #include "text.h"
 
@@ -224,7 +225,47 @@ static int l_text_print(lua_State *L) {
     return 0;
 }
 
+/* ---- Font:getWidth. Games measure the same few labels in every frame, so the last widths are kept: a string is found by the hash
+   Lua already has for it, and compared. */
+#define WIDTHS 128
+#define WIDTH_TEXT 40
+static struct { const struct Font *font; unsigned hash; float width; unsigned char len; char text[WIDTH_TEXT]; } widths[WIDTHS];
+static const Table *font_meta;
+static TString *key_f;
+void text_forget(const struct Font *f) { for (int i = 0; i < WIDTHS; i++) if (widths[i].font == f) widths[i].font = NULL; }
+static int font_width_any(lua_State *L) {
+    const TValue *self = arg_at(L, 1), *text = arg_at(L, 2);
+    if (!ttisstring(text) && !ttisnumber(text)) {
+        lua_settop(L, 2);
+        lua_pushvalue(L, lua_upvalueindex(1)); lua_insert(L, 1);
+        lua_call(L, 2, 1);
+        return 1;
+    }
+    const TValue *u = ttistable(self) ? field(hvalue(self), key_f) : luaO_nilobject;
+    if (!ttisuserdata(u) || uvalue(u)->metatable != font_meta) return luaL_argerror(L, 1, "Font expected");
+    struct Font *f = (struct Font *)(rawuvalue(u) + 1);
+    lua_tostring(L, 2);   /* a number becomes a string in place */
+    const TString *s = rawtsvalue(arg_at(L, 2));
+    size_t len = s->tsv.len;
+    unsigned hash = s->tsv.hash, at = (hash ^ (unsigned)(uintptr_t)f >> 4) % WIDTHS;
+    if (len > WIDTH_TEXT) { lua_pushnumber(L, eng_font_width(f, (const unsigned char *)getstr(s))); return 1; }
+    if (widths[at].font != f || widths[at].hash != hash || widths[at].len != len || memcmp(widths[at].text, getstr(s), len)) {
+        widths[at].width = eng_font_width(f, (const unsigned char *)getstr(s));
+        widths[at].font = f; widths[at].hash = hash; widths[at].len = (unsigned char)len;
+        memcpy(widths[at].text, getstr(s), len);
+    }
+    lua_pushnumber(L, widths[at].width);
+    return 1;
+}
+static int l_font_width_method(lua_State *L) {
+    luaL_checktype(L, 1, LUA_TFUNCTION);
+    lua_settop(L, 1);
+    lua_pushcclosure(L, font_width_any, 1);
+    return 1;
+}
+
 static const luaL_Reg funcs[] = {
+    {"font_width_method", l_font_width_method},
     {"text_new", l_text_new}, {"text_set", l_text_set}, {"text_add", l_text_add}, {"text_clear", l_text_clear}, {"text_font", l_text_font}, {"text_print", l_text_print}, {NULL, NULL}
 };
 /* with the module table on top of the stack */
@@ -234,5 +275,11 @@ void text_register(lua_State *L) {
     lua_pushcfunction(L, text_gc);
     lua_setfield(L, -2, "__gc");
     lua_pop(L, 1);
+    luaL_getmetatable(L, "balatro.font");
+    font_meta = hvalue(L->top - 1);
+    lua_pop(L, 1);
+    lua_pushliteral(L, "_f");
+    key_f = rawtsvalue(L->top - 1);
+    luaL_ref(L, LUA_REGISTRYINDEX);   /* keeps the key */
     luaL_register(L, NULL, funcs);
 }

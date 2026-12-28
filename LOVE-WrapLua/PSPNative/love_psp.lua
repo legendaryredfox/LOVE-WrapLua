@@ -240,7 +240,7 @@ function g.setDefaultFilter(min, mag) default_linear = (min == "linear" or mag =
 function g.getDefaultFilter() return default_linear and "linear" or "nearest", default_linear and "linear" or "nearest" end
 function g.setLineStyle() end
 function g.setLineJoin() end
-function g.setLineWidth(w) linew = w end
+function g.setLineWidth(w) linew = w; N.line_width(w) end
 function g.getLineWidth() return linew end
 function g.setPointSize() end
 function g.setColorMask() end
@@ -278,7 +278,7 @@ g.transformPoint, g.inverseTransformPoint = N.transform_point, N.inverse_transfo
 g.applyTransform, g.replaceTransform = N.apply_transform, N.replace_transform
 function g.reset()
     N.reset_stack(); g.setColor(1, 1, 1, 1)
-    g.setBlendMode("alpha"); g.setScissor(); linew = 1
+    g.setBlendMode("alpha"); g.setScissor(); g.setLineWidth(1)
 end
 
 -- images
@@ -401,7 +401,7 @@ function g.getCanvas() return current_canvas end
 
 local present_n, draws_n = 0, 0   -- frame log (PSP_FRAMELOG)
 -- draw: (drawable, [quad,] x, y, r, sx, sy, ox, oy)
-local nativedraw, font_width = N.draw, N.font_width
+local nativedraw = N.draw
 
 function g.draw(obj, a, b, c, d, e, f, h, i)
     draws_n = draws_n + 1
@@ -460,9 +460,8 @@ function g.newImageFont(src, glyphs, extra)
     local h = img.h
     return setmetatable({ _f = font, _img = img, size = h, asc = h, desc = 0, lh = h, lineheight = 1 }, Font)
 end
-function Font:getWidth(text)
-    return font_width(self._f, plain(text))
-end
+-- The engine measures strings and numbers itself (native/src/text.c).
+Font.getWidth = N.font_width_method(function(self, text) return N.font_width(self._f, plain(text)) end)
 function Font:getHeight() return floor(self.asc - self.desc + 0.5) end
 function Font:getAscent() return self.asc end
 function Font:getDescent() return self.desc end
@@ -554,24 +553,9 @@ function g.printf(text, x, y, limit, align, r, sx, sy, ox, oy)
     else N.font_printf(font._f, text, limit, align, lh, x, y, r, sx, sy, ox, oy) end
 end
 
--- primitives (transform + colour applied in C)
-local fill_rect, round_rect, polygon, polyline, ellipse, arc = N.fill_rect, N.round_rect, N.polygon, N.polyline, N.ellipse, N.arc
-function g.rectangle(mode, x, y, w, h, rx, ry)
-    if mode == "fill" and not (rx and rx > 0) then return fill_rect(x, y, w, h) end
-    round_rect(mode == "fill", linew, x, y, w, h, rx, ry)
-end
-function g.polygon(mode, ...) polygon(mode == "fill", linew, ...) end
-function g.line(...) polyline(linew, ...) end
-function g.circle(mode, x, y, r, segs) ellipse(mode == "fill", linew, x, y, r, r, segs or 24) end
-function g.ellipse(mode, x, y, rx, ry, segs) ellipse(mode == "fill", linew, x, y, rx, ry or rx, segs or 24) end
--- arc(drawmode, arctype, x, y, radius, angle1, angle2 [, segments]); arctype "pie" (default), "open", "closed", or left out.
-function g.arc(mode, arctype, x, y, radius, a1, a2, segments)
-    if type(arctype) == "number" then arctype, x, y, radius, a1, a2, segments = "pie", arctype, x, y, radius, a1, a2 end
-    arc(mode == "fill", linew, arctype or "pie", x, y, radius, a1, a2, segments or 20)
-end
--- points(x1, y1, x2, y2, ...), points({ x1, y1, x2, y2, ... }) or points({ {x, y, r, g, b, a}, ... }): a square of the point size
--- centred on each position. The engine keeps the size, which setPointSize in extras.lua sets.
-g.points = N.points
+-- Shapes are functions of the engine (native/src/shapes.c), which also keeps the line width, the line join and the point size.
+g.rectangle, g.circle, g.ellipse, g.arc = N.rectangle, N.circle, N.ellipse, N.arc
+g.polygon, g.line, g.points = N.polygon, N.line, N.points
 
 -- frame handling
 local screenshots = {}

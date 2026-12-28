@@ -514,12 +514,12 @@ end, Text)
 local font_cache = {}
 function g.newFont(path, size)
     if type(path) == "number" then size = path; path = DEFAULT_FONT end
-    size = size or 12
+    size = floor(size or 12)
     if size <= 0 then error("Invalid TrueType font size: " .. size, 2) end
     local file, bytes, name = file_source(path or DEFAULT_FONT)
-    local nf, asc, desc, lh = N.font_load(file, size, bytes)
+    local nf, asc, desc, height = N.font_load(file, size, bytes)
     if not nf then error("TrueType Font loading error: " .. tostring(asc) .. " (" .. name .. ")", 2) end
-    return filtered(setmetatable({ _f = nf, size = size, asc = asc, desc = desc, lh = lh, lineheight = 1 }, Font))
+    return filtered(setmetatable({ _f = nf, size = size, asc = asc, desc = desc, height = height, lineheight = 1 }, Font))
 end
 lv1lua.nativeFont = { wrap = function(fields) return filtered(setmetatable(fields, Font)) end, source = file_source, newFont = g.newFont }
 function g.setFont(f) cur_font = f; N.print_font(f and f._f) end
@@ -542,11 +542,11 @@ function g.newImageFont(src, glyphs, extra)
     if getmetatable(src) == Image then img = src else img = g.newImage(src) end
     local font = N.font_image(img._tex, glyphs, extra or 0)
     local h = img.h
-    return filtered(setmetatable({ _f = font, _img = img, size = h, asc = h, desc = 0, lh = h, lineheight = 1 }, Font))
+    return filtered(setmetatable({ _f = font, _img = img, size = h, asc = h, desc = 0, height = h, lineheight = 1 }, Font))
 end
 -- The engine measures strings and numbers itself (native/src/text.c).
 Font.getWidth = N.font_width_method(function(self, text) return N.font_width(self._f, plain(text)) end)
-function Font:getHeight() return self.height or floor(self.asc - self.desc + 0.5) end
+function Font:getHeight() return self.height end
 function Font:getAscent() return self.asc end
 function Font:getDescent() return self.desc end
 function Font:getBaseline() return self.asc end

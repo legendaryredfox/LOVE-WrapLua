@@ -47,7 +47,7 @@ local function newBMFont(text, name, pictures)
     end
     local image = g.newImage(data)
     local made = native_font.wrap({ _f = N.font_bitmap(image._tex, font.ascent, font.lineHeight, chars, kernings), _img = image,
-        size = font.lineHeight, asc = font.ascent, desc = 0, height = font.lineHeight, lh = font.lineHeight, lineheight = 1 })
+        size = font.lineHeight, asc = font.ascent, desc = 0, height = font.lineHeight, lineheight = 1 })
     return made, data
 end
 
@@ -90,7 +90,7 @@ local function rasterizer(font, new, data, ascent) return setmetatable({ _font =
 function Rasterizer:getHeight() return self._font:getHeight() end
 function Rasterizer:getAscent() return self._ascent or math.floor(self._font:getAscent() + 0.5) end
 function Rasterizer:getDescent() return math.floor(self._font:getDescent() + 0.5) end
-function Rasterizer:getLineHeight() return math.floor(self._font.lh + 0.5) end
+function Rasterizer:getLineHeight() return math.floor(self._font.height * (self._data and 1 or 1.25)) end
 function Rasterizer:getAdvance() return (N.font_info(self._font._f)) end
 function Rasterizer:getGlyphCount() return (select(2, N.font_info(self._font._f))) end
 function Rasterizer:hasGlyphs(...) return self._font:hasGlyphs(...) end

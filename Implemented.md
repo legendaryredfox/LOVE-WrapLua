@@ -115,6 +115,7 @@ are native.
 printf line spacing is `getHeight() * getLineHeight()` and wrapping is measured
 with the font itself. Unlike LÖVE, getHeight is the requested size and the
 default line height is 1.2, which together give roughly LÖVE's spacing.
+The native PSP backend has LÖVE's own metrics: the size is that of the em, and heights, widths and kerning are whole pixels.
 
 ### Image object methods
 

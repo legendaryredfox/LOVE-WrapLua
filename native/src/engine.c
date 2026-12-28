@@ -993,7 +993,8 @@ static int font_gc(lua_State *L) {
     free(f->pages); free(f->glyphs); free(f->own); f->own = NULL; free(f->kern); free(f->pairs); free(f->data); f->pairs = NULL; f->nfallbacks = 0; f->pages = NULL; f->glyphs = NULL; f->kern = NULL; f->data = NULL;
     return 0;
 }
-/* native.font_load(path, size) or (nil, size, bytes) -> font, ascent, descent, line height, or nil and a message */
+/* native.font_load(path, size) or (nil, size, bytes) -> font, ascent, descent, height, or nil and a message. size is that of the em. As in LÖVE, the
+   metrics, the widths and the kerning are whole pixels, and kerning comes from the "kern" table alone. */
 static int l_font_load(lua_State *L) { trace("fontload");
     size_t len;
     float size = luaL_checknumber(L, 2);
@@ -1003,14 +1004,15 @@ static int l_font_load(lua_State *L) { trace("fontload");
     if (!f->data) return 2;
     int start = len > 12 ? stbtt_GetFontOffsetForIndex(f->data, 0) : -1;
     if (start < 0 || !stbtt_InitFont(&f->info, f->data, start)) { lua_pushnil(L); lua_pushstring(L, "bad font"); return 2; }
-    f->lscale = stbtt_ScaleForPixelHeight(&f->info, size);
+    f->info.gpos = 0;
+    f->lscale = stbtt_ScaleForMappingEmToPixels(&f->info, size);
     f->size = size;
     int a, d, g; stbtt_GetFontVMetrics(&f->info, &a, &d, &g);
-    f->ascent = a * f->lscale; f->descent = d * f->lscale; f->lineh = f->line1 = (a - d + g) * f->lscale;
+    f->ascent = ceilf(a * f->lscale); f->descent = floorf(d * f->lscale); f->lineh = f->line1 = floorf((a - d + g) * f->lscale + 0.5f);
     f->hash = GLYPH_HASH; f->shift = 19;
     f->glyphs = calloc(GLYPH_HASH, sizeof(Glyph));
     if (!f->glyphs) { lua_pushnil(L); lua_pushstring(L, "out of memory"); return 2; }
-    if (f->info.kern || f->info.gpos) f->kern = calloc(KERN_HASH, sizeof(Kern));
+    if (f->info.kern) f->kern = calloc(KERN_HASH, sizeof(Kern));
     stats.fonts++;
     lua_pushnumber(L, f->ascent); lua_pushnumber(L, f->descent); lua_pushnumber(L, f->lineh);
     return 4;
@@ -1072,9 +1074,9 @@ static Glyph *font_glyph_find(Font *f, int cp, int q) {
             g->key = key; g->page = -1;
             const Font *from = font_with(f, cp);
             int adv, lsb; stbtt_GetCodepointHMetrics(&from->info, cp, &adv, &lsb);
-            g->adv = adv * from->lscale;
+            g->adv = floorf(adv * from->lscale + 0.5f);
             if (!q) return g;
-            float rs = stbtt_ScaleForPixelHeight(&from->info, from == f ? q : q * from->size / f->size);
+            float rs = stbtt_ScaleForMappingEmToPixels(&from->info, from == f ? q : q * from->size / f->size);
             int x0, y0, x1, y1; stbtt_GetCodepointBitmapBox(&from->info, cp, rs, rs, &x0, &y0, &x1, &y1);
             int bw = x1 - x0, bh = y1 - y0;
             if (bw > 0 && bh > 0 && bw + 2 <= TILE_MAX && bh + 2 <= TILE_MAX) {
@@ -1127,7 +1129,10 @@ static float kern_find(Font *f, Kern *k, Kern *other, int a, int b) {
     if (other->a == a && other->b == b) return other->k;
     if (k->b && !other->b) k = other;
     k->a = a; k->b = b;
-    if (!f->image) { k->k = stbtt_GetCodepointKernAdvance(&f->info, a, b) * f->lscale; return k->k; }
+    if (!f->image) {   /* less of it in small sizes, as FreeType has it */
+        k->k = floorf(stbtt_GetCodepointKernAdvance(&f->info, a, b) * f->lscale * (f->size < 25 ? f->size / 25 : 1) + 0.5f);
+        return k->k;
+    }
     k->k = 0;
     for (int n = -1; n < f->nfallbacks; n++) {   /* the first font that has both characters tells */
         const Font *from = n < 0 ? f : f->fallbacks[n];

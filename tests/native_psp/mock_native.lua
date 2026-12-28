@@ -42,6 +42,30 @@ function M.mul_matrix(a, b, c, d, e, f)
     local E, F = m[1] * e + m[3] * f + m[5], m[2] * e + m[4] * f + m[6]
     m = { A * a + C * b, B * a + D * b, A * c + C * d, B * c + D * d, E, F }
 end
+function M.transform_point(x, y) return m[1] * x + m[3] * y + m[5], m[2] * x + m[4] * y + m[6] end
+function M.inverse_transform_point(x, y)
+    local det = m[1] * m[4] - m[2] * m[3]
+    if det == 0 then return x, y end
+    x, y = x - m[5], y - m[6]
+    return (m[4] * x - m[3] * y) / det, (m[1] * y - m[2] * x) / det
+end
+-- the `_m` of a love.math Transform, on top of the current matrix or in its place
+function M.apply_transform(t) local v = t._m; M.mul_matrix(v[1], v[2], v[4], v[5], v[7], v[8]) end
+function M.replace_transform(t) local v = t._m; M.set_matrix(v[1], v[2], v[4], v[5], v[7], v[8]) end
+-- points(x1, y1, ...), points({ x1, y1, ... }) or points({ { x, y [, r, g, b [, a]] }, ... })
+function M.points(...)
+    local list = ...
+    if type(list) ~= "table" then list = { ... } elseif type(list[1]) == "table" then
+        for i, p in ipairs(list) do
+            assert(type(p) == "table" and tonumber(p[1]) and tonumber(p[2]), "point " .. i)
+            if p[3] then assert(tonumber(p[3]) and tonumber(p[4]) and tonumber(p[5]) and tonumber(p[6] or 1), "colour of point " .. i) end
+        end
+        for i = 1, #list do assert(type(list[i]) == "table", "point " .. i) end
+        return rec("points", ...)
+    end
+    for i = 1, #list - #list % 2 do assert(tonumber(list[i]), "coordinate " .. i) end
+    return rec("points", ...)
+end
 -- The finished frame holds the clear colour of the frame end_frame closed, as the engine's does when nothing is drawn
 -- over it.
 local screen, drawing = "\0\0\0\255", "\0\0\0\255"
@@ -51,7 +75,7 @@ function M.clear(r, g, b, a)
     return rec("clear", r, g, b, a)
 end
 function M.end_frame(...) screen = drawing; return rec("end_frame", ...) end
-for _, n in ipairs({ "tex_filter", "draw", "polygon", "polyline", "ellipse", "arc", "round_rect", "fill_rect", "draw_mesh", "prep_draw", "begin_frame", "scissor", "blend", "font_draw", "font_printf", "cpu", "exit", "tex_mem", "palette", "canvas_set", "suppress" }) do
+for _, n in ipairs({ "tex_filter", "draw", "polygon", "polyline", "ellipse", "arc", "round_rect", "fill_rect", "point_size", "draw_mesh", "prep_draw", "begin_frame", "scissor", "blend", "font_draw", "font_printf", "cpu", "exit", "tex_mem", "palette", "canvas_set", "suppress" }) do
     M[n] = function(...) return rec(n, ...) end
 end
 local cr, cg, cb, ca = 1, 1, 1, 1

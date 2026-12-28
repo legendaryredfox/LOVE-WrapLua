@@ -111,51 +111,47 @@ function love.math.randomNormal(stddev, mean)
 end
 
 -- ── RandomGenerator objects ──────────────────────────────────────
+-- The state words are fields of the object, so a backend can put a faster method in the class.
+local RandomGenerator = {}
+RandomGenerator.__index = RandomGenerator
+
 function love.math.newRandomGenerator(seed1, seed2)
-    local s = _newState(seed1, seed2)
-    local rng = {}
+    return setmetatable(_newState(seed1, seed2), RandomGenerator)
+end
 
-    function rng:setSeed(s1, s2)
-        s.s1, s.s2, s.s3 = _seedState(s1, s2)
-    end
+function RandomGenerator:setSeed(seed1, seed2)
+    self.s1, self.s2, self.s3 = _seedState(seed1, seed2)
+end
 
-    function rng:getSeed()
-        return s.s1, s.s2
-    end
+function RandomGenerator:getSeed()
+    return self.s1, self.s2
+end
 
-    function rng:random(a, b)
-        return _next(s, a, b)
-    end
+RandomGenerator.random = _next
+RandomGenerator.randomNormal = _normal
 
-    function rng:randomNormal(stddev, mean)
-        return _normal(s, stddev, mean)
-    end
+-- Both state words have to survive a round-trip, so the state is a pair.
+function RandomGenerator:getState()
+    if self.s3 then return self.s1 .. "," .. self.s2 .. "," .. self.s3 end
+    return self.s1 .. "," .. self.s2
+end
 
-    -- Both state words have to survive a round-trip, so the state is a pair.
-    function rng:getState()
-        if s.s3 then return s.s1 .. "," .. s.s2 .. "," .. s.s3 end
-        return s.s1 .. "," .. s.s2
-    end
-
-    function rng:setState(str)
-        local a, b, c = tostring(str):match("^(%-?%d+),(%-?%d+),?(%-?%d*)$")
-        if a then
-            -- Restore verbatim (a saved state is already in range); only guard
-            -- against the zero fixed point.
-            s.s1 = tonumber(a) % M1
-            s.s2 = tonumber(b) % M2
-            if s.s1 == 0 then s.s1 = 1 end
-            if s.s2 == 0 then s.s2 = 1 end
-            if not EXACT53 then
-                s.s3 = (tonumber(c) or (s.s1 + s.s2)) % M3
-                if s.s3 == 0 then s.s3 = 1 end
-            end
-        else
-            -- Older saves stored a single number.
-            local n = tonumber(str)
-            if n then s.s1, s.s2, s.s3 = _seedState(n) end
+function RandomGenerator:setState(str)
+    local a, b, c = tostring(str):match("^(%-?%d+),(%-?%d+),?(%-?%d*)$")
+    if a then
+        -- Restore verbatim (a saved state is already in range); only guard
+        -- against the zero fixed point.
+        self.s1 = tonumber(a) % M1
+        self.s2 = tonumber(b) % M2
+        if self.s1 == 0 then self.s1 = 1 end
+        if self.s2 == 0 then self.s2 = 1 end
+        if not EXACT53 then
+            self.s3 = (tonumber(c) or (self.s1 + self.s2)) % M3
+            if self.s3 == 0 then self.s3 = 1 end
         end
+    else
+        -- Older saves stored a single number.
+        local n = tonumber(str)
+        if n then self.s1, self.s2, self.s3 = _seedState(n) end
     end
-
-    return rng
 end

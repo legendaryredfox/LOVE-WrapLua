@@ -615,6 +615,49 @@ describe("shared love.math and love.data", function()
         local a, b = love.math.newRandomGenerator(5), love.math.newRandomGenerator(5)
         eq(a:random(), b:random())
     end)
+    it("a RandomGenerator gives the numbers of the shared Lua, from any seed and state", function()
+        local kept = love.math
+        love.math = {}
+        dofile("LOVE-WrapLua/math/random.lua")
+        local lua = love.math
+        love.math = kept
+        for _, seed in ipairs({ 0, 1, 7, 123456, 1700000000, -5, 0.5 }) do
+            local a, b = love.math.newRandomGenerator(seed), lua.newRandomGenerator(seed)
+            for i = 1, 200 do
+                eq(a:random(), b:random()); eq(a:random(6), b:random(6)); eq(a:random(-3, 1000), b:random(-3, 1000))
+                eq(a:random(0.5, 9.25), b:random(0.5, 9.25))
+            end
+            eq(a:getState(), b:getState())
+            eq(a:randomNormal(2, 5), b:randomNormal(2, 5))
+            b:setState(a:getState()); eq(a:random(1e6), b:random(1e6))
+        end
+        local r = love.math.newRandomGenerator(3)
+        ok(not pcall(r.random)); ok(not pcall(r.random, {})); ok(not pcall(r.random, r, "x")); ok(not pcall(r.random, r, 1, {}))
+    end)
+    it("a Transform gives the numbers of the shared Lua", function()
+        local kept = love.math
+        love.math = {}
+        dofile("LOVE-WrapLua/math/transform.lua")
+        local lua = love.math
+        love.math = kept
+        local function same(a, b, what)
+            local m, n = { a:getMatrix() }, { b:getMatrix() }
+            for i = 1, 16 do ok(math.abs(m[i] - n[i]) < 2e-3, what .. " " .. i .. ": want " .. n[i] .. ", got " .. m[i]) end
+        end
+        local a, b = love.math.newTransform(3, 4, 0.7, 2, -3, 5, 6, 0.2, 0.1), lua.newTransform(3, 4, 0.7, 2, -3, 5, 6, 0.2, 0.1)
+        same(a, b, "new")
+        for _, call in ipairs({ { "translate", 5, -7 }, { "rotate", 1.1 }, { "scale", 2 }, { "scale", 0.5, 3 }, { "shear", 0.3, 0.1 }, { "translate", 0.5, 2 } }) do
+            eq(a[call[1]](a, call[2], call[3]), a); b[call[1]](b, call[2], call[3]); same(a, b, call[1])
+        end
+        local x, y = a:transformPoint(3, -2); local u, v = b:transformPoint(3, -2); ok(math.abs(x - u) < 5e-3); ok(math.abs(y - v) < 5e-3)
+        x, y = a:inverseTransformPoint(x, y); ok(math.abs(x - 3) < 5e-3); ok(math.abs(y + 2) < 5e-3)
+        local c, d = a:clone(), b:clone()
+        eq(a:apply(love.math.newTransform(1, 2, 0.5)), a); b:apply(lua.newTransform(1, 2, 0.5)); same(a, b, "apply"); same(c, d, "clone")
+        a:apply(a); b:apply(b); same(a, b, "apply itself")
+        eq(a:setTransformation(1, 2), a); b:setTransformation(1, 2); same(a, b, "setTransformation"); same(a:reset(), b:reset(), "reset")
+        x, y = a:scale(0):inverseTransformPoint(3, 4); eq(x, 3); eq(y, 4)
+        ok(not pcall(a.translate, a, "x", 1)); ok(not pcall(a.translate, {}, 1, 1)); ok(not pcall(a.apply, a, {})); ok(not pcall(a.rotate, a))
+    end)
     it("love.math.newTransform composes", function()
         local t = love.math.newTransform(5, 6, 0, 2, 3)
         local x, y = t:transformPoint(1, 1); eq(x, 7); eq(y, 9)
@@ -720,16 +763,44 @@ describe("audio sources", function()
     end)
 end)
 
+-- What the engine draws is read from the finished frame: row() lists the colours of a piece of a line, lit() writes one character
+-- a pixel, "|" for white. The mock only keeps the calls.
+local function row(y, x0, x1)
+    local px, out = N.screen_rgba(), {}
+    for x = x0, x1 do local i = (y * 480 + x) * 4; out[#out + 1] = px:byte(i + 1) .. "," .. px:byte(i + 2) .. "," .. px:byte(i + 3) end
+    return out
+end
+local function lit(y, x0, x1)
+    local out = row(y, x0, x1)
+    for i, c in ipairs(out) do out[i] = c == "0,0,0" and "." or c == "255,255,255" and "|" or c == "255,0,0" and "r" or c == "0,255,0" and "g" or "?" end
+    return table.concat(out)
+end
+local function picture(fn)
+    love.graphics.present(); love.graphics.clear(0, 0, 0, 1); love.graphics.setColor(1, 1, 1, 1); fn(); love.graphics.setColor(1, 1, 1, 1); love.graphics.present()
+end
+
 describe("api added by extras.lua", function()
     local g = love.graphics
     local function near(a, b) ok(math.abs(a - b) < 1e-9, "want " .. b .. ", got " .. a) end
     it("points draws a square per point, from numbers, a flat table or coloured tables", function()
-        N.reset(); g.setPointSize(3)
-        g.points(10, 20, 30, 40); eq(N.count("fill_rect"), 2)
-        local c = N.last("fill_rect"); near(c[2], 28.5); near(c[3], 38.5); near(c[4], 3)
-        N.reset(); g.points({ 1, 2, 3, 4, 5, 6 }); eq(N.count("fill_rect"), 3)
-        N.reset(); g.points({ { 1, 2, 1, 0, 0, 1 }, { 3, 4 } }); eq(N.count("fill_rect"), 2)
+        N.reset(); g.setPointSize(3); eq(g.getPointSize(), 3); eq(N.last("point_size")[2], 3)
+        g.points(10, 20, 30, 40); eq(N.last("points")[4], 30)
+        g.points({ 1, 2, 3, 4, 5, 6 }); g.points({ { 1, 2, 1, 0, 0, 1 }, { 3, 4 } }); eq(N.count("points"), 3)
+        g.points(); g.points({}); g.points(1)
+        ok(not pcall(g.points, "x", 1)); ok(not pcall(g.points, { { 1 } })); ok(not pcall(g.points, { { 1, 2 }, 3 }))
         g.setPointSize(1); g.setColor(1, 1, 1, 1)
+    end)
+    it("points are squares of the point size, in their own colours, under the transform", function()
+        if not N.PICTURES then return end
+        picture(function()
+            g.setPointSize(3); g.points(11.5, 20.5, 21.5, 20.5); g.points({ 31.5, 20.5 })
+            g.points({ { 41.5, 20.5, 1, 0, 0 }, { 51.5, 20.5, 0, 1, 0, 1 }, { 61.5, 20.5 } })
+            g.setPointSize(1); g.points(71.5, 20.5)
+            g.push(); g.translate(80, 20); g.scale(4); g.points(0.5, 0.5); g.pop()
+        end)
+        eq(lit(20, 9, 13), ".|||."); eq(lit(19, 19, 23), ".|||."); eq(lit(21, 29, 33), ".|||."); eq(lit(18, 9, 33), ("."):rep(25)); eq(lit(22, 9, 33), ("."):rep(25))
+        eq(lit(20, 39, 43), ".rrr."); eq(lit(20, 49, 53), ".ggg."); eq(lit(20, 59, 63), ".ggg."); eq(lit(20, 70, 72), ".|."); eq(lit(23, 79, 84), ".||||.")
+        local cr, cg, cb = g.getColor(); eq(cr, 1); eq(cg, 1); eq(cb, 1)
     end)
     it("line style, join, point size, wireframe, colour mask and depth mode read back", function()
         eq(g.getLineStyle(), "smooth"); g.setLineStyle("rough"); eq(g.getLineStyle(), "rough")
@@ -940,20 +1011,6 @@ describe("ImageFont", function()
         eq(g.newImageFont(g.newImage("imgfont.png"), "ab"):getWidth("ab"), 5)
         eq(g.newImageFont(love.image.newImageData("imgfont.png"), "ab"):getWidth("ab"), 5)
     end)
-    -- What the engine draws is read from the finished frame; "|" is a white pixel. The mock only keeps the calls.
-    local function row(y, x0, x1)
-        local px, out = N.screen_rgba(), {}
-        for x = x0, x1 do local i = (y * 480 + x) * 4; out[#out + 1] = px:byte(i + 1) .. "," .. px:byte(i + 2) .. "," .. px:byte(i + 3) end
-        return out
-    end
-    local function lit(y, x0, x1)
-        local out = row(y, x0, x1)
-        for i, c in ipairs(out) do out[i] = c == "0,0,0" and "." or c == "255,255,255" and "|" or c == "255,0,0" and "r" or c == "0,255,0" and "g" or "?" end
-        return table.concat(out)
-    end
-    local function picture(fn)
-        g.present(); g.clear(0, 0, 0, 1); g.setColor(1, 1, 1, 1); fn(); g.setColor(1, 1, 1, 1); g.present()
-    end
     it("print, printf and Text go through the engine's font calls", function()
         local f = g.newImageFont("imgfont.png", "ab"); g.setFont(f)
         N.reset(); g.print("ab", 10, 20); eq(N.count("draw"), 0)

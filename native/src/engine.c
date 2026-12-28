@@ -408,16 +408,31 @@ static int l_get_matrix(lua_State *L) {
     for (int k = 0; k < 6; k++) lua_pushnumber(L, M[k]);
     return 6;
 }
-/* set_matrix(a, b, c, d, e, f): replaces the top matrix (love.graphics.replaceTransform). */
+/* set_matrix(a, b, c, d, e, f): replaces the top matrix. */
 static int l_set_matrix(lua_State *L) { getm(L, 1, M); return 0; }
-/* mul_matrix(a, b, c, d, e, f): M = M * T (love.graphics.applyTransform). */
-static int l_mul_matrix(lua_State *L) {
-    float t[6]; getm(L, 1, t);
+/* mul_matrix(a, b, c, d, e, f): M = M * T. apply_transform and replace_transform in mathobj.c take a love.math Transform. */
+void eng_transform(const float *t, int replace) {
+    if (replace) { memcpy(M, t, sizeof M); return; }
     float a = M[0], b = M[1], c = M[2], d = M[3];
     float e = M[0] * t[4] + M[2] * t[5] + M[4], f = M[1] * t[4] + M[3] * t[5] + M[5];
     M[0] = a * t[0] + c * t[1]; M[1] = b * t[0] + d * t[1];
     M[2] = a * t[2] + c * t[3]; M[3] = b * t[2] + d * t[3];
-    M[4] = e; M[5] = f; return 0;
+    M[4] = e; M[5] = f;
+}
+static int l_mul_matrix(lua_State *L) { float t[6]; getm(L, 1, t); eng_transform(t, 0); return 0; }
+static int l_transform_point(lua_State *L) {
+    float x = luaL_checknumber(L, 1), y = luaL_checknumber(L, 2);
+    lua_pushnumber(L, M[0] * x + M[2] * y + M[4]); lua_pushnumber(L, M[1] * x + M[3] * y + M[5]);
+    return 2;
+}
+static int l_inverse_transform_point(lua_State *L) {
+    float x = luaL_checknumber(L, 1), y = luaL_checknumber(L, 2), det = M[0] * M[3] - M[1] * M[2];
+    if (det != 0) {
+        float dx = x - M[4], dy = y - M[5];
+        x = (M[3] * dx - M[2] * dy) / det; y = (M[0] * dy - M[1] * dx) / det;
+    }
+    lua_pushnumber(L, x); lua_pushnumber(L, y);
+    return 2;
 }
 /* native.prep_draw(S, tx, ty, r, ox, oy, sc): push; scale(S); translate(tx,ty); rotate(r) if r~=0; translate(ox,oy); scale(sc).
    Balatro's prep_draw in one call. */
@@ -510,14 +525,23 @@ static void fill_points(int n) {
     unsigned col = pack4(cur_r, cur_g, cur_b, cur_a);
     VertC *v = col_reserve((n - 2) * 3);
     VertC first, prev, cur;
+    float m[6]; memcpy(m, M, sizeof m);   /* a copy: writing vertices could change M, for all the compiler knows */
     for (int i = 0; i < n; i++) {
         float x = pts[2 * i], y = pts[2 * i + 1];
-        cur.x = M[0] * x + M[2] * y + M[4]; cur.y = M[1] * x + M[3] * y + M[5]; cur.z = 0; cur.color = col;
+        cur.x = m[0] * x + m[2] * y + m[4]; cur.y = m[1] * x + m[3] * y + m[5]; cur.z = 0; cur.color = col;
         if (i == 0) first = cur;
         else if (i >= 2) { *v++ = first; *v++ = prev; *v++ = cur; }
         prev = cur;
     }
     nbc += (n - 2) * 3;
+}
+static inline void put_quad(VertC *v, unsigned col, float x0, float y0, float x1, float y1, float x2, float y2, float x3, float y3) {
+    v[0].color = col; v[0].x = x0; v[0].y = y0; v[0].z = 0;
+    v[1].color = col; v[1].x = x1; v[1].y = y1; v[1].z = 0;
+    v[2].color = col; v[2].x = x2; v[2].y = y2; v[2].z = 0;
+    v[3].color = col; v[3].x = x0; v[3].y = y0; v[3].z = 0;
+    v[4].color = col; v[4].x = x2; v[4].y = y2; v[4].z = 0;
+    v[5].color = col; v[5].x = x3; v[5].y = y3; v[5].z = 0;
 }
 /* one quad per segment, lw wide in local coords */
 static void stroke_points(int n, int closed, float lw) {
@@ -525,19 +549,21 @@ static void stroke_points(int n, int closed, float lw) {
     if (suppress_draw || n < 2) return;
     unsigned col = pack4(cur_r, cur_g, cur_b, cur_a);
     VertC *v = col_reserve(segs * 6);
-    for (int i = 0; i < segs; i++) {
-        const float *a = &pts[2 * i], *b = &pts[i + 1 < n ? 2 * i + 2 : 0];
-        float dx = b[0] - a[0], dy = b[1] - a[1], len = sqrtf(dx * dx + dy * dy);
+    const float *p = pts;
+    float m0 = M[0], m1 = M[1], m2 = M[2], m3 = M[3], m4 = M[4], m5 = M[5], half = lw / 2;
+    float ax = p[0], ay = p[1], sax = m0 * ax + m2 * ay + m4, say = m1 * ax + m3 * ay + m5;   /* sax, say: a on the screen */
+    int quads = 0;
+    for (int i = 1; i <= segs; i++) {
+        const float *b = i < n ? &p[2 * i] : p;
+        float bx = b[0], by = b[1], dx = bx - ax, dy = by - ay, len = sqrtf(dx * dx + dy * dy);
         if (len == 0) continue;
-        float nx = -dy / len * lw / 2, ny = dx / len * lw / 2;
-        float px[4] = {a[0] + nx, b[0] + nx, b[0] - nx, a[0] - nx}, py[4] = {a[1] + ny, b[1] + ny, b[1] - ny, a[1] - ny};
-        VertC q[4];
-        for (int k = 0; k < 4; k++) {
-            q[k].x = M[0] * px[k] + M[2] * py[k] + M[4]; q[k].y = M[1] * px[k] + M[3] * py[k] + M[5]; q[k].z = 0; q[k].color = col;
-        }
-        v[0] = q[0]; v[1] = q[1]; v[2] = q[2]; v[3] = q[0]; v[4] = q[2]; v[5] = q[3];
-        v += 6; nbc += 6;
+        float k = half / len, nx = -dy * k, ny = dx * k, ox = m0 * nx + m2 * ny, oy = m1 * nx + m3 * ny;
+        float sbx = m0 * bx + m2 * by + m4, sby = m1 * bx + m3 * by + m5;
+        put_quad(v, col, sax + ox, say + oy, sbx + ox, sby + oy, sbx - ox, sby - oy, sax - ox, say - oy);
+        v += 6; quads++;
+        ax = bx; ay = by; sax = sbx; say = sby;
     }
+    nbc += quads * 6;
 }
 static void shape(int fill, int n, float lw) { if (fill) fill_points(n); else stroke_points(n, 1, lw); }
 /* the points of argument i: a flat table {x1, y1, ...}, or this and the following arguments; returns how many */
@@ -643,6 +669,52 @@ static int l_fill_rect(lua_State *L) {
     float x = luaL_checknumber(L, 1), y = luaL_checknumber(L, 2), w = luaL_checknumber(L, 3), h = luaL_checknumber(L, 4);
     float px[4] = {x, x + w, x + w, x}, py[4] = {y, y, y + h, y + h};
     quad4(px, py); return 0;
+}
+/* love.graphics.points: points(x1, y1, ...), points({x1, y1, ...}) or points({{x, y [, r, g, b [, a]]}, ...}). A point is a square,
+   point_size wide in local coords. One without a colour takes that of the point before it, the first one the current colour. */
+static float point_size = 1;
+static int l_point_size(lua_State *L) { point_size = luaL_checknumber(L, 1); return 0; }
+static float point_field(lua_State *L, int i, int k, int n) {
+    lua_rawgeti(L, i, k);
+    if (!lua_isnumber(L, -1) && !(k == 6 && lua_isnil(L, -1))) return luaL_error(L, "value %d of point %d is not a number", k, n);
+    float v = lua_isnil(L, -1) ? 1 : (float)lua_tonumber(L, -1);
+    lua_pop(L, 1);
+    return v;
+}
+static int l_points(lua_State *L) {
+    int coloured = 0, n;
+    if (lua_istable(L, 1)) { lua_rawgeti(L, 1, 1); coloured = lua_istable(L, -1); lua_settop(L, 1); }
+    unsigned col = pack4(cur_r, cur_g, cur_b, cur_a);
+    unsigned *cols = NULL;
+    if (coloured) {
+        /* the colours stay in the buffer behind the coordinates until everything is read: an error must leave no half batch */
+        n = (int)lua_objlen(L, 1);
+        float *p = pts_reserve(L, n + (n + 1) / 2);
+        cols = (unsigned *)(p + 2 * n);
+        for (int i = 0; i < n; i++) {
+            lua_rawgeti(L, 1, i + 1);
+            if (!lua_istable(L, 2)) return luaL_error(L, "point %d is not a table", i + 1);
+            p[2 * i] = point_field(L, 2, 1, i + 1); p[2 * i + 1] = point_field(L, 2, 2, i + 1);
+            lua_rawgeti(L, 2, 3);
+            if (!lua_isnil(L, -1)) {
+                float r = point_field(L, 2, 3, i + 1), g = point_field(L, 2, 4, i + 1), b = point_field(L, 2, 5, i + 1);
+                col = pack4(r, g, b, point_field(L, 2, 6, i + 1));
+            }
+            cols[i] = col;
+            lua_settop(L, 1);
+        }
+    } else n = pts_args(L, 1);
+    if (suppress_draw || n < 1) return 0;
+    VertC *v = col_reserve(n * 6);
+    const float *p = pts;
+    float m0 = M[0], m1 = M[1], m2 = M[2], m3 = M[3], m4 = M[4], m5 = M[5], h = point_size / 2;
+    float ax = (m0 + m2) * h, ay = (m1 + m3) * h, bx = (m0 - m2) * h, by = (m1 - m3) * h;   /* centre to the corners (h, h) and (h, -h) */
+    for (int i = 0; i < n; i++, v += 6) {
+        float x = p[2 * i], y = p[2 * i + 1], sx = m0 * x + m2 * y + m4, sy = m1 * x + m3 * y + m5;
+        put_quad(v, cols ? cols[i] : col, sx - ax, sy - ay, sx + bx, sy + by, sx + ax, sy + ay, sx - bx, sy - by);
+    }
+    nbc += n * 6;
+    return 0;
 }
 /* native.draw_mesh(tex|nil, flat, mode, map|nil, first, last): LOVE's Mesh. `flat` holds 8 numbers per vertex
    (x, y, u, v, r, g, b, a; u and v in 0..1, colour in 0..1), `mode` is 1 fan, 2 strip, 3 triangles. `map` is an
@@ -1475,9 +1547,9 @@ void engine_gu_init(void) {
 
 static const luaL_Reg funcs[] = {
     {"image_load", l_image_load}, {"image_from_rgba", l_image_from_rgba}, {"tex_filter", l_tex_filter}, {"tex_pixel", l_tex_pixel}, {"draw", l_draw}, {"polygon", l_polygon}, {"polyline", l_polyline}, {"ellipse", l_ellipse}, {"arc", l_arc}, {"round_rect", l_round_rect},
-    {"fill_rect", l_fill_rect}, {"draw_mesh", l_draw_mesh}, {"b64encode", l_b64encode}, {"b64decode", l_b64decode}, {"set_color", l_set_color}, {"get_color", l_get_color}, {"push", l_push}, {"pop", l_pop},
+    {"fill_rect", l_fill_rect}, {"points", l_points}, {"point_size", l_point_size}, {"draw_mesh", l_draw_mesh}, {"b64encode", l_b64encode}, {"b64decode", l_b64decode}, {"set_color", l_set_color}, {"get_color", l_get_color}, {"push", l_push}, {"pop", l_pop},
     {"prep_draw", l_prep_draw}, {"origin", l_origin}, {"reset_stack", l_reset_stack}, {"translate", l_translate}, {"scale", l_scale}, {"rotate", l_rotate},
-    {"stack_depth", l_stack_depth}, {"shear", l_shear}, {"get_matrix", l_get_matrix}, {"set_matrix", l_set_matrix}, {"mul_matrix", l_mul_matrix},
+    {"stack_depth", l_stack_depth}, {"shear", l_shear}, {"get_matrix", l_get_matrix}, {"set_matrix", l_set_matrix}, {"mul_matrix", l_mul_matrix}, {"transform_point", l_transform_point}, {"inverse_transform_point", l_inverse_transform_point},
     {"begin_frame", l_begin}, {"clear", l_clear}, {"end_frame", l_end}, {"scissor", l_scissor}, {"blend", l_blend},
     {"font_load", l_font_load}, {"font_image", l_font_image}, {"font_line_height", l_font_line_height}, {"font_width", l_font_width}, {"font_has", l_font_has}, {"font_draw", l_font_draw}, {"print_object", l_print_object}, {"print_font", l_print_font}, {"font_wrap", l_font_wrap}, {"font_printf", l_font_printf},
     {"pad", l_pad}, {"time", l_time}, {"sleep", l_sleep}, {"mem", l_mem}, {"heap", l_heap}, {"tex_mem", l_texmem}, {"canvas_new", l_canvas_new}, {"canvas_set", l_canvas_set}, {"suppress", l_suppress}, {"canvas_pixel", l_canvas_pixel}, {"palette", l_palette}, {"cpu", l_cpu}, {"fpu_traps", l_fpu_traps}, {"exit", l_exit},
@@ -1492,6 +1564,7 @@ void particles_register(lua_State *L);
 void text_register(lua_State *L);
 void pixels_register(lua_State *L);
 void noise_register(lua_State *L);
+void mathobj_register(lua_State *L);
 #ifdef GAME_BALATRO
 int balatro_open(lua_State *L);
 #endif
@@ -1507,6 +1580,7 @@ int luaopen_native(lua_State *L) {
     text_register(L);
     pixels_register(L);
     noise_register(L);
+    mathobj_register(L);
 #ifdef GAME_BALATRO
     balatro_open(L);
 #endif

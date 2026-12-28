@@ -41,6 +41,9 @@ Balatro on the native backend boots and plays a hand on a PSP-3000. Results and 
   In PPSSPP a line of 19 characters in an image font costs 13 us instead of 358, a wrapped paragraph 0.40 ms instead of 14.1, `mapPixel` over
   32x32 pixels 2.5 ms instead of 34.5, `newImage` of those 0.19 ms instead of 5.8, a value of `noise` 3 us instead of 46. An `ImageData` takes 4
   bytes a pixel instead of about 32. New for image fonts: `"justify"`. `Font:setLineHeight` also counts in `print`.
+- Native PSP backend: `love.graphics.points`, `transformPoint`, `inverseTransformPoint` and the methods of `Transform` and `RandomGenerator` a game
+  calls every frame are C (`native/src/mathobj.c`, `engine.c`), and outlines are cheaper. In PPSSPP a point costs 2 us instead of 9, a circle's outline
+  12 instead of 22, a `Transform` set, applied and drawn with 11 instead of 20, `RandomGenerator:random` 3 instead of 9, with the same numbers.
 - `Transform:getMatrix` returns the matrix row by row, as LÖVE does, and `setMatrix` reads it so; both went by columns. `setMatrix` also takes a
   layout (`"row"`, `"column"`) and tables. On every backend.
 - `tests/native_psp/bench.lua` splits its cases over six emulators at once (`BENCH_JOBS`): 13 seconds instead of 23, with the same figures.

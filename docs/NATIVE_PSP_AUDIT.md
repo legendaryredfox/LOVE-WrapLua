@@ -436,7 +436,26 @@ The scenes `text`, `shapes`, `sprites` and `imagedata` are the same picture as w
 part it belongs to. `pixels.c` ran 36000 random operations on the desktop against the mock, and `noise.c` 200000 points against the
 Lua version, under the address and undefined behaviour sanitizers.
 
-Dearest cases left: outlines of circles (22 us), a `Transform` set and applied (20 us), `RandomGenerator:random` (9 us), `points` one at a time (9 us).
+### Points, outlines, Transform and RandomGenerator, 2026-12-28
+
+Measured the same way, not confirmed on the console.
+
+| Case | Before | Now |
+|---|---|---|
+| `points`, one call each | 9.0 us | 2.2 us |
+| `points`, each of a table of 200 | 3.1 us | 1.4 us |
+| `points`, each of a coloured table of 200 | 4.7 us | 3.2 us |
+| circle, outline | 21.6 us | 12.2 us |
+| rectangle, outline | 7.0 us | 5.5 us |
+| `push`, `Transform` set and applied, a sprite, `pop` | 20.1 us | 10.6 us |
+| `RandomGenerator:random(a, b)` | 8.8 us | 3.0 us |
+| `love.graphics.transformPoint` | 2.7 us | 1.1 us |
+
+`native/src/mathobj.c` works on the tables of the shared `math/transform.lua` and `math/random.lua`, so the rest of their methods stay Lua and a
+generator gives the same numbers as before. An outline maps each point to the screen once instead of four times per segment. The scenes `shapes`,
+`text` and `sprites`, and one with points and transforms, are the same picture as with the older engine.
+
+Dearest cases left: arcs (13 us), circle outlines (12 us), `Font:getWidth` (9 us for 19 characters), `Joystick:isGamepadDown` (5 us).
 
 ## 5. Risks and open items
 

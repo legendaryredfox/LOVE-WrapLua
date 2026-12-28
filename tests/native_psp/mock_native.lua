@@ -437,6 +437,8 @@ end
 function M.text_draw(t, ...) for _, it in ipairs(t.items) do rec("font_draw", t.font, it[1], ...) end end
 function M.text_print(f, text, limit, align, lh, ...) assert(f.font, "text_print(font, ...)"); rec("font_draw", f, flat(text), ...) end
 M.now = 0
+function M.power() return "battery", 80, 7200 end
+function M.display_sleep(on) M.sleeps = on end
 function M.time() M.now = M.now + 1 / 60; return M.now end
 function M.sleep() end
 function M.pad() return M.mask or 0, M.lx or 0, M.ly or 0 end

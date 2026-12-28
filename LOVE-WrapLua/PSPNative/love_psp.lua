@@ -180,10 +180,13 @@ love.system = {
     getOS = function() return CFG.os or "PSP" end,
     getProcessorCount = function() return 1 end,
     openURL = function() return false end,
-    getClipboardText = function() return "" end,
-    setClipboardText = function() end,
-    getPowerInfo = function() return "unknown", nil, nil end,
+    getPowerInfo = N.power,
 }
+do
+    local clipboard = ""   -- the PSP has none: the text lasts as long as the game
+    function love.system.getClipboardText() return clipboard end
+    function love.system.setClipboardText(text) clipboard = tostring(text) end
+end
 love.arg = { parseGameArguments = function() return {} end }
 love.data = {
     compress = function(_, _, data, level) return N.deflate(data, level) end,
@@ -199,23 +202,19 @@ love.window = {
     getDisplayCount = function() return 1 end,
     toPixels = function(...) return ... end, fromPixels = function(...) return ... end,
     getDPIScale = function() return 1 end, getPixelScale = function() return 1 end,
-    isOpen = function() return true end, getTitle = function() return CFG.title or "LOVE" end, setTitle = function() end,
+    isOpen = function() return true end, getTitle = function() return CFG.title or "LOVE" end, setTitle = function(title) CFG.title = title end,
     showMessageBox = function() return true end, setFullscreen = function() return true end,
     getFullscreen = function() return true end, setVSync = function() end, getVSync = function() return 1 end,
     hasFocus = function() return true end, getSafeArea = function() return 0, 0, W, H end,
-    isVisible = function() return true end, setIcon = function() return true end,
+    isVisible = function() return true end,
 }
 local noop = function() end
-love.mouse = {
-    setVisible = noop, isVisible = function() return false end, setGrabbed = noop, isGrabbed = function() return false end,
-    setRelativeMode = noop, getRelativeMode = function() return false end,
-    getPosition = function() return 0, 0 end, getX = function() return 0 end, getY = function() return 0 end,
-    isDown = function() return false end, setPosition = noop, newCursor = function() return {} end, setCursor = noop,
-}
+love.mouse = {}   -- core/kept.lua
 love.touch = { getTouches = function() return {} end, getPosition = function() return 0, 0 end }
+local key_repeat = false
 love.keyboard = {
-    isDown = function() return false end, isScancodeDown = function() return false end, setKeyRepeat = noop,
-    hasKeyRepeat = function() return false end, setTextInput = noop, hasTextInput = function() return false end,
+    isDown = function() return false end, isScancodeDown = function() return false end, setKeyRepeat = function(on) key_repeat = on and true or false end,
+    hasKeyRepeat = function() return key_repeat end, setTextInput = noop, hasTextInput = function() return false end,
     hasKeyboard = function() return false end,
 }
 
@@ -394,6 +393,8 @@ function Quad:release() return true end
 function Quad:typeOf(t) return t == "Quad" or t == "Object" end
 
 -- stubs for features the PSP lacks: shaders, canvas, video
+function Stub:type() return self._type or "Object" end
+function Stub:typeOf(name) return name == "Object" or name == self:type() end
 function Stub:send() end
 function Stub:sendColor() end
 function Stub:hasUniform() return false end
@@ -675,33 +676,40 @@ end
 love.audio = {}
 local NOAUDIO = loadfile("noaudio.flag") ~= nil   -- noaudio.flag next to the EBOOT: every source is silent (A/B runs)
 function love.audio.newSource(path, kind)
-    if NOAUDIO then return setmetatable({ _stub = true }, Stub) end
+    local silent = stub("Source")
+    if NOAUDIO then return silent() end
     if type(path) ~= "string" then
         PSP_LOG("audio: newSource needs a file name, got " .. type(path) .. "; silent source")
-        return setmetatable({ _stub = true }, Stub)
+        return silent()
     end
     local sibling = path:gsub("%.[oO][gG][gG]$", ".mp3")
     sibling = sibling:gsub("%.[wW][aA][vV]$", ".mp3")
     local p = resolve(sibling) or resolve(path)
     if not p then
         PSP_LOG("audio: " .. path .. " not found; silent source")
-        return setmetatable({ _stub = true }, Stub)
+        return silent()
     end
     local h, err = N.audio_new(p, kind == "stream")
     if not h then
         PSP_LOG("audio: " .. path .. ": " .. tostring(err) .. "; silent source")
-        return setmetatable({ _stub = true }, Stub)
+        return silent()
     end
     return wrap_source(h, kind or "static")
 end
+-- true when every call answers true
 local function each(list, fn, ...)
     if #list == 1 and type(list[1]) == "table" and not getmetatable(list[1]) then list = list[1] end
-    for i = 1, #list do local s = list[i]; if s and s[fn] then s[fn](s, ...) end end
+    local all = true
+    for i = 1, #list do local s = list[i]; if s and s[fn] and not s[fn](s, ...) then all = false end end
+    return all
 end
-function love.audio.play(...) each({ ... }, "play") end
+function love.audio.play(...) return each({ ... }, "play") end
+-- with no source: pauses what plays and returns it
 function love.audio.pause(...)
-    if select("#", ...) == 0 then for s in pairs(all_sources) do if s:isPlaying() then s:pause() end end
-    else each({ ... }, "pause") end
+    if select("#", ...) > 0 then each({ ... }, "pause") return end
+    local paused = {}
+    for s in pairs(all_sources) do if s:isPlaying() then s:pause(); paused[#paused + 1] = s end end
+    return paused
 end
 function love.audio.stop(...)
     if select("#", ...) == 0 then for s in pairs(all_sources) do s:stop() end
@@ -711,16 +719,6 @@ function love.audio.resume(...) each({ ... }, "play") end
 function love.audio.setVolume(v) N.audio_master(v) end
 function love.audio.getVolume() return N.audio_master() end
 function love.audio.getActiveSourceCount() return N.audio_count() end
-love.audio.setPosition = noop
-love.audio.getPosition = function() return 0, 0, 0 end
-love.audio.setOrientation = noop
-love.audio.setVelocity = noop
-love.audio.setDistanceModel = noop
-love.audio.getDistanceModel = function() return "inverseclamped" end
-love.audio.setDopplerScale = noop
-love.audio.getMaxSourceEffects = function() return 0 end
-love.audio.isEffectsSupported = function() return false end
-love.audio.getRecordingDevices = function() return {} end
 
 function Source:play() return N.audio_play(self._h) end
 function Source:pause() N.audio_pause(self._h) end
@@ -750,7 +748,7 @@ function Source:getChannelCount() local _, ch = N.audio_info(self._h); return ch
 function Source:getType() return self._kind end
 function Source:clone()
     local h = N.audio_clone(self._h)
-    if not h then return setmetatable({ _stub = true }, Stub) end
+    if not h then return stub("Source")() end
     local c = wrap_source(h, self._kind)
     c:setVolume(self._vol); c:setPitch(self._pitch); c:setLooping(self._loop)
     return c
@@ -761,13 +759,13 @@ function Source:typeOf(t) return t == "Source" or t == "Object" end
 lv1lua.loadOnce("LOVE-WrapLua/core/sourceplace.lua")
 lv1lua.core.placeSources(Source)
 
-love.sound = { newSoundData = function() return setmetatable({ _stub = true }, Stub) end }
+love.sound = { newSoundData = stub("SoundData") }
 function Stub:setVolume() end
 function Stub:setPitch() end
 function Stub:stop() end
 function Stub:setPosition() end
 function Stub:isLooping() return false end
-function Stub:clone() return setmetatable({ _stub = true }, Stub) end
+function Stub:clone() return stub(self._type)() end
 -- audio is silent: queueable sources never ask for data (0 free buffers), sound data is empty
 function Stub:getFreeBufferCount() return 0 end
 function Stub:queue() return true end
@@ -901,7 +899,7 @@ function J:getID() return 1, 1 end
 function J:isConnected() return true end
 -- Games pick their button pictures by the name in the mapping: this one makes them show cross, circle, square and triangle.
 local PAD_MAPPING = ",PlayStation Portable,a:b0,b:b1,x:b2,y:b3,back:b4,start:b5,leftshoulder:b6,rightshoulder:b7,dpup:h0.1,dpright:h0.2,dpdown:h0.4,dpleft:h0.8,leftx:a0,lefty:a1,"
-function J:getGamepadMappingString() return "0" .. PAD_MAPPING end
+function J:getGamepadMappingString() return self:getGUID() .. PAD_MAPPING end
 function J:isGamepadDown(...)
     for i = 1, select("#", ...) do if gp.down[(select(i, ...))] then return true end end
     return false
@@ -1033,15 +1031,13 @@ do
         return setmetatable({ w = a, h = h }, love.graphics._ImageData)      -- blank: size only
     end
     love.window.minimize = noop
-    love.mouse.isCursorSupported = function() return false end
     love.keyboard.getKeyFromScancode = function(sc) return sc end
     love.keyboard.getScancodeFromKey = function(k) return k end
     -- the PSP pad is always a known gamepad: report a mapping so games skip their "unsupported device" setup
-    love.joystick.getGamepadMappingString = function(guid) return tostring(guid) .. PAD_MAPPING end
+    love.joystick.getGamepadMappingString = function(guid) if guid == love.joystick.getJoysticks()[1]:getGUID() then return guid .. PAD_MAPPING end end
     love.joystick.setGamepadMapping = function() return true end
-    love.joystick.loadGamepadMappings = noop
     love.joystick.saveGamepadMappings = function() return "" end
-    love.audio.newQueueableSource = function() return setmetatable({ _stub = true }, Stub) end
+    love.audio.newQueueableSource = stub("Source")
     -- love.data.encode/decode: base64 and hex
     love.data.encode = function(_, fmt, data) if fmt == "hex" then return (data:gsub(".", function(c) return ("%02x"):format(c:byte()) end)) end return N.b64encode(data) end
     love.data.decode = function(_, fmt, data) if fmt == "hex" then return (data:gsub("%x%x", function(h) return string.char(tonumber(h, 16)) end)) end return N.b64decode(data) end

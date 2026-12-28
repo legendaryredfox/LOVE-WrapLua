@@ -4,7 +4,8 @@
 --   line style, line join, point size, colour mask, depth mode, wireframe and friends, push("all"),
 --   getStackDepth, getStats
 --   love.event.wait, love.math.getRandomState / setRandomState
---   do-nothing answers for window, mouse, touch, audio effect, system and keyboard functions a game may probe
+--   the shared core/kept.lua (cursor, window icon, listener of love.audio, ...) and do-nothing answers for window, touch,
+--   system and keyboard functions a game may probe
 
 local N = native
 local g = love.graphics
@@ -178,36 +179,23 @@ function love.image.isCompressed() return false end
 
 -- ── stubs a game may probe ───────────────────────────────────────
 local w = love.window
-for _, name in ipairs({ "close", "maximize", "restore", "requestAttention", "setPosition", "setDisplaySleepEnabled" }) do
+for _, name in ipairs({ "close", "maximize", "restore", "requestAttention", "setPosition" }) do
     w[name] = w[name] or noop
 end
 w.getPosition = w.getPosition or function() return 0, 0, 1 end
 w.hasMouseFocus = w.hasMouseFocus or function() return false end
 w.isMaximized = w.isMaximized or function() return false end
 w.isMinimized = w.isMinimized or function() return false end
-w.isDisplaySleepEnabled = w.isDisplaySleepEnabled or function() return false end
 w.getDisplayName = w.getDisplayName or function() return "PSP" end
 w.getDisplayOrientation = w.getDisplayOrientation or function() return "landscape" end
 w.getNativeDPIScale = w.getNativeDPIScale or function() return 1 end
-w.getIcon = w.getIcon or function() return nil end
-
-local m = love.mouse
-m.setX = m.setX or noop
-m.setY = m.setY or noop
-m.getCursor = m.getCursor or function() return nil end
-m.getSystemCursor = m.getSystemCursor or function() return {} end
 
 love.touch = love.touch or {}
 love.touch.getPressure = love.touch.getPressure or function() return 0 end
 
-local a = love.audio
-for _, name in ipairs({ "getActiveEffects", "setEffect", "setMixWithSystem" }) do a[name] = a[name] or noop end
-a.getSourceCount = a.getActiveSourceCount
-a.getEffect = a.getEffect or function() return nil end
-a.getDopplerScale = a.getDopplerScale or function() return 1 end
-a.getMaxSceneEffects = a.getMaxSceneEffects or function() return 0 end
-a.getOrientation = a.getOrientation or function() return 0, 0, -1, 0, 1, 0 end
-a.getVelocity = a.getVelocity or function() return 0, 0, 0 end
+love.audio.getSourceCount = love.audio.getActiveSourceCount
+lv1lua.displaySleep = N.display_sleep
+lv1lua.load("LOVE-WrapLua/core/kept.lua")
 
 love.system.vibrate = love.system.vibrate or noop
 love.system.hasBackgroundMusic = love.system.hasBackgroundMusic or function() return false end

@@ -262,8 +262,11 @@ local function shared_suite(mode)
             T.eq(s:getDuration(), 0)
         end)
 
-        T.it("isEffectsSupported is honest", function()
-            T.nok(love.audio.isEffectsSupported())
+        T.it("play and pause answer as in LOVE", function()
+            local s = love.audio.newSource("p.mp3", kind)
+            T.eq(love.audio.play(s), true); T.eq(love.audio.play({ s }), true); T.eq(love.audio.play({}), true)
+            local paused = love.audio.pause()
+            T.eq(#paused, 1); T.eq(paused[1], s); T.eq(#love.audio.pause(), 0)
         end)
     end)
 end

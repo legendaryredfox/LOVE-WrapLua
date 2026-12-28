@@ -226,7 +226,9 @@ lv1lua.audio.Source = Source
 local function each(fn, first, ...)
     local list = (type(first) == "table" and getmetatable(first) ~= Source) and first
                  or { first, ... }
-    for _, s in ipairs(list) do fn(s) end
+    local all = true
+    for _, s in ipairs(list) do if fn(s) == false then all = false end end
+    return all
 end
 function love.audio.newSource(name, sourcetype)
     sourcetype = sourcetype or "static"
@@ -256,7 +258,7 @@ function love.audio.play(source, ...)
     if getmetatable(source) == Source and select("#", ...) == 0 then
         return source:play()
     end
-    if source then return each(function(s) s:play() end, source, ...) end
+    if source then return each(function(s) return s:play() end, source, ...) end
     for _, s in ipairs(sources) do s:play() end
 end
 
@@ -266,7 +268,7 @@ function love.audio.stop(source, ...)
 end
 
 function love.audio.pause(source, ...)
-    if source then return each(function(s) s:pause() end, source, ...) end
+    if source then return each(function(s) s:pause() end, source, ...) and nil end
     local paused = {}
     for _, s in ipairs(sources) do
         if s:isPlaying() then
@@ -300,17 +302,6 @@ function love.audio.getActiveSourceCount()
 end
 
 function love.audio.getSourceCount()     return love.audio.getActiveSourceCount() end
-function love.audio.isEffectsSupported() return false end
-function love.audio.getMaxSourceEffects()  return 0 end
-function love.audio.getMaxSceneEffects()   return 0 end
-
--- Listener API: mono console output, nothing to place.
-function love.audio.setPosition()    end
-function love.audio.getPosition()    return 0, 0, 0 end
-function love.audio.setOrientation() end
-function love.audio.getOrientation() return 0, 0, -1, 0, 1, 0 end
-function love.audio.setDistanceModel() end
-function love.audio.getDistanceModel() return "none" end
 
 -- Test/reset hook: drops the registry so a fresh backend starts empty.
 function lv1lua.audio.reset()

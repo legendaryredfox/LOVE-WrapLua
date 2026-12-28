@@ -92,8 +92,8 @@ local function crash(msg)
     end
 end
 
--- Standard LÖVE 11 main loop, used when the game does not define love.run.
-local function default_run()
+-- Standard LÖVE 11 main loop, until the game defines its own.
+function love.run()
     if love.load then love.load({}, {}) end
     if love.timer then love.timer.step() end
     local dt = 0
@@ -120,10 +120,13 @@ local ok, err = xpcall(function()
     local conf = loadfile("game/conf.lua")
     if conf then
         conf()
-        if love.conf then love.conf({ window = {}, modules = {}, audio = {}, version = "11.5", identity = nil }) end
+        local t = { window = {}, modules = {}, audio = {}, version = "11.5", identity = nil }
+        if love.conf then love.conf(t) end
+        if t.window and t.window.title then love.window.setTitle(t.window.title) end
     end
     local main = assert(loadfile("game/main.lua"))
-    PSP_LOG("conf ok; running main.lua"); main(); PSP_LOG("main.lua ok; love.run=" .. tostring(love.run ~= nil))
+    PSP_LOG("conf ok; running main.lua"); local default_run = love.run
+    main(); PSP_LOG("main.lua ok; love.run=" .. tostring(love.run ~= default_run))
     local loop = (love.run and love.run()) or default_run()
     PSP_LOG("love.run returned loop")
     local frames = 0

@@ -434,7 +434,7 @@ describe("love.joystick from the shared module", function()
     it("no vibration motor, a PSP name, and the PSP gamepad mapping string", function()
         ok(not j:isVibrationSupported()); eq(j:setVibration(1, 1), false)
         ok(tostring(j:getName()):find("PSP", 1, true), j:getName())
-        ok(love.joystick.getGamepadMappingString("psp"):find("a:b0", 1, true))
+        ok(love.joystick.getGamepadMappingString(j:getGUID()):find("a:b0", 1, true)); eq(love.joystick.getGamepadMappingString("other"), nil)
         local name = love.joystick.getJoysticks()[1]:getGamepadMappingString():match("^%x*,(.-),")   -- as games pick button pictures
         ok(name and name:match("Play[Ss]tation"))
         eq(package.loaded["love.joystick"], love.joystick)
@@ -1106,6 +1106,9 @@ describe("api added by extras.lua", function()
         eq(select("#", love.window.getPosition()), 3); ok(not love.window.isMaximized()); ok(not love.window.isMinimized())
         love.window.close(); love.mouse.setX(1); ok(love.mouse.getCursor() == nil)
         eq(love.touch.getPressure(1), 0); eq(love.audio.getDopplerScale(), 1); ok(not love.system.hasBackgroundMusic())
+        local state, percent, seconds = love.system.getPowerInfo()
+        ok(({ battery = true, charging = true, charged = true, nobattery = true })[state], state)
+        ok(percent == nil or percent >= 0 and percent <= 100); ok(seconds == nil or seconds > 0)
         love.system.vibrate(0.1); ok(not love.keyboard.hasScreenKeyboard())
     end)
     it("getStats and the image/canvas format tables exist", function()
@@ -1121,6 +1124,8 @@ describe("physics", function()
 end)
 
 describe("files as in LÖVE", function() file_cases(it) end)
+
+describe("kept settings", function() kept_cases(it) end)
 
 describe("love.math as in LÖVE", function() math_cases(it, N.PICTURES) end)
 

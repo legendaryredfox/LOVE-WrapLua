@@ -863,6 +863,9 @@ static int l_clear(lua_State *L) { trace("clear");
     sceGuClear(GU_COLOR_BUFFER_BIT | GU_STENCIL_BUFFER_BIT);
     return 0;
 }
+/* display_sleep(on): off, as LÖVE starts, keeps the screen lit when no button is pressed */
+static int display_sleep;
+static int l_display_sleep(lua_State *L) { display_sleep = lua_toboolean(L, 1); return 0; }
 static int l_end(lua_State *L) {
     trace("finish");
     flush_batch();
@@ -876,6 +879,7 @@ static int l_end(lua_State *L) {
     flip_vcount = sceDisplayGetVcount(); flip_pending = 1;   /* read after the flip: a vblank in between only costs a wait */
     screen_draw_off = screen_draw_off ? 0 : 0x88000;
     frame_no++;
+    if (!display_sleep && frame_no % 60 == 0) scePowerTick(PSP_POWER_TICK_DISPLAY);
     host_frame_end();
     return 0;
 }
@@ -1472,6 +1476,15 @@ static int l_heap(lua_State *L) {
     struct mallinfo mi = mallinfo();
     lua_pushinteger(L, (lua_Integer)mi.uordblks); lua_pushinteger(L, (lua_Integer)mi.arena); return 2;
 }
+/* power() -> LÖVE's state, percent and seconds left (nil for what the PSP does not tell) */
+static int l_power(lua_State *L) {
+    int percent = scePowerGetBatteryLifePercent(), minutes = scePowerGetBatteryLifeTime(), plugged = scePowerIsPowerOnline() == 1;
+    if (scePowerIsBatteryExist() != 1) { lua_pushstring(L, "nobattery"); return 1; }
+    lua_pushstring(L, !plugged ? "battery" : percent >= 100 ? "charged" : "charging");
+    if (percent >= 0 && percent <= 100) lua_pushinteger(L, percent); else lua_pushnil(L);
+    if (!plugged && minutes > 0) lua_pushinteger(L, minutes * 60); else lua_pushnil(L);
+    return 3;
+}
 static int l_cpu(lua_State *L) { int mhz = (int)luaL_checkinteger(L, 1); scePowerSetClockFrequency(mhz, mhz, mhz / 2); return 0; }
 static int l_exit_wanted(lua_State *L) { lua_pushboolean(L, host_exit_wanted()); return 1; }
 static int l_exit(lua_State *L) { (void)L; sceKernelExitGame(); return 0; }
@@ -1592,7 +1605,7 @@ static const luaL_Reg funcs[] = {
     {"font_load", l_font_load}, {"font_image", l_font_image}, {"font_line_height", l_font_line_height}, {"font_filter", l_font_filter}, {"font_width", l_font_width}, {"font_has", l_font_has}, {"font_draw", l_font_draw}, {"font_wrap", l_font_wrap},
     {"pad", l_pad}, {"time", l_time}, {"sleep", l_sleep}, {"mem", l_mem}, {"heap", l_heap}, {"tex_mem", l_texmem}, {"stats", l_stats}, {"mesh_cull", l_mesh_cull}, {"canvas_new", l_canvas_new}, {"canvas_free", l_canvas_free}, {"canvas_set", l_canvas_set}, {"suppress", l_suppress}, {"canvas_pixel", l_canvas_pixel}, {"palette", l_palette}, {"cpu", l_cpu}, {"fpu_traps", l_fpu_traps}, {"exit", l_exit},
     {"listdir", l_listdir}, {"stat", l_stat}, {"mkdir", l_mkdir}, {"remove", l_remove},
-    {"physics", physics_open}, {"png_encode", l_png_encode}, {"screen_rgba", l_screen_rgba}, {"exit_wanted", l_exit_wanted}, {NULL, NULL}
+    {"power", l_power}, {"display_sleep", l_display_sleep}, {"physics", physics_open}, {"png_encode", l_png_encode}, {"screen_rgba", l_screen_rgba}, {"exit_wanted", l_exit_wanted}, {NULL, NULL}
 };
 void audio_register(lua_State *L);
 void hash_register(lua_State *L);

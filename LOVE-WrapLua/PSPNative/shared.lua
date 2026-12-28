@@ -50,7 +50,7 @@ end
 
 function data.compress(containerType, format, raw, level)
     if containerType == "string" and (format == "zlib" or format == nil) and type(raw) == "string" then
-        return N.deflate(raw)
+        return N.deflate(raw, level)
     end
     return sharedCompress(containerType, format, raw, level)
 end

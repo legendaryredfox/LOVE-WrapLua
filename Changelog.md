@@ -37,6 +37,7 @@ Balatro on the native backend boots and plays a hand on a PSP-3000. Results and 
 - Native PSP backend: numbers become text in C with integer arithmetic (`native/src/numstr.c`), for `tostring`, `..` and
   `string.format("%.Nf")`. In PPSSPP one takes 4 to 7 us instead of 31 to 33, with the same digits. A tree with the older Lua patch
   has to delete `native/third_party/lua-5.1.5` once; the build says so.
+- Native PSP backend: `love.data.compress` passes the level on; the shared module dropped it.
 - Native PSP backend: garbage is collected while `love.graphics.clear` waits for the screen (`native/src/idlegc.c`). In PPSSPP, with 10000
   objects alive and 500 new tables a frame, the slowest frame of 900 takes 1.3 ms of Lua instead of 7.7, and the heap peaks at 4.9 MB instead
   of 6.9. A game with no time to spare collects as before.

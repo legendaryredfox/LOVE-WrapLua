@@ -5,8 +5,8 @@
  * and is tied to the Lua 5.1.5 in third_party/). A SpriteBatch keeps its sprites in C memory, already placed, so drawing one again
  * is a loop that never enters Lua.
  *
- * native.draw_object(Image, Canvas, Quad, other) returns love.graphics.draw: the three are the metatables of those objects, and
- * other(object, ...) draws anything else.
+ * native.draw_object(Image, Canvas, Quad, other, Text) returns love.graphics.draw: Image, Canvas, Quad and Text are the metatables
+ * of those objects, and other(object, ...) draws anything else, a Text without glyphs of its own included.
  * native.batch_new() returns the storage of a batch. The rest take the batch object, a table that holds it in _batch and the
  * texture's object in _image: batch_add(sb, [quad,] x, y, r, sx, sy, ox, oy) -> index, batch_set(sb, index, ...),
  * batch_clear(sb), batch_count(sb), batch_color(sb [, r, g, b, a]), batch_draw(sb, x, y, r, sx, sy, ox, oy), batch_release(sb).
@@ -22,8 +22,8 @@
 #include "lstring.h"
 #include "sprite.h"
 
-enum { K_tex, K_x, K_y, K_w, K_h, K_batch, K_image, K_COUNT };
-static const char *const key_names[K_COUNT] = { "_tex", "x", "y", "w", "h", "_batch", "_image" };
+enum { K_tex, K_x, K_y, K_w, K_h, K_batch, K_image, K_text, K_COUNT };
+static const char *const key_names[K_COUNT] = { "_tex", "x", "y", "w", "h", "_batch", "_image", "_text" };
 static TString *K[K_COUNT];
 
 static inline const TValue *field(const Table *t, const TString *key) {
@@ -49,6 +49,7 @@ static void rect_of(lua_State *L, const Table *object, int arg, float *r) {
     }
 }
 
+int text_draw(lua_State *L, const TValue *v, int arg);   /* text.c */
 static int calls = 0;
 void eng_count_sprites(int n) { calls += n; }
 static int l_draw_calls(lua_State *L) { lua_pushinteger(L, calls); calls = 0; return 1; }
@@ -72,6 +73,7 @@ static int draw_any(lua_State *L) {
             eng_draw_region(t, r, m, eng_color(1, 1, 1, 1));
             return 0;
         }
+        if (mt && mt == hvalue(&curr_func(L)->c.upvalue[4]) && text_draw(L, field(object, K[K_text]), 2)) { calls++; return 0; }
     }
     int n = lua_gettop(L);
     lua_pushvalue(L, lua_upvalueindex(4));
@@ -82,8 +84,9 @@ static int draw_any(lua_State *L) {
 static int l_draw_object(lua_State *L) {
     for (int i = 1; i <= 3; i++) luaL_checktype(L, i, LUA_TTABLE);
     luaL_checktype(L, 4, LUA_TFUNCTION);
-    lua_settop(L, 4);
-    lua_pushcclosure(L, draw_any, 4);
+    luaL_checktype(L, 5, LUA_TTABLE);
+    lua_settop(L, 5);
+    lua_pushcclosure(L, draw_any, 5);
     return 1;
 }
 

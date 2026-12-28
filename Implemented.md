@@ -80,7 +80,8 @@ defined, so calling it errors.
 | getStats / getRendererInfo / isGammaCorrect / isActive / present | ✓ (stats are all zero) | ✓ | ✓ | ✓ | ✓ |
 | captureScreenshot | stub | stub | ✓ file name only (`System.takeScreenshot`, format from the extension, PNG by default); a callback cannot be served | stub | stub |
 
-On the native PSP backend a SpriteBatch keeps its sprites in the engine, already placed, and drawing it does not enter Lua.
+On the native PSP backend a SpriteBatch keeps its sprites in the engine, already placed, and drawing it does not enter Lua. So does
+a Text with its glyphs; there `print`, `printf` and Text keep the colours of coloured text, wrapped too, and `printf` can justify.
 The particles of a ParticleSystem live there too. On every backend a ParticleSystem holds at most the buffer size it was made with.
 
 SpriteBatch, Text and ParticleSystem objects replay their draws inside the

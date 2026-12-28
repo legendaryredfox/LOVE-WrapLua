@@ -60,9 +60,11 @@ local cr, cg, cb, ca = 1, 1, 1, 1
 local sprites = 0
 local function sprite(...) sprites = sprites + 1; rec("draw", ...) end
 function M.draw_calls() local n = sprites; sprites = 0; return n end
-function M.draw_object(Image, Canvas, Quad, other)
+function M.draw_object(Image, Canvas, Quad, other, Text)
+    assert(type(Text) == "table", "draw_object(Image, Canvas, Quad, other, Text)")
     return function(o, a, ...)
         local mt = type(o) == "table" and getmetatable(o)
+        if mt == Text and o._text then sprites = sprites + 1; return M.text_draw(o._text, a, ...) end
         if mt ~= Image and mt ~= Canvas then return other(o, a, ...) end
         if not o._tex then if mt == Canvas then return end error("an image without a texture") end
         if type(a) == "table" and getmetatable(a) == Quad then sprite(o._tex, a.x, a.y, a.w, a.h, ...)
@@ -165,7 +167,7 @@ function M.tex_pixel(t, x, y)
     return px[3](x, y)
 end
 function M.font_load(p, size) rec("font_load", p, size); return { font = p }, size * 0.8, -size * 0.2, size end
-function M.font_width(f, s) return #s * 6 end
+function M.font_width(f, s) local w = 0; for line in s:gmatch("[^\n]+") do w = math.max(w, #line * 6) end return w end
 local print_font
 function M.print_font(f) assert(f == nil or f.font, "print_font(font or nil)"); print_font = f end
 function M.print_object(other)
@@ -189,6 +191,34 @@ function M.font_wrap(f, s, limit)
     for _, line in ipairs(lines) do best = math.max(best, M.font_width(f, line)) end
     return best, lines
 end
+-- native/src/text.c: every item of a Text, or the whole of a text_print, is recorded as one "font_draw" with its plain string.
+local function flat(text)
+    if type(text) ~= "table" then assert(type(text) == "string" or type(text) == "number", "a string, a number or a table"); return tostring(text) end
+    local parts = {}
+    for _, v in ipairs(text) do
+        if type(v) == "table" then for k = 1, 3 do assert(type(v[k]) == "number", "a colour of numbers") end
+        elseif type(v) == "string" or type(v) == "number" then parts[#parts + 1] = v end
+    end
+    return table.concat(parts)
+end
+function M.text_new(f, text)
+    assert(f.font, "text_new(font)")
+    local t = { font = f, items = {} }
+    if text == nil then return t end
+    return t, M.text_add(t, text)
+end
+function M.text_set(t, text) M.text_clear(t); return M.text_add(t, text) end
+function M.text_font(t, f) assert(t.items and f.font, "text_font(text, font)"); t.font = f; t.items = {} end
+function M.text_clear(t) assert(t.items, "text_clear(text)"); t.items = {} end
+function M.text_add(t, text, limit, align, lh, ...)
+    assert(t.items, "text_add(text, ...)")
+    local s = flat(text)
+    t.items[#t.items + 1] = { s, ... }
+    if limit then local w, lines = M.font_wrap(t.font, s, limit); return w, #lines end
+    return M.font_width(t.font, s), select(2, s:gsub("\n", "")) + 1
+end
+function M.text_draw(t, ...) for _, it in ipairs(t.items) do rec("font_draw", t.font, it[1], ...) end end
+function M.text_print(f, text, limit, align, lh, ...) assert(f.font, "text_print(font, ...)"); rec("font_draw", f, flat(text), ...) end
 M.now = 0
 function M.time() M.now = M.now + 1 / 60; return M.now end
 function M.sleep() end

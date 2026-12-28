@@ -1,0 +1,234 @@
+/* The Text object: text laid out once and drawn many times.
+ *
+ * Drawing a string walks it every time: characters, kerning pairs, line breaks, one call per colour. A Text keeps the result, a
+ * list of glyphs with their pen positions, split in runs of one colour and one placement. Drawing it again is a loop over them.
+ *
+ * native.text_new(font) returns the storage; the Lua object keeps it in _text, and the font alive. With a second argument, a text,
+ * it holds that and its width and lines are returned as well.
+ * text_add(t, text, limit, align, line height, x, y, r, sx, sy, ox, oy) -> width, lines: text is a string, a number or a LÖVE
+ *   coloured text; limit nil does not wrap; align is "center", "right", "justify", or anything else for left.
+ * text_set(t, text) -> width, lines: that text alone, not wrapped. text_clear(t), text_font(t, font): the second also clears.
+ * text_print(font, text, limit, align, line height, x, ...) draws without keeping anything. */
+#define LUA_CORE
+#include <stdlib.h>
+#include <string.h>
+#include "lua.h"
+#include "lauxlib.h"
+#include "lobject.h"
+#include "lstate.h"
+#include "sprite.h"
+#include "text.h"
+
+typedef struct { float m[6], color[4]; int first, count, size; char placed, colored; } Run;   /* placed: m is not the identity */
+typedef struct { struct Font *font; Run *runs; GlyphAt *glyphs; int nruns, cruns, nglyphs, cglyphs; } Text;
+
+/* a text in one piece, with the colour each part of it has */
+typedef struct { size_t end; float color[4]; int colored; } Span;
+static char *flat; static size_t flat_cap;
+static Span *spans; static int nspans, spans_cap;
+
+static void *grow(lua_State *L, void *p, size_t size) {
+    void *q = realloc(p, size);
+    if (!q) luaL_error(L, "not enough memory for a text");
+    return q;
+}
+static void span_add(lua_State *L, size_t end, const float *color, int colored) {
+    if (nspans == spans_cap) { spans = grow(L, spans, (size_t)(spans_cap + 16) * sizeof(Span)); spans_cap += 16; }
+    Span *s = &spans[nspans++];
+    s->end = end; s->colored = colored;
+    memcpy(s->color, color, sizeof s->color);
+}
+static const unsigned char *flatten(lua_State *L, int arg, size_t *len) {
+    float color[4] = { 1, 1, 1, 1 };
+    nspans = 0;
+    if (!lua_istable(L, arg)) {
+        const char *s = luaL_checklstring(L, arg, len);
+        span_add(L, *len, color, 0);
+        return (const unsigned char *)s;
+    }
+    int colored = 0; size_t n = 0;
+    for (int i = 1, count = (int)lua_objlen(L, arg); i <= count; i++) {
+        lua_rawgeti(L, arg, i);
+        if (lua_istable(L, -1)) {
+            for (int k = 0; k < 4; k++) {
+                lua_rawgeti(L, -1, k + 1);
+                color[k] = lua_isnil(L, -1) ? 1 : (float)luaL_checknumber(L, -1);
+                lua_pop(L, 1);
+            }
+            colored = 1;
+        } else if (lua_isstring(L, -1)) {
+            size_t part; const char *s = lua_tolstring(L, -1, &part);
+            if (n + part + 1 > flat_cap) { flat = grow(L, flat, n + part + 64); flat_cap = n + part + 64; }
+            memcpy(flat + n, s, part);
+            n += part;
+            span_add(L, n, color, colored);
+        }
+        lua_pop(L, 1);
+    }
+    *len = n;
+    if (!n) return (const unsigned char *)"";
+    flat[n] = 0;
+    return (const unsigned char *)flat;
+}
+
+/* ---- layout */
+typedef struct { lua_State *L; Text *t; const float *m; int placed, span; Run *run; } Layout;   /* run NULL: the next glyph opens one */
+static void put(Layout *o, int cp, float x, float y, size_t offset) {
+    Text *t = o->t;
+    while (o->span < nspans - 1 && offset >= spans[o->span].end) { o->span++; o->run = NULL; }
+    if (cp <= ' ' || cp == 0xA0) return;   /* nothing to draw */
+    if (!o->run) {
+        if (t->nruns == t->cruns) { int c = t->cruns ? t->cruns * 2 : 1; t->runs = grow(o->L, t->runs, (size_t)c * sizeof(Run)); t->cruns = c; }
+        Run *r = o->run = &t->runs[t->nruns++];
+        memcpy(r->m, o->m, sizeof r->m);
+        memcpy(r->color, spans[o->span].color, sizeof r->color);
+        r->colored = spans[o->span].colored; r->placed = o->placed;
+        r->first = t->nglyphs; r->count = r->size = 0;
+    }
+    GlyphAt *a = &t->glyphs[t->nglyphs++];
+    a->g = NULL; a->cp = cp; a->x = x; a->y = y;
+    o->run->count++;
+}
+/* adds the text at arg, followed by limit, alignment and line height, under m; returns its lines and gives its width */
+static int layout(lua_State *L, Text *t, int arg, const float *m, int placed, float *width) {
+    size_t len;
+    const unsigned char *text = flatten(L, arg, &len), *s = text;
+    int wrap = !lua_isnoneornil(L, arg + 1), lines = 0;
+    float limit = wrap ? luaL_checknumber(L, arg + 1) : 0, best = 0, y, step;
+    const char *align = luaL_optstring(L, arg + 2, "left");
+    eng_font_lines(t->font, &y, &step);
+    step = luaL_optnumber(L, arg + 3, step);
+    if (len > (size_t)(t->cglyphs - t->nglyphs)) {
+        size_t cap = t->nglyphs + len;
+        t->glyphs = grow(L, t->glyphs, cap * sizeof(GlyphAt)); t->cglyphs = (int)cap;
+    }
+    Layout o = { L, t, m, placed, 0, NULL };
+    if (wrap) {
+        const unsigned char *at = text;   /* the text up to the glyph being placed: a line has the same characters but fewer blanks */
+        eng_wrap_room(L, len);
+        for (; s; lines++, y += step) {
+            float w, pen = 0; int prev = 0;
+            const unsigned char *line = eng_wrap_line(t->font, &s, limit, &w);
+            if (w > best) best = w;
+            float dx = !strcmp(align, "center") ? (limit - w) / 2 : !strcmp(align, "right") ? limit - w : 0, gap = 0;
+            if (!strcmp(align, "justify") && w < limit) {
+                int blanks = 0;
+                for (const unsigned char *c = line; *c; c++) blanks += *c == ' ';
+                if (blanks) gap = (limit - w) / blanks;
+            }
+            while (*line) {
+                const unsigned char *before = line;
+                int cp = eng_utf8(&line);
+                float x = eng_pen(t->font, &pen, &prev, cp);
+                if (cp == ' ') { dx += gap; continue; }
+                while (eng_is_blank(*at)) at++;
+                put(&o, cp, x + dx, y, at - text);
+                at += line - before;
+            }
+        }
+    } else {
+        float pen = 0; int prev = 0;
+        for (lines = 1; *s; ) {
+            size_t offset = s - text;
+            int cp = eng_utf8(&s);
+            if (cp == '\n') { if (pen > best) best = pen; pen = 0; prev = 0; y += step; lines++; continue; }
+            float x = eng_pen(t->font, &pen, &prev, cp);
+            put(&o, cp, x, y, offset);
+        }
+        if (pen > best) best = pen;
+    }
+    *width = best;
+    return lines;
+}
+
+static void draw_runs(Text *t, const float *at) {
+    unsigned plain = eng_color(1, 1, 1, 1);
+    for (int i = 0; i < t->nruns; i++) {
+        Run *r = &t->runs[i];
+        const float *l = r->m, *m = at;
+        float both[6];
+        if (r->placed) {
+            both[0] = at[0] * l[0] + at[2] * l[1]; both[1] = at[1] * l[0] + at[3] * l[1];
+            both[2] = at[0] * l[2] + at[2] * l[3]; both[3] = at[1] * l[2] + at[3] * l[3];
+            both[4] = at[0] * l[4] + at[2] * l[5] + at[4]; both[5] = at[1] * l[4] + at[3] * l[5] + at[5];
+            m = both;
+        }
+        eng_draw_glyphs(t->font, t->glyphs + r->first, r->count, &r->size, m, r->colored ? eng_color(r->color[0], r->color[1], r->color[2], r->color[3]) : plain);
+    }
+}
+
+/* ---- for Lua */
+static const Table *text_meta;
+static Text *text_arg(lua_State *L) { return luaL_checkudata(L, 1, "native.text"); }
+/* draws the Text in v with the placement at arg; 0: v is not one */
+int text_draw(lua_State *L, const TValue *v, int arg) {
+    if (!ttisuserdata(v) || uvalue(v)->metatable != text_meta) return 0;
+    Text *t = (Text *)(rawuvalue(v) + 1);
+    float at[6];
+    eng_place(L, arg, at);
+    draw_runs(t, at);
+    return 1;
+}
+static const float identity[6] = { 1, 0, 0, 1, 0, 0 };
+static int push_size(lua_State *L, float w, int lines) { lua_pushnumber(L, w); lua_pushinteger(L, lines); return 2; }
+static int l_text_new(lua_State *L) {
+    lua_settop(L, 2);
+    struct Font *f = eng_font(L, 1);
+    Text *t = lua_newuserdata(L, sizeof(Text));
+    memset(t, 0, sizeof *t);
+    t->font = f;
+    luaL_getmetatable(L, "native.text");
+    lua_setmetatable(L, -2);
+    if (lua_isnil(L, 2)) return 1;
+    lua_insert(L, 1); lua_settop(L, 3); lua_remove(L, 2);   /* the storage, the text */
+    float w; int lines = layout(L, t, 2, identity, 0, &w);
+    lua_settop(L, 1);
+    return 1 + push_size(L, w, lines);
+}
+static int text_gc(lua_State *L) {
+    Text *t = text_arg(L);
+    free(t->runs); free(t->glyphs);
+    t->runs = NULL; t->glyphs = NULL;
+    t->nruns = t->cruns = t->nglyphs = t->cglyphs = 0;
+    return 0;
+}
+static int l_text_clear(lua_State *L) { Text *t = text_arg(L); t->nruns = t->nglyphs = 0; return 0; }
+static int l_text_font(lua_State *L) { text_arg(L)->font = eng_font(L, 2); return l_text_clear(L); }
+static int l_text_set(lua_State *L) {
+    Text *t = text_arg(L);
+    float w;
+    lua_settop(L, 2);
+    t->nruns = t->nglyphs = 0;
+    int lines = layout(L, t, 2, identity, 0, &w);
+    return push_size(L, w, lines);
+}
+static int l_text_add(lua_State *L) {
+    Text *t = text_arg(L);
+    float m[6], w;
+    eng_local(L, 6, m);
+    int lines = layout(L, t, 2, m, memcmp(m, identity, sizeof m) != 0, &w);
+    return push_size(L, w, lines);
+}
+static int l_text_print(lua_State *L) {
+    static Text t;
+    float m[6], w;
+    t.font = eng_font(L, 1);
+    t.nruns = t.nglyphs = 0;
+    eng_place(L, 6, m);
+    layout(L, &t, 2, m, 0, &w);
+    draw_runs(&t, m);
+    return 0;
+}
+
+static const luaL_Reg funcs[] = {
+    {"text_new", l_text_new}, {"text_set", l_text_set}, {"text_add", l_text_add}, {"text_clear", l_text_clear}, {"text_font", l_text_font}, {"text_print", l_text_print}, {NULL, NULL}
+};
+/* with the module table on top of the stack */
+void text_register(lua_State *L) {
+    luaL_newmetatable(L, "native.text");
+    text_meta = hvalue(L->top - 1);
+    lua_pushcfunction(L, text_gc);
+    lua_setfield(L, -2, "__gc");
+    lua_pop(L, 1);
+    luaL_register(L, NULL, funcs);
+}

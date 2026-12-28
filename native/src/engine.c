@@ -20,6 +20,7 @@
 #include "lauxlib.h"
 #include "fpu.h"
 #include "sprite.h"
+#include "text.h"
 
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG
@@ -757,6 +758,7 @@ static int l_canvas_pixel(lua_State *L) {
 }
 static int l_suppress(lua_State *L) { flush_batch(); suppress_draw = lua_toboolean(L, 1); return 0; }
 
+void idle_collect(lua_State *L, unsigned vcount);   /* idlegc.c */
 static int l_clear(lua_State *L) { trace("clear");
     flush_batch();
     if (cur_target) {   /* sceGuClear always clears 480x272: overwrite the canvas with a no-blend rect instead */
@@ -772,6 +774,7 @@ static int l_clear(lua_State *L) { trace("clear");
         sceGuEnable(GU_BLEND);
         return 0;
     }
+    if (flip_pending) idle_collect(L, flip_vcount);
     wait_flip();
     sceGuClearColor(pack_color(L, 1));
     sceGuClear(GU_COLOR_BUFFER_BIT);
@@ -831,11 +834,11 @@ static int l_blend(lua_State *L) { trace("blend");
 #define GLYPH_MAX 40   /* largest size glyphs are rasterized at; larger text is stretched from it */
 /* One entry per character and raster size. The advance is in pixels of the font's own size, the bitmap in raster pixels; size 0
    has no bitmap. */
-typedef struct { unsigned key; float adv; short xoff, yoff, w, h, u, v, page; } Glyph;
+typedef struct Glyph { unsigned key; float adv; short xoff, yoff, w, h, u, v, page; } Glyph;
 typedef struct { Tile tile; int cx, cy, rowh; } Page;
 #define KERN_HASH 1024   /* kern_adv takes 10 bits of its hash */
 typedef struct { int a, b; float k; } Kern;   /* b 0: free */
-typedef struct {
+typedef struct Font {
     unsigned char *data; stbtt_fontinfo info;
     float size, lscale, ascent, descent, lineh;
     Page *pages; int npages; Glyph *glyphs; Kern *kern;   /* kern NULL: the font has no kerning, or no memory */
@@ -987,58 +990,99 @@ static int l_font_has(lua_State *L) {
     while (*s) { int cp = utf8_next(&s); if (!stbtt_FindGlyphIndex(&f->info, cp)) { lua_pushboolean(L, 0); return 1; } }
     lua_pushboolean(L, 1); return 1;
 }
+/* How glyphs go to the screen under a matrix. They are rasterized at the size they are drawn at. Upright text then maps one texel
+   to one pixel, on whole pixels; turned, stretched or very large text is filtered. */
+typedef struct { float m[6]; unsigned color; int size, crisp, tw, th; float k; } Pen;
+static void pen_set(Pen *p, const Font *f, const float *m, unsigned color) {
+    float sx = sqrtf(m[0] * m[0] + m[1] * m[1]), sy = sqrtf(m[2] * m[2] + m[3] * m[3]), px = f->size * sy;
+    int q = glyph_size(px);
+    memcpy(p->m, m, sizeof p->m); p->color = color; p->size = q; p->k = f->size / q;
+    p->crisp = m[0] > 0 && m[3] > 0 && fabsf(m[1]) < 0.02f * sx && fabsf(m[2]) < 0.02f * sy
+        && fabsf(sx - sy) < 0.06f * sy && fabsf(px - q) <= 0.06f * px + 0.5f;
+    p->tw = cur_target ? cur_target->w : SCR_W; p->th = cur_target ? cur_target->h : SCR_H;
+}
+/* the glyph's corners at v, or 0: it is off the target or has no picture */
+static inline int crisp_at(const Pen *p, const Glyph *g, float pen, float base, int *left, int *top) {
+    float fx = p->m[0] * pen + p->m[2] * base + p->m[4] + 0.5f, fy = p->m[1] * pen + p->m[3] * base + p->m[5] + 0.5f;
+    if (g->page < 0 || !(fx > -1024 && fx < 1024 && fy > -1024 && fy < 1024)) return 0;
+    int x = (int)fx, y = (int)fy;   /* floor: whole pixels */
+    x += g->xoff - (fx < x); y += g->yoff - (fy < y);
+    *left = x; *top = y;
+    return x < p->tw && y < p->th && x + g->w > 0 && y + g->h > 0;
+}
+static inline void crisp_put(VertG *v, const Glyph *g, unsigned color, int x, int y) {
+    int u0 = g->u, v0 = g->v, w = g->w, h = g->h;
+    v[0].u = u0; v[0].v = v0; v[0].color = color; v[0].x = x; v[0].y = y; v[0].z = 0;
+    v[1].u = u0 + w; v[1].v = v0 + h; v[1].color = color; v[1].x = x + w; v[1].y = y + h; v[1].z = 0;
+}
+/* Glyphs in the vertices the batch has room for; at the end nbg takes them in. */
+typedef struct { VertG *v, *end; int page; } Row;
+static inline void row_put(Row *r, const Pen *p, const Font *f, const Glyph *g, float pen, float base) {
+    int x, y;
+    if (!crisp_at(p, g, pen, base, &x, &y)) return;
+    if (g->page != r->page || r->v == r->end) {
+        if (r->v) nbg = r->v - bg;
+        r->v = glyph_reserve(&f->pages[g->page].tile);
+        r->end = bg + (bg_cap & ~1); r->page = g->page;
+    }
+    crisp_put(r->v, g, p->color, x, y);
+    r->v += 2;
+}
+static inline void row_end(const Row *r) { if (r->v) nbg = r->v - bg; }
+static void put_filtered(const Pen *p, const Font *f, const Glyph *g, float pen, float base) {
+    if (g->page < 0) return;
+    float x = pen + g->xoff * p->k, y = base + g->yoff * p->k;
+    emit_quad(&f->pages[g->page].tile, 1, g->u, g->v, g->u + g->w, g->v + g->h, x, y, x + g->w * p->k, y + g->h * p->k, p->m, p->color);
+}
 /* one or more lines of text; m places the top left of the first */
 static void draw_text(Font *f, const unsigned char *s, const float *m, unsigned col) {
     float pen = 0, base = f->ascent; int prev = 0;
-    /* Glyphs are rasterized at the size they are drawn at. Upright text then maps one texel to one pixel, on whole pixels;
-       turned, stretched or very large text is filtered. */
-    float sx = sqrtf(m[0] * m[0] + m[1] * m[1]), sy = sqrtf(m[2] * m[2] + m[3] * m[3]), px = f->size * sy;
-    int q = glyph_size(px);
-    int crisp = m[0] > 0 && m[3] > 0 && fabsf(m[1]) < 0.02f * sx && fabsf(m[2]) < 0.02f * sy
-        && fabsf(sx - sy) < 0.06f * sy && fabsf(px - q) <= 0.06f * px + 0.5f;
-    if (crisp) {
-        int tw = cur_target ? cur_target->w : SCR_W, th = cur_target ? cur_target->h : SCR_H;
+    Pen p; pen_set(&p, f, m, col);
+    if (p.crisp) {
+        const Pen c = p; Row r = { NULL, NULL, -1 };
         while (*s) {
             int cp = utf8_next(&s);
             if (cp == '\n') { pen = 0; base += f->lineh; prev = 0; continue; }
-            Glyph *g = font_glyph(f, cp, q); if (!g) continue;
+            Glyph *g = font_glyph(f, cp, c.size); if (!g) continue;
             pen += kern_adv(f, prev, cp); prev = cp;
-            float fx = m[0] * pen + m[2] * base + m[4] + 0.5f, fy = m[1] * pen + m[3] * base + m[5] + 0.5f;
+            row_put(&r, &c, f, g, pen, base);
             pen += g->adv;
-            if (g->page < 0 || !(fx > -1024 && fx < 1024 && fy > -1024 && fy < 1024)) continue;
-            int x = (int)fx, y = (int)fy;   /* floor: whole pixels */
-            x += g->xoff - (fx < x); y += g->yoff - (fy < y);
-            if (x >= tw || y >= th || x + g->w <= 0 || y + g->h <= 0) continue;
-            VertG *v = glyph_reserve(&f->pages[g->page].tile);
-            v[0].u = g->u; v[0].v = g->v; v[0].color = col; v[0].x = x; v[0].y = y; v[0].z = 0;
-            v[1].u = g->u + g->w; v[1].v = g->v + g->h; v[1].color = col; v[1].x = x + g->w; v[1].y = y + g->h; v[1].z = 0;
-            nbg += 2;
         }
+        row_end(&r);
         return;
     }
-    float k = f->size / q;
     while (*s) {
         int cp = utf8_next(&s);
         if (cp == '\n') { pen = 0; base += f->lineh; prev = 0; continue; }
-        Glyph *g = font_glyph(f, cp, q); if (!g) continue;
+        Glyph *g = font_glyph(f, cp, p.size); if (!g) continue;
         pen += kern_adv(f, prev, cp); prev = cp;
-        if (g->page >= 0) {
-            VertT *v = tex_reserve(&f->pages[g->page].tile, 1, 6);
-            float u0 = g->u, v0 = g->v, u1 = u0 + g->w, v1 = v0 + g->h;
-            float us[4] = {u0, u1, u0, u1}, vs[4] = {v0, v0, v1, v1};
-            VertT c[4];
-            float x0 = pen + g->xoff * k, y0 = base + g->yoff * k, x1 = x0 + g->w * k, y1 = y0 + g->h * k;
-            float xs[4] = {x0, x1, x0, x1}, ys[4] = {y0, y0, y1, y1};
-            for (int i = 0; i < 4; i++) {
-                c[i].x = m[0] * xs[i] + m[2] * ys[i] + m[4];
-                c[i].y = m[1] * xs[i] + m[3] * ys[i] + m[5];
-            }
-            for (int i = 0; i < 4; i++) { c[i].u = us[i]; c[i].v = vs[i]; c[i].color = col; c[i].z = 0; }
-            v[0] = c[0]; v[1] = c[1]; v[2] = c[2]; v[3] = c[1]; v[4] = c[3]; v[5] = c[2];
-            nbt += 6;
-        }
+        put_filtered(&p, f, g, pen, base);
         pen += g->adv;
     }
+}
+/* ---- for text.c */
+Font *eng_font(lua_State *L, int arg) { return luaL_checkudata(L, arg, "balatro.font"); }
+void eng_font_lines(const Font *f, float *ascent, float *height) { *ascent = f->ascent; *height = f->lineh; }
+int eng_utf8(const unsigned char **s) { return utf8_next(s); }
+float eng_pen(Font *f, float *pen, int *prev, int cp) {
+    Glyph *g = font_glyph(f, cp, 0);
+    if (!g) return *pen;
+    float x = *pen + kern_adv(f, *prev, cp);
+    *prev = cp; *pen = x + g->adv;
+    return x;
+}
+void eng_draw_glyphs(Font *f, GlyphAt *a, int n, int *size, const float *m, unsigned color) {
+    if (suppress_draw) return;
+    Pen p; pen_set(&p, f, m, color);
+    if (*size != p.size) {
+        for (int i = 0; i < n; i++) a[i].g = font_glyph(f, a[i].cp, p.size);
+        *size = p.size;
+    }
+    if (p.crisp) {
+        const Pen c = p; Row r = { NULL, NULL, -1 };
+        for (int i = 0; i < n; i++) if (a[i].g) row_put(&r, &c, f, a[i].g, a[i].x, a[i].y);
+        row_end(&r);
+    } else for (int i = 0; i < n; i++) if (a[i].g) put_filtered(&p, f, a[i].g, a[i].x, a[i].y);
 }
 /* native.font_draw(font, str, x,y,r,sx,sy,ox,oy, lx,ly, [cr,cg,cb,ca]) ; origin = top-left of the text line.
    lx,ly offset the pen in local space; cr..ca multiply the current colour (coloured text). */
@@ -1085,14 +1129,18 @@ static int l_print_object(lua_State *L) {
 
 /* ---- word wrap. Words are joined by one space; a word wider than the limit keeps a line of its own. */
 static int is_blank(int c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
+int eng_is_blank(int c) { return is_blank(c); }
 static char *line_buf = NULL; static size_t line_cap = 0;
-static const unsigned char *wrap_begin(lua_State *L, int i) {
-    size_t len; const char *s = luaL_checklstring(L, i, &len);
+void eng_wrap_room(lua_State *L, size_t len) {
     if (len + 1 > line_cap) {
         char *grown = realloc(line_buf, len + 1);
-        if (!grown) { luaL_error(L, "not enough memory to wrap a text"); return NULL; }
+        if (!grown) { luaL_error(L, "not enough memory to wrap a text"); return; }
         line_buf = grown; line_cap = len + 1;
     }
+}
+static const unsigned char *wrap_begin(lua_State *L, int i) {
+    size_t len; const char *s = luaL_checklstring(L, i, &len);
+    eng_wrap_room(L, len);
     return (const unsigned char *)s;
 }
 /* puts the next line in line_buf and its width in *width; returns where the text goes on, or NULL after the last line */
@@ -1113,6 +1161,10 @@ static const unsigned char *wrap_line(Font *f, const unsigned char *s, float lim
     }
     *out = 0; *width = w;
     return *s ? s + 1 : NULL;
+}
+const unsigned char *eng_wrap_line(Font *f, const unsigned char **s, float limit, float *width) {
+    *s = wrap_line(f, *s, limit, width);
+    return (const unsigned char *)line_buf;
 }
 /* native.font_wrap(font, text, limit) -> width of the widest line, table of lines */
 static int l_font_wrap(lua_State *L) {
@@ -1340,6 +1392,7 @@ void hash_register(lua_State *L);
 void filejob_register(lua_State *L);
 void sprite_register(lua_State *L);
 void particles_register(lua_State *L);
+void text_register(lua_State *L);
 #ifdef GAME_BALATRO
 int balatro_open(lua_State *L);
 #endif
@@ -1352,6 +1405,7 @@ int luaopen_native(lua_State *L) {
     filejob_register(L);
     sprite_register(L);
     particles_register(L);
+    text_register(L);
 #ifdef GAME_BALATRO
     balatro_open(L);
 #endif

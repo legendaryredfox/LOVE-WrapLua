@@ -456,7 +456,7 @@ function M.listdir(p)
     return t
 end
 function M.mkdir(p) return os.execute("mkdir '" .. p .. "' 2>/dev/null") == 0 end
-function M.remove(p) return os.execute("rm -r '" .. p .. "' 2>/dev/null") == 0 end
+function M.remove(p) return os.remove(p) ~= nil end
 function M.inflate(d) return d end
 function M.deflate(d, level, format) rec("deflate", d, level, format); return d end
 -- native/src/filejob.c. A job is on disk after the second poll, or at once for whoever waits.

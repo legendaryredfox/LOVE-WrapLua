@@ -60,14 +60,25 @@ love._backend = lv1lua.core.capabilities("PSPNative")
 
 -- ------------------------------------------------------------------ filesystem
 -- love.filesystem is the shared module (LOVE-WrapLua/filesystem.lua) over these hooks: one stat answers existence,
--- kind, size and date, and the game folder is listed from the build manifest, which keeps the real file-name case
--- (the emulator host FS reports 8.3 names in upper case).
+-- kind, size and date, and the game folder is listed from the build manifest, which keeps the real file-name case.
+-- The PSP lists a name of 8.3 letters in upper case whatever case it was made with: such a name comes back as the game
+-- wrote it, or in lower case when an earlier run did.
 lv1lua.mode = lv1lua.mode or "PSPNative"
 lv1lua.loveconf = lv1lua.loveconf or { identity = CFG.identity or "love" }
 local manifest
 do local f = loadfile("manifest.lua"); if f then manifest = f() end end
+local written = {}
+local function note_case(path) written[path:lower()] = path:match("[^/]*$") end
+local function listed(dir)
+    local names = N.listdir(dir)
+    for i, name in ipairs(names or {}) do
+        if #name <= 12 and name == name:upper() then names[i] = written[(dir:gsub("/*$", "/", 1) .. name):lower()] or name:lower() end
+    end
+    return names
+end
 lv1lua.fileio = {
     open = function(path, mode)
+        if mode ~= "rb" then note_case(path) end
         local f, err = io.open(path, mode)
         -- the emulator host FS cannot append to a missing file
         if not f and mode == "ab" then f, err = io.open(path, "wb") end
@@ -80,9 +91,9 @@ lv1lua.fileio = {
     list = function(dir)
         local rel = manifest and dir:match("^" .. GAME .. "(.*)$")
         if rel then return manifest[(rel:gsub("/+$", ""))] or {} end
-        return N.listdir(dir)
+        return listed(dir)
     end,
-    mkdir = function(path) N.mkdir(path); return N.stat(path) == "directory" end,
+    mkdir = function(path) note_case(path); N.mkdir(path); return N.stat(path) == "directory" end,
     remove = function(path) return N.stat(path) ~= nil and N.remove(path) or false end,
     saveDirectory = function() return SAVE end,
 }
@@ -98,6 +109,7 @@ for _, name in ipairs({ "open", "loadfile", "stat", "exists", "isDir", "list", "
 end
 lv1lua.fileio.write = function(path, data)
     if type(data) ~= "string" or not love.thread._inThread() or love.thread._waiting then return nil end
+    note_case(path)
     writing = writing + 1
     local started = N.file_write(path, data)
     while started == false do
@@ -1005,9 +1017,9 @@ do
     -- the ffi shim (psp_ffi.lua) takes a Lua string as a pointer
     local newFileData = love.filesystem.newFileData
     love.filesystem.newFileData = function(...)
-        local fd = newFileData(...)
-        fd.getPointer = fd.getString
-        return fd
+        local fd, err = newFileData(...)
+        if fd then fd.getPointer = fd.getString end
+        return fd, err
     end
     love.image = love.image or {}
     love.image.newImageData = function(a, h)

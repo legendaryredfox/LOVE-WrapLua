@@ -1120,6 +1120,8 @@ describe("physics", function()
     it("require finds the module", function() eq(require("love.physics"), love.physics) end)
 end)
 
+describe("files as in LÖVE", function() file_cases(it) end)
+
 describe("love.math as in LÖVE", function() math_cases(it, N.PICTURES) end)
 
 describe("state", function() if not N.PICTURES then N.reset_pool() end; state_cases(it) end)

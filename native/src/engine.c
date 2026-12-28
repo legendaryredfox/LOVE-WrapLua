@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <time.h>
 #include <pspmath.h>
 #include <malloc.h>
 #include <dirent.h>
@@ -1495,6 +1496,13 @@ static int l_listdir(lua_State *L) { trace("listdir");
 static int l_stat(lua_State *L) { trace("stat");
     struct stat st;
     if (stat(luaL_checkstring(L, 1), &st) != 0) { lua_pushnil(L); return 1; }
+    SceIoStat io;   /* the C library takes the year and month of the PSP's date for tm_year and tm_mon */
+    st.st_mtime = 0;
+    if (sceIoGetstat(lua_tostring(L, 1), &io) >= 0) {
+        struct tm date = { .tm_year = io.sce_st_mtime.year - 1900, .tm_mon = io.sce_st_mtime.month - 1, .tm_mday = io.sce_st_mtime.day,
+                           .tm_hour = io.sce_st_mtime.hour, .tm_min = io.sce_st_mtime.minute, .tm_sec = io.sce_st_mtime.second };
+        st.st_mtime = mktime(&date);
+    }
     lua_pushstring(L, S_ISDIR(st.st_mode) ? "directory" : "file");
     lua_pushnumber(L, (lua_Number)st.st_size); lua_pushnumber(L, (lua_Number)st.st_mtime);
     return 3;
@@ -1502,7 +1510,8 @@ static int l_stat(lua_State *L) { trace("stat");
 static int l_mkdir(lua_State *L) { lua_pushboolean(L, mkdir(luaL_checkstring(L, 1), 0777) == 0); return 1; }
 static int l_remove(lua_State *L) {
     const char *p = luaL_checkstring(L, 1);
-    lua_pushboolean(L, remove(p) == 0 || rmdir(p) == 0); return 1;
+    struct stat st;   /* sceIoRemove reports success for a directory it leaves in place */
+    lua_pushboolean(L, stat(p, &st) == 0 && (S_ISDIR(st.st_mode) ? rmdir(p) : remove(p)) == 0); return 1;
 }
 
 static void png_chunk(unsigned char **out, const char *type, const unsigned char *data, uint32_t len) {

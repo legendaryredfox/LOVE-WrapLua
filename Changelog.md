@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### 2026-12-28, text has the size it has in LÖVE
+
+Native PSP backend: the size of a TrueType font is the size of its em, as in LÖVE; it was the height of the whole line. **Text grows**, by 17% with
+the default font, and takes the place it takes on the desktop. `getHeight`, `getAscent`, `getDescent`, the width of every character and the
+kerning are whole pixels, equal to LÖVE's but for a pixel in a few characters that carry hinting. A fractional size is rounded down.
+
 ### 2026-12-28, BMFont files, font fallbacks and love.font
 
 Native PSP backend:

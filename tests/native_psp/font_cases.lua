@@ -98,6 +98,36 @@ kerning first=65  second=66  amount=-2
     end)
     if not pixels then return end
 
+    it("a TrueType font has the size of its em, and widths in whole pixels", function()
+        for _, want in ipairs({   -- size, height, ascent, descent, widths of "A", "g", "W", "i", ".", then the kerning of "AV", "To", "LT", "P."
+            { 7, 8, 7, -2, 5, 4, 7, 2, 2, 0, 0, 0, 0 },
+            { 12, 14, 12, -3, 8, 8, 12, 3, 4, 0, -1, -1, -1 },
+            { 13, 15, 13, -4, 9, 8, 13, 4, 4, 0, -1, -1, -1 },
+            { 24, 28, 23, -6, 16, 15, 24, 7, 8, -1, -4, -3, -4 },
+            { 32, 37, 30, -8, 22, 20, 32, 9, 10, -2, -5, -4, -5 },
+            { 48, 56, 45, -12, 33, 30, 47, 13, 15, -3, -8, -7, -7 },
+        }) do
+            local f = g.newFont(file, want[1])
+            all({ want[1], want[2], want[3], want[4], want[3] }, want[1], f:getHeight(), f:getAscent(), f:getDescent(), f:getBaseline())
+            all({ want[5], want[6], want[7], want[8], want[9] }, f:getWidth("A"), f:getWidth("g"), f:getWidth("W"), f:getWidth("i"), f:getWidth("."))
+            all({ want[10], want[11], want[12], want[13] }, f:getKerning("A", "V"), f:getKerning("T", "o"), f:getKerning("L", "T"), f:getKerning("P", "."))
+        end
+        eq(g.newFont(file, 13.7):getHeight(), 15); refuses("Invalid TrueType font size: 0", g.newFont, file, 0.5)
+    end)
+    it("a TrueType rasterizer measures as FreeType does", function()
+        local r = love.font.newRasterizer(file, 12)
+        all({ 14, 16, 12, -3, 17, 268 }, r:getHeight(), r:getAdvance(), r:getAscent(), r:getDescent(), r:getLineHeight(), r:getGlyphCount()); eq(r:hasGlyphs("\227\129\130"), false)
+        local function near(char, w, h, advance, bx, by)
+            local d = r:getGlyphData(char)
+            local x, y = d:getBearing()
+            for i, v in ipairs({ d:getWidth() - w, d:getHeight() - h, d:getAdvance() - advance, x - bx, y - by }) do if math.abs(v) > 1 then fail(2, "%s: value %d is off by %s", char, i, v) end end
+        end
+        near("A", 9, 9, 8, 0, 9); near("g", 7, 10, 8, 0, 7); near(" ", 0, 0, 4, 0, 0); near(".", 2, 2, 4, 1, 2)
+        local x, y, w, h = r:getGlyphData("g"):getBoundingBox()
+        local d = r:getGlyphData("g"); local bx, by = d:getBearing()
+        all({ bx, d:getHeight() - by, d:getWidth(), 2 * by - d:getHeight() }, x, y, w, h)
+    end)
+
     local canvas = g.newCanvas(12, 16)
     local function shows(want, font, fn)
         local before = g.getFont()

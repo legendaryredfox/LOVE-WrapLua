@@ -127,6 +127,9 @@ local function build(opts)
     local game = opts.game or ""
     local traps = os.getenv("FPU_TRAPS") == "1" and "1" or ""
     local key = float .. "|" .. opt .. "|" .. game .. "|" .. traps
+    -- the engine reads Lua's own structures, so another patch means another build of everything
+    local sum = 0
+    for c in read("native/third_party/lua-5.1.5-psp.patch"):gmatch(".") do sum = (sum * 31 + c:byte()) % 16777213 end
     local keyfile = "native/.luaflags"
     local uid, gid = capture("id -u"):gsub("%s", ""), capture("id -g"):gsub("%s", "")
     local cwd = capture("pwd"):gsub("\n", "")
@@ -135,9 +138,10 @@ local function build(opts)
     local header = string.format("#define BUILD_ID %q\n", (id ~= "" and id or "unnamed") .. " " .. key)
     local headerfile = "native/src/build_id.h"
     if (exists(headerfile) and read(headerfile) or "") ~= header then write(headerfile, header) end
-    if (exists(keyfile) and read(keyfile) or "") ~= key then
+    local built = key .. "|" .. sum
+    if (exists(keyfile) and read(keyfile) or "") ~= built then
         run(docker .. " make GAME=balatro clean >/dev/null 2>&1")
-        write(keyfile, key)
+        write(keyfile, built)
     end
     must(docker .. " make -j4 LUAFLOAT=" .. q(float) .. " OPT=" .. q(opt) .. " GAME=" .. q(game) .. " FPU_TRAPS=" .. q(traps), "make")
     if not exists("native/EBOOT.PBP") then error("native/EBOOT.PBP was not produced", 0) end

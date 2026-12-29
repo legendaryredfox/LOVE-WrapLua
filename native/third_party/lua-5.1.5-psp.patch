@@ -1,16 +1,77 @@
 --- lua-5.1.5/src/lbaselib.c	2008-02-14 14:46:22.000000000 -0200
-+++ lua-5.1.5-psp/src/lbaselib.c	2026-12-28 17:06:02.176529740 -0300
-@@ -19,6 +19,9 @@
++++ lua-5.1.5-psp/src/lbaselib.c	2026-12-28 21:08:39.287851775 -0300
+@@ -18,6 +18,15 @@
+ 
  #include "lauxlib.h"
  #include "lualib.h"
- 
++#include "lfunc.h"
++#include "lgc.h"
++#include "lobject.h"
++#include "lstate.h"
++
 +int luaD_ypcall (lua_State *L);  /* ldo.c */
 +int luaD_yxpcall (lua_State *L);
++int luaB_next (lua_State *L);  /* lvm.c */
++int luaB_ipairsaux (lua_State *L);
+ 
+ 
+ 
+@@ -218,12 +227,12 @@
+ 
+ static int luaB_type (lua_State *L) {
+   luaL_checkany(L, 1);
+-  lua_pushstring(L, luaL_typename(L, 1));
++  lua_pushvalue(L, lua_upvalueindex(lua_type(L, 1) + 1));  /* the names */
+   return 1;
+ }
+ 
+ 
+-static int luaB_next (lua_State *L) {
++int luaB_next (lua_State *L) {  /* lvm.c runs it in the loop of a `for' */
+   luaL_checktype(L, 1, LUA_TTABLE);
+   lua_settop(L, 2);  /* create a 2nd argument if there isn't one */
+   if (lua_next(L, 1))
+@@ -235,16 +244,23 @@
+ }
+ 
+ 
++/* the generator, the state and a place for the initial value */
++static void start_loop (lua_State *L) {
++  setobj2s(L, L->top, &curr_func(L)->c.upvalue[0]);
++  setobj2s(L, L->top + 1, L->base);
++  L->top += 3;
++}
 +
++
+ static int luaB_pairs (lua_State *L) {
+   luaL_checktype(L, 1, LUA_TTABLE);
+-  lua_pushvalue(L, lua_upvalueindex(1));  /* return generator, */
+-  lua_pushvalue(L, 1);  /* state, */
+-  lua_pushnil(L);  /* and initial value */
++  start_loop(L);
++  setnilvalue(L->top - 1);
+   return 3;
+ }
  
  
+-static int ipairsaux (lua_State *L) {
++int luaB_ipairsaux (lua_State *L) {  /* so is this one */
+   int i = luaL_checkint(L, 2);
+   luaL_checktype(L, 1, LUA_TTABLE);
+   i++;  /* next value */
+@@ -256,9 +272,8 @@
  
-@@ -371,28 +374,6 @@
+ static int luaB_ipairs (lua_State *L) {
+   luaL_checktype(L, 1, LUA_TTABLE);
+-  lua_pushvalue(L, lua_upvalueindex(1));  /* return generator, */
+-  lua_pushvalue(L, 1);  /* state, */
+-  lua_pushinteger(L, 0);  /* and initial value */
++  start_loop(L);
++  setnvalue(L->top - 1, 0);
+   return 3;
+ }
+ 
+@@ -371,28 +386,6 @@
  }
  
  
@@ -39,7 +100,7 @@
  static int luaB_tostring (lua_State *L) {
    luaL_checkany(L, 1);
    if (luaL_callmeta(L, 1, "__tostring"))  /* is there a metafield? */
-@@ -456,7 +437,7 @@
+@@ -456,7 +449,7 @@
    {"load", luaB_load},
    {"loadstring", luaB_loadstring},
    {"next", luaB_next},
@@ -48,16 +109,18 @@
    {"print", luaB_print},
    {"rawequal", luaB_rawequal},
    {"rawget", luaB_rawget},
-@@ -468,7 +449,7 @@
+@@ -466,9 +459,8 @@
+   {"setmetatable", luaB_setmetatable},
+   {"tonumber", luaB_tonumber},
    {"tostring", luaB_tostring},
-   {"type", luaB_type},
+-  {"type", luaB_type},
    {"unpack", luaB_unpack},
 -  {"xpcall", luaB_xpcall},
 +  {"xpcall", luaD_yxpcall},
    {NULL, NULL}
  };
  
-@@ -575,8 +556,7 @@
+@@ -575,8 +567,7 @@
  
  static int luaB_cocreate (lua_State *L) {
    lua_State *NL = lua_newthread(L);
@@ -67,8 +130,123 @@
    lua_pushvalue(L, 1);  /* move function to top */
    lua_xmove(L, NL, 1);  /* move function from L to NL */
    return 1;
+@@ -624,6 +615,7 @@
+ 
+ 
+ static void base_open (lua_State *L) {
++  int i;
+   /* set global _G */
+   lua_pushvalue(L, LUA_GLOBALSINDEX);
+   lua_setglobal(L, "_G");
+@@ -632,8 +624,12 @@
+   lua_pushliteral(L, LUA_VERSION);
+   lua_setglobal(L, "_VERSION");  /* set global _VERSION */
+   /* `ipairs' and `pairs' need auxiliary functions as upvalues */
+-  auxopen(L, "ipairs", luaB_ipairs, ipairsaux);
++  auxopen(L, "ipairs", luaB_ipairs, luaB_ipairsaux);
+   auxopen(L, "pairs", luaB_pairs, luaB_next);
++  for (i = LUA_TNIL; i <= LUA_TTHREAD; i++)
++    lua_pushstring(L, lua_typename(L, i));
++  lua_pushcclosure(L, luaB_type, LUA_TTHREAD + 1);
++  lua_setfield(L, -2, "type");
+   /* `newproxy' needs a weaktable as upvalue */
+   lua_createtable(L, 0, 1);  /* new table `w' */
+   lua_pushvalue(L, -1);  /* `w' will be its own metatable */
+--- lua-5.1.5/src/ldebug.c	2008-05-08 13:56:26.000000000 -0300
++++ lua-5.1.5-psp/src/ldebug.c	2026-12-28 21:08:39.294851711 -0300
+@@ -128,8 +128,10 @@
+   CallInfo *ci = L->base_ci + ar->i_ci;
+   const char *name = findlocal(L, ci, n);
+   lua_lock(L);
+-  if (name)
+-      luaA_pushobject(L, ci->base + (n - 1));
++  if (name) {
++    luaA_pushobject(L, ci->base + (n - 1));
++    if (ttype(L->top - 1) == LUA_TNONE) setnilvalue(L->top - 1);  /* where a loop over pairs is */
++  }
+   lua_unlock(L);
+   return name;
+ }
+@@ -280,12 +282,12 @@
+               (pt->is_vararg & VARARG_HASARG));
+   check(pt->sizeupvalues <= pt->nups);
+   check(pt->sizelineinfo == pt->sizecode || pt->sizelineinfo == 0);
+-  check(pt->sizecode > 0 && GET_OPCODE(pt->code[pt->sizecode-1]) == OP_RETURN);
++  check(pt->sizecode > 0 && GET_OPCODE(luaP_plain(pt->code[pt->sizecode-1])) == OP_RETURN);
+   return 1;
+ }
+ 
+ 
+-#define checkopenop(pt,pc)	luaG_checkopenop((pt)->code[(pc)+1])
++#define checkopenop(pt,pc)	luaG_checkopenop(luaP_plain((pt)->code[(pc)+1]))
+ 
+ int luaG_checkopenop (Instruction i) {
+   switch (GET_OPCODE(i)) {
+@@ -320,7 +322,7 @@
+   last = pt->sizecode-1;  /* points to final return (a `neutral' instruction) */
+   check(precheck(pt));
+   for (pc = 0; pc < lastpc; pc++) {
+-    Instruction i = pt->code[pc];
++    Instruction i = luaP_plain(pt->code[pc]);
+     OpCode op = GET_OPCODE(i);
+     int a = GETARG_A(i);
+     int b = 0;
+@@ -352,7 +354,7 @@
+                have the same value of an invalid setlist; so, we must
+                go all the way back to the first of them (if any) */
+             for (j = 0; j < dest; j++) {
+-              Instruction d = pt->code[dest-1-j];
++              Instruction d = luaP_plain(pt->code[dest-1-j]);
+               if (!(GET_OPCODE(d) == OP_SETLIST && GETARG_C(d) == 0)) break;
+             }
+             /* if 'j' is even, previous value is not a setlist (even if
+@@ -368,14 +370,14 @@
+     }
+     if (testTMode(op)) {
+       check(pc+2 < pt->sizecode);  /* check skip */
+-      check(GET_OPCODE(pt->code[pc+1]) == OP_JMP);
++      check(GET_OPCODE(luaP_plain(pt->code[pc+1])) == OP_JMP);
+     }
+     switch (op) {
+       case OP_LOADBOOL: {
+         if (c == 1) {  /* does it jump? */
+           check(pc+2 < pt->sizecode);  /* check its jump */
+-          check(GET_OPCODE(pt->code[pc+1]) != OP_SETLIST ||
+-                GETARG_C(pt->code[pc+1]) != 0);
++          check(GET_OPCODE(luaP_plain(pt->code[pc+1])) != OP_SETLIST ||
++                GETARG_C(luaP_plain(pt->code[pc+1])) != 0);
+         }
+         break;
+       }
+@@ -453,7 +455,7 @@
+         nup = pt->p[b]->nups;
+         check(pc + nup < pt->sizecode);
+         for (j = 1; j <= nup; j++) {
+-          OpCode op1 = GET_OPCODE(pt->code[pc + j]);
++          OpCode op1 = GET_OPCODE(luaP_plain(pt->code[pc + j]));
+           check(op1 == OP_GETUPVAL || op1 == OP_MOVE);
+         }
+         if (reg != NO_REG)  /* tracing? */
+@@ -471,7 +473,7 @@
+       default: break;
+     }
+   }
+-  return pt->code[last];
++  return luaP_plain(pt->code[last]);
+ }
+ 
+ #undef check
+@@ -546,7 +548,7 @@
+   if ((isLua(ci) && ci->tailcalls > 0) || !isLua(ci - 1))
+     return NULL;  /* calling function is not Lua (or is unknown) */
+   ci--;  /* calling function */
+-  i = ci_func(ci)->l.p->code[currentpc(L, ci)];
++  i = luaP_plain(ci_func(ci)->l.p->code[currentpc(L, ci)]);
+   if (GET_OPCODE(i) == OP_CALL || GET_OPCODE(i) == OP_TAILCALL ||
+       GET_OPCODE(i) == OP_TFORLOOP)
+     return getobjname(L, ci, GETARG_A(i), name);
 --- lua-5.1.5/src/ldo.c	2012-01-18 00:27:10.000000000 -0200
-+++ lua-5.1.5-psp/src/ldo.c	2026-12-28 17:06:02.172529657 -0300
++++ lua-5.1.5-psp/src/ldo.c	2026-12-28 21:08:39.297851684 -0300
 @@ -13,6 +13,7 @@
  #define LUA_CORE
  
@@ -202,7 +380,7 @@
      L->status = cast_byte(status);  /* mark thread as `dead' */
      luaD_seterrorobj(L, status, L->top);
 --- lua-5.1.5/src/ldo.h	2007-12-27 11:02:25.000000000 -0200
-+++ lua-5.1.5-psp/src/ldo.h	2026-12-28 17:06:02.171529636 -0300
++++ lua-5.1.5-psp/src/ldo.h	2026-12-28 21:08:39.299851666 -0300
 @@ -49,6 +49,8 @@
  LUAI_FUNC void luaD_growstack (lua_State *L, int n);
  
@@ -212,9 +390,53 @@
  LUAI_FUNC int luaD_rawrunprotected (lua_State *L, Pfunc f, void *ud);
  
  LUAI_FUNC void luaD_seterrorobj (lua_State *L, int errcode, StkId oldtop);
+--- lua-5.1.5/src/ldump.c	2007-12-27 11:02:25.000000000 -0200
++++ lua-5.1.5-psp/src/ldump.c	2026-12-28 21:08:39.300851657 -0300
+@@ -12,6 +12,7 @@
+ #include "lua.h"
+ 
+ #include "lobject.h"
++#include "lopcodes.h"
+ #include "lstate.h"
+ #include "lundump.h"
+ 
+@@ -73,7 +74,18 @@
+  }
+ }
+ 
+-#define DumpCode(f,D)	 DumpVector(f->code,f->sizecode,sizeof(Instruction),D)
++static void DumpCode(const Proto* f, DumpState* D)
++{
++ int i;
++ DumpInt(f->sizecode,D);
++ for (i=0; i<f->sizecode; i++)
++ {
++  Instruction c=f->code[i];
++  /* the word after such a SETLIST is a count */
++  if (i==0 || GET_OPCODE(f->code[i-1])!=OP_SETLIST || GETARG_C(f->code[i-1])!=0) c=luaP_plain(c);
++  DumpVar(c,D);
++ }
++}
+ 
+ static void DumpFunction(const Proto* f, const TString* p, DumpState* D);
+ 
+--- lua-5.1.5/src/lgc.c	2011-03-18 15:05:38.000000000 -0300
++++ lua-5.1.5-psp/src/lgc.c	2026-12-28 21:08:39.304851620 -0300
+@@ -364,8 +364,10 @@
+     i = sizenode(h);
+     while (i--) {
+       Node *n = gnode(h, i);
++      TValue k;
++      getnodekey(&k, n);
+       if (!ttisnil(gval(n)) &&  /* non-empty entry? */
+-          (iscleared(key2tval(n), 1) || iscleared(gval(n), 0))) {
++          (iscleared(&k, 1) || iscleared(gval(n), 0))) {
+         setnilvalue(gval(n));  /* remove value ... */
+         removeentry(n);  /* remove entry from table */
+       }
 --- lua-5.1.5/src/lmathlib.c	2007-12-27 11:02:25.000000000 -0200
-+++ lua-5.1.5-psp/src/lmathlib.c	2026-12-24 21:16:46.039758420 -0300
-@@ -17,6 +17,31 @@
++++ lua-5.1.5-psp/src/lmathlib.c	2026-12-28 21:08:39.314851530 -0300
+@@ -17,6 +17,42 @@
  #include "lualib.h"
  
  
@@ -243,11 +465,141 @@
 +#define fabs fabsf
 +#endif
 +
++/* The arguments and the result go straight to the stack: nearly all are numbers. */
++#include "lobject.h"
++#include "lstate.h"
++static lua_Number number_arg (lua_State *L, int n) {
++  const TValue *o = L->base + n - 1;
++  return (o < L->top && ttisnumber(o)) ? nvalue(o) : luaL_checknumber(L, n);
++}
++#define luaL_checknumber(L,n)	number_arg(L, n)
++#undef lua_pushnumber
++#define lua_pushnumber(L,x)	{ lua_Number r_ = (x); setnvalue(L->top, r_); L->top++; }
++
  #undef PI
  #define PI (3.14159265358979323846)
  #define RADIANS_PER_DEGREE (PI/180.0)
+--- lua-5.1.5/src/lobject.h	2008-08-06 10:29:48.000000000 -0300
++++ lua-5.1.5-psp/src/lobject.h	2026-12-28 21:08:39.322851457 -0300
+@@ -320,12 +320,12 @@
+ ** Tables
+ */
+ 
+-typedef union TKey {
+-  struct {
+-    TValuefields;
+-    struct Node *next;  /* for chaining */
+-  } nk;
+-  TValue tvk;
++/* With single precision numbers a node takes 16 bytes: its type and the
++** distance to the next node of the chain (0: none) share a word. */
++typedef struct TKey {
++  Value value;
++  int tt : 8;
++  int next : 24;
+ } TKey;
+ 
+ 
+--- lua-5.1.5/src/lopcodes.c	2007-12-27 11:02:25.000000000 -0200
++++ lua-5.1.5-psp/src/lopcodes.c	2026-12-28 21:08:39.324851439 -0300
+@@ -8,6 +8,7 @@
+ #define LUA_CORE
+ 
+ 
++#include "lobject.h"
+ #include "lopcodes.h"
+ 
+ 
+@@ -100,3 +101,47 @@
+  ,opmode(0, 1, OpArgU, OpArgN, iABC)		/* OP_VARARG */
+ };
+ 
++
++
++void luaP_specialize (Instruction *code, int n, const TValue *k) {
++  int pc;
++  for (pc = 0; pc < n; pc++) {
++    Instruction i = luaP_plain(code[pc]);
++    int b = GETARG_B(i), c = GETARG_C(i), op = GET_OPCODE(i);
++    switch (op) {
++      case OP_GETTABLE:
++        if (ISK(c) && ttisstring(&k[INDEXK(c)])) op = OP_GETFIELD;
++        break;
++      case OP_SETTABLE:
++        if (ISK(b) && ttisstring(&k[INDEXK(b)])) op = OP_SETFIELD;
++        break;
++      case OP_SELF:
++        if (ISK(c) && ttisstring(&k[INDEXK(c)])) op = OP_SELFFIELD;
++        break;
++      case OP_EQ:
++        if (ISK(c) && !ISK(b)) op = OP_EQK;
++        break;
++      case OP_ADD: case OP_SUB: case OP_MUL: case OP_DIV:
++        if (ISK(b)) break;
++        if (!ISK(c)) op += OP_ADDRR - OP_ADD;
++        else if (ttisnumber(&k[INDEXK(c)])) op += OP_ADDRK - OP_ADD;
++        break;
++      case OP_SETLIST:
++        if (c == 0) pc++;  /* the next word is a count */
++        continue;
++    }
++    SET_OPCODE(code[pc], op);
++  }
++}
++
++
++Instruction luaP_plain (Instruction i) {
++  static const lu_byte plain[NUM_ALL_OPCODES - NUM_OPCODES] = {
++    OP_GETTABLE, OP_SETTABLE, OP_SELF, OP_EQ,
++    OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_ADD, OP_SUB, OP_MUL, OP_DIV
++  };
++  int op = GET_OPCODE(i);
++  if (op >= NUM_OPCODES && op < NUM_ALL_OPCODES)
++    SET_OPCODE(i, plain[op - NUM_OPCODES]);
++  return i;
++}
+--- lua-5.1.5/src/lopcodes.h	2007-12-27 11:02:25.000000000 -0200
++++ lua-5.1.5-psp/src/lopcodes.h	2026-12-28 21:08:39.327851411 -0300
+@@ -211,6 +211,27 @@
+ #define NUM_OPCODES	(cast(int, OP_VARARG) + 1)
+ 
+ 
++/*
++** Instructions with a part of the decoding done, which only the interpreter
++** loop sees: luaP_specialize puts them into a finished function, luaP_plain
++** gives back the instruction that the compiler wrote, for ldebug and ldump.
++*/
++enum {
++OP_GETFIELD = NUM_OPCODES,/*	GETTABLE, C is a string constant	*/
++OP_SETFIELD,/*			SETTABLE, B is a string constant	*/
++OP_SELFFIELD,/*			SELF, C is a string constant		*/
++OP_EQK,/*			EQ, C is a constant and B is not	*/
++OP_ADDRR, OP_SUBRR, OP_MULRR, OP_DIVRR,/*	B and C are registers	*/
++OP_ADDRK, OP_SUBRK, OP_MULRK, OP_DIVRK,/*	C is a number constant	*/
++NUM_ALL_OPCODES
++};
++
++struct lua_TValue;
++LUAI_FUNC void luaP_specialize (Instruction *code, int n,
++                                const struct lua_TValue *k);
++LUAI_FUNC Instruction luaP_plain (Instruction i);
++
++
+ 
+ /*===========================================================================
+   Notes:
+--- lua-5.1.5/src/lparser.c	2011-10-21 17:31:42.000000000 -0200
++++ lua-5.1.5-psp/src/lparser.c	2026-12-28 21:08:39.331851375 -0300
+@@ -373,6 +373,7 @@
+   f->sizeupvalues = f->nups;
+   lua_assert(luaG_checkcode(f));
+   lua_assert(fs->bl == NULL);
++  luaP_specialize(f->code, f->sizecode, f->k);
+   ls->fs = fs->prev;
+   /* last token read was anchored in defunct function; must reanchor it */
+   if (fs) anchor_token(ls);
 --- lua-5.1.5/src/lstrlib.c	2010-05-14 12:34:19.000000000 -0300
-+++ lua-5.1.5-psp/src/lstrlib.c	2026-12-24 21:16:46.039758420 -0300
++++ lua-5.1.5-psp/src/lstrlib.c	2026-12-28 21:08:39.341851284 -0300
 @@ -19,6 +19,10 @@
  #include "lauxlib.h"
  #include "lualib.h"
@@ -269,8 +621,178 @@
            sprintf(buff, form, (double)luaL_checknumber(L, arg));
            break;
          }
+--- lua-5.1.5/src/ltable.c	2007-12-28 13:32:23.000000000 -0200
++++ lua-5.1.5-psp/src/ltable.c	2026-12-28 21:08:39.343851266 -0300
+@@ -46,6 +46,9 @@
+ 
+ #define MAXASIZE	(1 << MAXBITS)
+ 
++/* TKey.next reaches this far */
++#define MAXHBITS	22
++
+ 
+ #define hashpow2(t,n)      (gnode(t, lmod((n), sizenode(t))))
+   
+@@ -74,7 +77,7 @@
+ 
+ static const Node dummynode_ = {
+   {{NULL}, LUA_TNIL},  /* value */
+-  {{{NULL}, LUA_TNIL, NULL}}  /* key */
++  {{NULL}, LUA_TNIL, 0}  /* key */
+ };
+ 
+ 
+@@ -144,7 +147,9 @@
+     Node *n = mainposition(t, key);
+     do {  /* check whether `key' is somewhere in the chain */
+       /* key may be dead already, but it is ok to use it in `next' */
+-      if (luaO_rawequalObj(key2tval(n), key) ||
++      TValue k;
++      getnodekey(&k, n);
++      if (luaO_rawequalObj(&k, key) ||
+             (ttype(gkey(n)) == LUA_TDEADKEY && iscollectable(key) &&
+              gcvalue(gkey(n)) == gcvalue(key))) {
+         i = cast_int(n - gnode(t, 0));  /* key index in hash table */
+@@ -170,7 +175,7 @@
+   }
+   for (i -= t->sizearray; i < sizenode(t); i++) {  /* then hash part */
+     if (!ttisnil(gval(gnode(t, i)))) {  /* a non-nil value? */
+-      setobj2s(L, key, key2tval(gnode(t, i)));
++      getnodekey(key, gnode(t, i));
+       setobj2s(L, key+1, gval(gnode(t, i)));
+       return 1;
+     }
+@@ -251,7 +256,9 @@
+   while (i--) {
+     Node *n = &t->node[i];
+     if (!ttisnil(gval(n))) {
+-      ause += countint(key2tval(n), nums);
++      TValue k;
++      getnodekey(&k, n);
++      ause += countint(&k, nums);
+       totaluse++;
+     }
+   }
+@@ -278,13 +285,13 @@
+   else {
+     int i;
+     lsize = ceillog2(size);
+-    if (lsize > MAXBITS)
++    if (lsize > MAXHBITS)
+       luaG_runerror(L, "table overflow");
+     size = twoto(lsize);
+     t->node = luaM_newvector(L, size, Node);
+     for (i=0; i<size; i++) {
+       Node *n = gnode(t, i);
+-      gnext(n) = NULL;
++      n->i_key.next = 0;
+       setnilvalue(gkey(n));
+       setnilvalue(gval(n));
+     }
+@@ -316,8 +323,11 @@
+   /* re-insert elements from hash part */
+   for (i = twoto(oldhsize) - 1; i >= 0; i--) {
+     Node *old = nold+i;
+-    if (!ttisnil(gval(old)))
+-      setobjt2t(L, luaH_set(L, t, key2tval(old)), gval(old));
++    if (!ttisnil(gval(old))) {
++      TValue k;
++      getnodekey(&k, old);
++      setobjt2t(L, luaH_set(L, t, &k), gval(old));
++    }
+   }
+   if (nold != dummynode)
+     luaM_freearray(L, nold, twoto(oldhsize), Node);  /* free old array */
+@@ -359,7 +369,7 @@
+   Table *t = luaM_new(L, Table);
+   luaC_link(L, obj2gco(t), LUA_TTABLE);
+   t->metatable = NULL;
+-  t->flags = cast_byte(~0);
++  t->flags = NO_TMS;
+   /* temporary values (kept only if some malloc fails) */
+   t->array = NULL;
+   t->sizearray = 0;
+@@ -400,25 +410,28 @@
+   Node *mp = mainposition(t, key);
+   if (!ttisnil(gval(mp)) || mp == dummynode) {
+     Node *othern;
++    TValue k;
+     Node *n = getfreepos(t);  /* get a free place */
+     if (n == NULL) {  /* cannot find a free place? */
+       rehash(L, t, key);  /* grow table */
+       return luaH_set(L, t, key);  /* re-insert key into grown table */
+     }
+     lua_assert(n != dummynode);
+-    othern = mainposition(t, key2tval(mp));
++    getnodekey(&k, mp);
++    othern = mainposition(t, &k);
+     if (othern != mp) {  /* is colliding node out of its main position? */
+       /* yes; move colliding node into free position */
+-      while (gnext(othern) != mp) othern = gnext(othern);  /* find previous */
+-      gnext(othern) = n;  /* redo the chain with `n' in place of `mp' */
+-      *n = *mp;  /* copy colliding node into free pos. (mp->next also goes) */
+-      gnext(mp) = NULL;  /* now `mp' is free */
++      while (othern + gkey(othern)->next != mp) othern += gkey(othern)->next;  /* find previous */
++      gkey(othern)->next = cast_int(n - othern);  /* redo the chain with `n' in place of `mp' */
++      *n = *mp;  /* copy colliding node into free pos. */
++      if (gkey(mp)->next) gkey(n)->next += cast_int(mp - n);
++      gkey(mp)->next = 0;  /* now `mp' is free */
+       setnilvalue(gval(mp));
+     }
+     else {  /* colliding node is in its own main position */
+       /* new node will go into free position */
+-      gnext(n) = gnext(mp);  /* chain new position */
+-      gnext(mp) = n;
++      gkey(n)->next = gkey(mp)->next ? cast_int(mp + gkey(mp)->next - n) : 0;  /* chain new position */
++      gkey(mp)->next = cast_int(n - mp);
+       mp = n;
+     }
+   }
+@@ -481,7 +494,9 @@
+     default: {
+       Node *n = mainposition(t, key);
+       do {  /* check whether `key' is somewhere in the chain */
+-        if (luaO_rawequalObj(key2tval(n), key))
++        TValue k;
++        getnodekey(&k, n);
++        if (luaO_rawequalObj(&k, key))
+           return gval(n);  /* that's it */
+         else n = gnext(n);
+       } while (n);
+--- lua-5.1.5/src/ltable.h	2007-12-27 11:02:25.000000000 -0200
++++ lua-5.1.5-psp/src/ltable.h	2026-12-28 21:08:39.345851248 -0300
+@@ -11,11 +11,12 @@
+ 
+ 
+ #define gnode(t,i)	(&(t)->node[i])
+-#define gkey(n)		(&(n)->i_key.nk)
++#define gkey(n)		(&(n)->i_key)
+ #define gval(n)		(&(n)->i_val)
+-#define gnext(n)	((n)->i_key.nk.next)
++#define gnext(n)	((n)->i_key.next ? (n) + (n)->i_key.next : NULL)
+ 
+-#define key2tval(n)	(&(n)->i_key.tvk)
++/* copies a key to a TValue */
++#define getnodekey(o,n)	((o)->value = (n)->i_key.value, (o)->tt = (n)->i_key.tt)
+ 
+ 
+ LUAI_FUNC const TValue *luaH_getnum (Table *t, int key);
+--- lua-5.1.5/src/ltm.h	2007-12-27 11:02:25.000000000 -0200
++++ lua-5.1.5-psp/src/ltm.h	2026-12-28 21:08:39.351851193 -0300
+@@ -38,6 +38,11 @@
+ 
+ 
+ 
++/* `flags' of a new table: no fast tag method is there */
++#define NO_TMS	((1u << (TM_EQ + 1)) - 1)
++/* a flag of a metatable whose __index is the metatable itself, as in most classes */
++#define SELF_INDEX	(1u << 7)
++
+ #define gfasttm(g,et,e) ((et) == NULL ? NULL : \
+   ((et)->flags & (1u<<(e))) ? NULL : luaT_gettm(et, e, (g)->tmname[e]))
+ 
 --- lua-5.1.5/src/luaconf.h	2008-02-11 14:25:08.000000000 -0200
-+++ lua-5.1.5-psp/src/luaconf.h	2026-12-24 21:16:46.040758381 -0300
++++ lua-5.1.5-psp/src/luaconf.h	2026-12-28 21:08:39.355851157 -0300
 @@ -348,7 +348,7 @@
  ** CHANGE it to 2 if you want the old behaviour, or undefine it to turn
  ** off the advisory error when nesting [[...]].
@@ -339,9 +861,71 @@
  #define luai_numunm(a)		(-(a))
  #define luai_numeq(a,b)		((a)==(b))
  #define luai_numlt(a,b)		((a)<(b))
+--- lua-5.1.5/src/lundump.c	2008-04-04 16:51:41.000000000 -0300
++++ lua-5.1.5-psp/src/lundump.c	2026-12-28 21:08:39.360851112 -0300
+@@ -16,6 +16,7 @@
+ #include "lfunc.h"
+ #include "lmem.h"
+ #include "lobject.h"
++#include "lopcodes.h"
+ #include "lstring.h"
+ #include "lundump.h"
+ #include "lzio.h"
+@@ -175,6 +176,7 @@
+  LoadConstants(S,f);
+  LoadDebug(S,f);
+  IF (!luaG_checkcode(f), "bad code");
++ luaP_specialize(f->code,f->sizecode,f->k);
+  S->L->top--;
+  S->L->nCcalls--;
+  return f;
 --- lua-5.1.5/src/lvm.c	2011-08-17 17:43:11.000000000 -0300
-+++ lua-5.1.5-psp/src/lvm.c	2026-12-24 21:16:46.040758381 -0300
-@@ -358,7 +358,56 @@
++++ lua-5.1.5-psp/src/lvm.c	2026-12-28 21:08:39.363851084 -0300
+@@ -28,6 +28,9 @@
+ 
+ 
+ 
++int luaB_next (lua_State *L);  /* lbaselib.c */
++int luaB_ipairsaux (lua_State *L);
++
+ /* limit for table tag-method chains (to avoid loops) */
+ #define MAXTAGLOOP	100
+ 
+@@ -344,51 +347,252 @@
+ 
+ #define runtime_check(L, c)	{ if (!(c)) break; }
+ 
+-#define RA(i)	(base+GETARG_A(i))
++#if defined(__mips__) && defined(__GNUC__)
++/* one instruction for a field of `i', which the compiler builds from shifts */
++#define bits(i,pos,size)	({ unsigned int f_; \
++	__asm__("ext %0,%1,%2,%3" : "=r"(f_) : "r"(i), "i"(pos), "i"(size)); f_; })
++#else
++#define bits(i,pos,size)	(((i) >> (pos)) & MASK1(size, 0))
++#endif
++
++#define RA(i)	(base+bits(i, POS_A, SIZE_A))
++/* a B or C known to be a register */
++#define REGB(i)	check_exp(!ISK(GETARG_B(i)), base+GETARG_B(i))
++#define REGC(i)	check_exp(!ISK(GETARG_C(i)), base+GETARG_C(i))
++/* a B or C known to be a constant */
++#define KB(i)	(k+bits(i, POS_B, SIZE_B-1))
++#define KC(i)	(k+bits(i, POS_C, SIZE_C-1))
+ /* to be used after possible stack reallocation */
+-#define RB(i)	check_exp(getBMode(GET_OPCODE(i)) == OpArgR, base+GETARG_B(i))
+-#define RC(i)	check_exp(getCMode(GET_OPCODE(i)) == OpArgR, base+GETARG_C(i))
+-#define RKB(i)	check_exp(getBMode(GET_OPCODE(i)) == OpArgK, \
++#define RB(i)	check_exp(getBMode(GET_OPCODE(luaP_plain(i))) == OpArgR, base+GETARG_B(i))
++#define RC(i)	check_exp(getCMode(GET_OPCODE(luaP_plain(i))) == OpArgR, base+GETARG_C(i))
++#define RKB(i)	check_exp(getBMode(GET_OPCODE(luaP_plain(i))) == OpArgK, \
+ 	ISK(GETARG_B(i)) ? k+INDEXK(GETARG_B(i)) : base+GETARG_B(i))
+-#define RKC(i)	check_exp(getCMode(GET_OPCODE(i)) == OpArgK, \
++#define RKC(i)	check_exp(getCMode(GET_OPCODE(luaP_plain(i))) == OpArgK, \
+ 	ISK(GETARG_C(i)) ? k+INDEXK(GETARG_C(i)) : base+GETARG_C(i))
+-#define KBx(i)	check_exp(getBMode(GET_OPCODE(i)) == OpArgK, k+GETARG_Bx(i))
++#define KBx(i)	check_exp(getBMode(GET_OPCODE(luaP_plain(i))) == OpArgK, k+GETARG_Bx(i))
+ 
+ 
  #define dojump(L,pc,i)	{(pc) += (i); luai_threadyield(L);}
  
  
@@ -351,27 +935,40 @@
 +#endif
 +/* the call may set or clear a hook as well as move the stack */
 +#define Protect(x)	{ L->savedpc = pc; {x;}; base = L->base; NEXT_DISPATCH; }
-+
-+
+ 
+ 
+-#define arith_op(op,tm) { \
+-        TValue *rb = RKB(i); \
+-        TValue *rc = RKC(i); \
 +/* The common table accesses, inside the interpreter loop. A key that is a
 +** string constant is an interned string, so its slot is found by address. */
 +static inline const TValue *str_slot (const Table *t, const TString *key) {
-+  const Node *n = gnode(t, lmod(key->tsv.hash, sizenode(t)));
-+  do {
++  unsigned int h = key->tsv.hash;
++  const Node *n = gnode(t, h - ((h >> t->lsizenode) << t->lsizenode));
++  for (;;) {
++    int next;
 +    if (ttisstring(gkey(n)) && rawtsvalue(gkey(n)) == key) return gval(n);
-+    n = gnext(n);
-+  } while (n);
-+  return luaO_nilobject;
++    next = gkey(n)->next;
++    if (next == 0) return luaO_nilobject;
++    n += next;
++  }
 +}
-+/* t[key], following __index while it is a table; NULL: leave it to luaV_gettable */
-+static const TValue *str_index (lua_State *L, Table *t, const TString *key) {
++/* a key that a table with the metatable `mt' does not have, following __index
++** while it is a table; NULL: leave it to luaV_gettable */
++static const TValue *str_index (lua_State *L, Table *mt, const TString *key) {
 +  int loop;
 +  for (loop = 0; loop < MAXTAGLOOP; loop++) {
-+    const TValue *tm;
-+    const TValue *v = str_slot(t, key);
-+    if (!ttisnil(v) || (tm = fasttm(L, t->metatable, TM_INDEX)) == NULL) return v;
-+    if (!ttistable(tm)) return NULL;
-+    t = hvalue(tm);
++    const TValue *v;
++    Table *t = mt;
++    if (!(mt->flags & SELF_INDEX)) {
++      const TValue *tm = fasttm(L, mt, TM_INDEX);
++      if (tm == NULL) return luaO_nilobject;
++      if (!ttistable(tm)) return NULL;
++      t = hvalue(tm);
++      if (t == mt) mt->flags |= SELF_INDEX;
++    }
++    v = str_slot(t, key);
++    if (!ttisnil(v) || (mt = t->metatable) == NULL) return v;
 +  }
 +  return NULL;
 +}
@@ -386,7 +983,7 @@
 +}
 +#define get_field(t, key) { \
 +        const TValue *v = str_slot(t, key); \
-+        if (ttisnil(v) && (t)->metatable) v = str_index(L, t, key); \
++        if (ttisnil(v) && (t)->metatable) v = str_index(L, (t)->metatable, key); \
 +        if (v) { setobj2s(L, ra, v); NEXT; } }
 +/* A place that holds a value, or any place of a table without a metatable, is written without looking for __newindex. */
 +#define set_place(t, v, val) { \
@@ -396,23 +993,93 @@
 +#define set_field(t, key, val) { \
 +        const TValue *v = str_slot(t, key); \
 +        if (!ttisnil(v) || (v != luaO_nilobject && !(t)->metatable)) { set_place(t, v, val); NEXT; } }
++
++
++#define arith_on(op,tm,b,c) { \
++        TValue *rb = b; \
++        TValue *rc = c; \
+         if (ttisnumber(rb) && ttisnumber(rc)) { \
+           lua_Number nb = nvalue(rb), nc = nvalue(rc); \
+           setnvalue(ra, op(nb, nc)); \
+         } \
+         else \
+           Protect(Arith(L, ra, rb, rc, tm)); \
+-      }
++        NEXT; }
++#define arith_op(op,tm)	arith_on(op, tm, RKB(i), RKC(i))
++/* C is a number */
++#define arith_rk(op,tm) { \
++        TValue *rb = REGB(i); \
++        TValue *rc = KC(i); \
++        if (ttisnumber(rb)) { \
++          lua_Number nb = nvalue(rb), nc = nvalue(rc); \
++          setnvalue(ra, op(nb, nc)); \
++        } \
++        else \
++          Protect(Arith(L, ra, rb, rc, tm)); \
++        NEXT; }
  
- 
- #define arith_op(op,tm) { \
-@@ -374,21 +423,74 @@
- 
++/* after a comparison: the jump that follows it, or the instruction after that */
++#define cond_jump(cond) { \
++        if (cond) dojump(L, pc, GETARG_sBx(*pc)); \
++        pc++; }
++
++#define isfalse(o)	(ttype(o) <= LUA_TBOOLEAN && (ttisnil(o) || !bvalue(o)))
++
++/* two values of the same type, neither tables nor userdata, which may have __eq */
++#define same_simple(a,b) (ttisnumber(a) ? luai_numeq(nvalue(a), nvalue(b)) \
++        : ttisnil(a) || (ttisboolean(a) ? bvalue(a) == bvalue(b) : gcvalue(a) == gcvalue(b)))
++
++/* The control variable of a `for' over pairs is a position between two turns, so the next key is found without a search.
++** Lua code cannot see this copy of it. */
++#define LUA_TPOSITION	LUA_TNONE
++static int next_pair (lua_State *L, Table *t, StkId control, StkId key) {
++  int i = control->value.b, na = t->sizearray;
++  for (; i < na; i++) {
++    const TValue *v = &t->array[i];
++    if (!ttisnil(v)) {
++      setnvalue(key, cast_num(i + 1));
++      goto found_array;
++    }
++  }
++  for (; i - na < sizenode(t); i++) {
++    const Node *n = gnode(t, i - na);
++    if (!ttisnil(gval(n))) {
++      getnodekey(key, n);
++      setobj2s(L, key + 1, gval(n));
++      control->value.b = i + 1;
++      return 1;
++    }
++  }
++  return 0;
++ found_array:
++  setobj2s(L, key + 1, &t->array[i]);
++  control->value.b = i + 1;
++  return 1;
++}
  
  
 +#if defined(__GNUC__) && !defined(LUA_NO_THREADED)
 +/* While a hook is set every entry leads to the top of the loop, which runs the hook. */
-+#define NEXT { i = *pc++; ra = RA(i); goto *dispatch[GET_OPCODE(i)]; }
 +#undef NEXT_DISPATCH
-+#define NEXT_DISPATCH	(dispatch = L->hookmask ? hooktab : disptab)
++#define THREADED
++#if defined(__mips__)
++/* A table is aligned to its size of 256 bytes, so the opcode goes into the address with one instruction. */
++static const void *dispatch_space[3 * 64];
++#define disptab	((const void **)(((size_t)dispatch_space + 255) & ~(size_t)255))
++#define NEXT { i = *pc++; ra = RA(i); \
++	__asm__("ins %0,%1,2,6" : "+r"(dispatch) : "r"(i)); goto **dispatch; }
++#define NEXT_DISPATCH	(dispatch = disptab + (L->hookmask ? 64 : 0))
++#else
++static const void *disptab[2 * 64];
++#define NEXT { i = *pc++; ra = RA(i); goto *dispatch[GET_OPCODE(i)]; }
++#define NEXT_DISPATCH	(dispatch = disptab + (L->hookmask ? 64 : 0))
++#endif
 +#else
 +#define NEXT continue
 +#endif
  void luaV_execute (lua_State *L, int nexeccalls) {
-+  static const void *const disptab[NUM_OPCODES] = {
++  static const void *const labels[NUM_ALL_OPCODES] = {
 +    &&L_OP_MOVE,
 +    &&L_OP_LOADK,
 +    &&L_OP_LOADBOOL,
@@ -450,9 +1117,14 @@
 +    &&L_OP_SETLIST,
 +    &&L_OP_CLOSE,
 +    &&L_OP_CLOSURE,
-+    &&L_OP_VARARG
++    &&L_OP_VARARG,
++    &&L_OP_GETFIELD,
++    &&L_OP_SETFIELD,
++    &&L_OP_SELFFIELD,
++    &&L_OP_EQK,
++    &&L_OP_ADDRR, &&L_OP_SUBRR, &&L_OP_MULRR, &&L_OP_DIVRR,
++    &&L_OP_ADDRK, &&L_OP_SUBRK, &&L_OP_MULRK, &&L_OP_DIVRK
 +  };
-+  static const void *const hooktab[NUM_OPCODES] = { [0 ... NUM_OPCODES - 1] = &&L_HOOK };
 +  const void *const *dispatch;
    LClosure *cl;
    StkId base;
@@ -460,6 +1132,15 @@
    const Instruction *pc;
 +  Instruction i;
 +  StkId ra;
++#ifdef THREADED
++  if (disptab[0] == NULL) {
++    int op;
++    for (op = 0; op < 64; op++) {
++      disptab[op] = labels[op < NUM_ALL_OPCODES ? op : 0];
++      disptab[op + 64] = &&L_HOOK;
++    }
++  }
++#endif
   reentry:  /* entry point */
    lua_assert(isLua(L->ci));
    pc = L->savedpc;
@@ -476,7 +1157,7 @@
      if ((L->hookmask & (LUA_MASKLINE | LUA_MASKCOUNT)) &&
          (--L->hookcount == 0 || L->hookmask & LUA_MASKLINE)) {
        traceexec(L, pc);
-@@ -397,6 +499,7 @@
+@@ -397,105 +601,157 @@
          return;
        }
        base = L->base;
@@ -484,11 +1165,12 @@
      }
      /* warning!! several calls may realloc the stack and invalidate `ra' */
      ra = RA(i);
-@@ -404,98 +507,125 @@
+     lua_assert(base == L->base && L->base == L->ci->base);
      lua_assert(base <= L->top && L->top <= L->stack + L->stacksize);
      lua_assert(L->top == L->ci->top || luaG_checkopenop(i));
-     switch (GET_OPCODE(i)) {
+-    switch (GET_OPCODE(i)) {
 -      case OP_MOVE: {
++    switch (cast(int, GET_OPCODE(i))) {
 +      L_OP_MOVE: case OP_MOVE: {
          setobjs2s(L, ra, RB(i));
 -        continue;
@@ -552,6 +1234,13 @@
 +        NEXT;
        }
 -      case OP_SETGLOBAL: {
++      L_OP_GETFIELD: case OP_GETFIELD: {
++        const TValue *rb = RB(i);
++        TValue *rc = KC(i);
++        if (ttistable(rb)) get_field(hvalue(rb), rawtsvalue(rc));
++        Protect(luaV_gettable(L, rb, rc, ra));
++        NEXT;
++      }
 +      L_OP_SETGLOBAL: case OP_SETGLOBAL: {
          TValue g;
 +        set_field(cl->env, rawtsvalue(KBx(i)), ra);
@@ -568,10 +1257,7 @@
          luaC_barrier(L, uv, ra);
 -        continue;
 +        NEXT;
-       }
--      case OP_SETTABLE: {
--        Protect(luaV_settable(L, ra, RKB(i), RKC(i)));
--        continue;
++      }
 +      L_OP_SETTABLE: case OP_SETTABLE: {
 +        TValue *rb = RKB(i);
 +        TValue *rc = RKC(i);
@@ -586,6 +1272,16 @@
 +        Protect(luaV_settable(L, ra, rb, rc));
 +        NEXT;
        }
+-      case OP_SETTABLE: {
+-        Protect(luaV_settable(L, ra, RKB(i), RKC(i)));
+-        continue;
++      L_OP_SETFIELD: case OP_SETFIELD: {
++        TValue *rb = KB(i);
++        TValue *rc = RKC(i);
++        if (ttistable(ra)) set_field(hvalue(ra), rawtsvalue(rb), rc);
++        Protect(luaV_settable(L, ra, rb, rc));
++        NEXT;
+       }
 -      case OP_NEWTABLE: {
 +      L_OP_NEWTABLE: case OP_NEWTABLE: {
          int b = GETARG_B(i);
@@ -594,14 +1290,11 @@
          Protect(luaC_checkGC(L));
 -        continue;
 +        NEXT;
-       }
--      case OP_SELF: {
++      }
 +      L_OP_SELF: case OP_SELF: {
-         StkId rb = RB(i);
++        StkId rb = RB(i);
 +        TValue *rc = RKC(i);
-         setobjs2s(L, ra+1, rb);
--        Protect(luaV_gettable(L, rb, RKC(i), ra));
--        continue;
++        setobjs2s(L, ra+1, rb);
 +        if (ttistable(rb)) {
 +          Table *h = hvalue(rb);
 +          get_field(h, rawtsvalue(rc));
@@ -609,48 +1302,61 @@
 +        Protect(luaV_gettable(L, rb, rc, ra));
 +        NEXT;
        }
+-      case OP_SELF: {
++      L_OP_SELFFIELD: case OP_SELFFIELD: {
+         StkId rb = RB(i);
++        TValue *rc = KC(i);
+         setobjs2s(L, ra+1, rb);
+-        Protect(luaV_gettable(L, rb, RKC(i), ra));
+-        continue;
++        if (ttistable(rb)) get_field(hvalue(rb), rawtsvalue(rc));
++        Protect(luaV_gettable(L, rb, rc, ra));
++        NEXT;
+       }
 -      case OP_ADD: {
 +      L_OP_ADD: case OP_ADD: {
          arith_op(luai_numadd, TM_ADD);
 -        continue;
-+        NEXT;
        }
 -      case OP_SUB: {
 +      L_OP_SUB: case OP_SUB: {
          arith_op(luai_numsub, TM_SUB);
 -        continue;
-+        NEXT;
        }
 -      case OP_MUL: {
 +      L_OP_MUL: case OP_MUL: {
          arith_op(luai_nummul, TM_MUL);
 -        continue;
-+        NEXT;
        }
 -      case OP_DIV: {
 +      L_OP_DIV: case OP_DIV: {
          arith_op(luai_numdiv, TM_DIV);
 -        continue;
-+        NEXT;
        }
 -      case OP_MOD: {
++      L_OP_ADDRR: case OP_ADDRR: arith_on(luai_numadd, TM_ADD, REGB(i), REGC(i))
++      L_OP_ADDRK: case OP_ADDRK: arith_rk(luai_numadd, TM_ADD)
++      L_OP_SUBRR: case OP_SUBRR: arith_on(luai_numsub, TM_SUB, REGB(i), REGC(i))
++      L_OP_SUBRK: case OP_SUBRK: arith_rk(luai_numsub, TM_SUB)
++      L_OP_MULRR: case OP_MULRR: arith_on(luai_nummul, TM_MUL, REGB(i), REGC(i))
++      L_OP_MULRK: case OP_MULRK: arith_rk(luai_nummul, TM_MUL)
++      L_OP_DIVRR: case OP_DIVRR: arith_on(luai_numdiv, TM_DIV, REGB(i), REGC(i))
++      L_OP_DIVRK: case OP_DIVRK: arith_rk(luai_numdiv, TM_DIV)
 +      L_OP_MOD: case OP_MOD: {
          arith_op(luai_nummod, TM_MOD);
 -        continue;
-+        NEXT;
        }
 -      case OP_POW: {
 +      L_OP_POW: case OP_POW: {
          arith_op(luai_numpow, TM_POW);
 -        continue;
-+        NEXT;
        }
 -      case OP_UNM: {
 +      L_OP_UNM: case OP_UNM: {
          TValue *rb = RB(i);
          if (ttisnumber(rb)) {
            lua_Number nb = nvalue(rb);
-@@ -504,14 +634,14 @@
+@@ -504,14 +760,14 @@
          else {
            Protect(Arith(L, ra, rb, rb, TM_UNM));
          }
@@ -669,7 +1375,7 @@
          const TValue *rb = RB(i);
          switch (ttype(rb)) {
            case LUA_TTABLE: {
-@@ -529,65 +659,139 @@
+@@ -529,65 +785,140 @@
              )
            }
          }
@@ -692,21 +1398,28 @@
 +        NEXT;
        }
 -      case OP_EQ: {
++      L_OP_EQK: case OP_EQK: {
++        const TValue *rb = REGB(i);
++        const TValue *rc = KC(i);
++        cond_jump((ttype(rb) == ttype(rc) && same_simple(rb, rc)) == GETARG_A(i));
++        NEXT;
++      }
 +      L_OP_EQ: case OP_EQ: {
          TValue *rb = RKB(i);
          TValue *rc = RKC(i);
-+        if (ttype(rb) != ttype(rc) || !(ttistable(rb) || ttisuserdata(rb))) {
-+          int eq = ttype(rb) == ttype(rc) && (ttisnumber(rb) ? luai_numeq(nvalue(rb), nvalue(rc)) : luaO_rawequalObj(rb, rc));
-+          if (eq == GETARG_A(i)) dojump(L, pc, GETARG_sBx(*pc));
-+          pc++;
-+          NEXT;
-+        }
-         Protect(
-           if (equalobj(L, rb, rc) == GETARG_A(i))
-             dojump(L, pc, GETARG_sBx(*pc));
-         )
-         pc++;
+-        Protect(
+-          if (equalobj(L, rb, rc) == GETARG_A(i))
+-            dojump(L, pc, GETARG_sBx(*pc));
+-        )
+-        pc++;
 -        continue;
++        int eq = 0;
++        if (ttype(rb) == ttype(rc)) {
++          if (!(ttistable(rb) || ttisuserdata(rb))) eq = same_simple(rb, rc);
++          else if (gcvalue(rb) == gcvalue(rc)) eq = 1;
++          else { Protect(eq = luaV_equalval(L, rb, rc)); }
++        }
++        cond_jump(eq == GETARG_A(i));
 +        NEXT;
        }
 -      case OP_LT: {
@@ -746,17 +1459,20 @@
 +        NEXT;
        }
 -      case OP_TEST: {
-+      L_OP_TEST: case OP_TEST: {
-         if (l_isfalse(ra) != GETARG_C(i))
-           dojump(L, pc, GETARG_sBx(*pc));
-         pc++;
+-        if (l_isfalse(ra) != GETARG_C(i))
+-          dojump(L, pc, GETARG_sBx(*pc));
+-        pc++;
 -        continue;
++      L_OP_TEST: case OP_TEST: {
++        if (isfalse(ra)) cond_jump(!GETARG_C(i))
++        else cond_jump(GETARG_C(i))
 +        NEXT;
        }
 -      case OP_TESTSET: {
 +      L_OP_TESTSET: case OP_TESTSET: {
          TValue *rb = RB(i);
-         if (l_isfalse(rb) != GETARG_C(i)) {
+-        if (l_isfalse(rb) != GETARG_C(i)) {
++        if (isfalse(rb) != GETARG_C(i)) {
            setobjs2s(L, ra, rb);
            dojump(L, pc, GETARG_sBx(*pc));
          }
@@ -827,7 +1543,7 @@
          switch (luaD_precall(L, ra, nresults)) {
            case PCRLUA: {
              nexeccalls++;
-@@ -597,14 +801,15 @@
+@@ -597,18 +928,41 @@
              /* it was a C function (`precall' called it); adjust results */
              if (nresults >= 0) L->top = L->ci->top;
              base = L->base;
@@ -843,9 +1559,36 @@
 -      case OP_TAILCALL: {
 +      L_OP_TAILCALL: case OP_TAILCALL: {
          int b = GETARG_B(i);
++        lua_assert(GETARG_C(i) - 1 == LUA_MULTRET);
++        if (ttisfunction(ra)) {
++          Closure *f = clvalue(ra);
++          const Proto *p;
++          if (f->c.isC) goto L_OP_CALL;  /* the OP_RETURN that follows passes its results on */
++          p = f->l.p;
++          if (b != 0) L->top = ra+b;
++          if (!p->is_vararg && !L->hookmask && L->stack_last - L->top > p->maxstacksize) {
++            CallInfo *ci = L->ci;
++            StkId to = ci->func, st;
++            if (L->openupval) luaF_close(L, base);
++            L->base = ci->base = base = to + 1;
++            for (st = ra; st < L->top; st++, to++) setobjs2s(L, to, st);
++            if (to > base + p->numparams) to = base + p->numparams;
++            L->top = ci->top = base + p->maxstacksize;
++            while (to < L->top) { setnilvalue(to); to++; }
++            ci->tailcalls++;
++            L->savedpc = pc = p->code;
++            cl = &f->l;
++            k = p->k;
++            NEXT;
++          }
++        }
          if (b != 0) L->top = ra+b;  /* else previous instruction set top */
          L->savedpc = pc;
-@@ -629,18 +834,35 @@
+-        lua_assert(GETARG_C(i) - 1 == LUA_MULTRET);
+         switch (luaD_precall(L, ra, LUA_MULTRET)) {
+           case PCRLUA: {
+             /* tail call: put new frame in place of previous one */
+@@ -629,18 +983,35 @@
            }
            case PCRC: {  /* it was a C function (`precall' called it) */
              base = L->base;
@@ -884,7 +1627,7 @@
          b = luaD_poscall(L, ra);
          if (--nexeccalls == 0)  /* was previous function running `here'? */
            return;  /* no: return */
-@@ -651,7 +873,7 @@
+@@ -651,7 +1022,7 @@
            goto reentry;
          }
        }
@@ -893,7 +1636,7 @@
          lua_Number step = nvalue(ra+2);
          lua_Number idx = luai_numadd(nvalue(ra), step); /* increment index */
          lua_Number limit = nvalue(ra+1);
-@@ -661,9 +883,9 @@
+@@ -661,9 +1032,9 @@
            setnvalue(ra, idx);  /* update internal index... */
            setnvalue(ra+3, idx);  /* ...and external index */
          }
@@ -905,7 +1648,7 @@
          const TValue *init = ra;
          const TValue *plimit = ra+1;
          const TValue *pstep = ra+2;
-@@ -676,9 +898,9 @@
+@@ -676,10 +1047,36 @@
            luaG_runerror(L, LUA_QL("for") " step must be a number");
          setnvalue(ra, luai_numsub(nvalue(ra), nvalue(pstep)));
          dojump(L, pc, GETARG_sBx(i));
@@ -915,9 +1658,36 @@
 -      case OP_TFORLOOP: {
 +      L_OP_TFORLOOP: case OP_TFORLOOP: {
          StkId cb = ra + 3;  /* call base */
++        if (ttisfunction(ra) && clvalue(ra)->c.isC && ttistable(ra+1)) {
++          lua_CFunction f = clvalue(ra)->c.f;
++          int more = -1;
++          if (f == luaB_next) {
++            if (ttisnil(ra+2)) { (ra+2)->tt = LUA_TPOSITION; (ra+2)->value.b = 0; }
++            if (ttype(ra+2) == LUA_TPOSITION) more = next_pair(L, hvalue(ra+1), ra+2, cb);
++          }
++          else if (f == luaB_ipairsaux && ttisnumber(ra+2)) {
++            int n;
++            const TValue *v;
++            lua_number2int(n, nvalue(ra+2));
++            v = luaH_getnum(hvalue(ra+1), ++n);
++            more = !ttisnil(v);
++            if (more) {
++              setnvalue(ra+2, cast_num(n));
++              setnvalue(cb, cast_num(n));
++              setobj2s(L, cb+1, v);
++            }
++          }
++          if (more > 0) {
++            int n;
++            for (n = GETARG_C(i); n > 2; n--) setnilvalue(cb + n - 1);
++            dojump(L, pc, GETARG_sBx(*pc));
++          }
++          if (more >= 0) { pc++; NEXT; }
++        }
          setobjs2s(L, cb+2, ra+2);
          setobjs2s(L, cb+1, ra+1);
-@@ -692,9 +914,9 @@
+         setobjs2s(L, cb, ra);
+@@ -692,9 +1089,9 @@
            dojump(L, pc, GETARG_sBx(*pc));  /* jump back */
          }
          pc++;
@@ -929,7 +1699,7 @@
          int n = GETARG_B(i);
          int c = GETARG_C(i);
          int last;
-@@ -714,13 +936,13 @@
+@@ -714,13 +1111,13 @@
            setobj2t(L, luaH_setnum(L, h, last--), val);
            luaC_barriert(L, h, val);
          }
@@ -947,7 +1717,7 @@
          Proto *p;
          Closure *ncl;
          int nup, j;
-@@ -738,9 +960,9 @@
+@@ -738,9 +1135,9 @@
          }
          setclvalue(L, ra, ncl);
          Protect(luaC_checkGC(L));
@@ -959,7 +1729,7 @@
          int b = GETARG_B(i) - 1;
          int j;
          CallInfo *ci = L->ci;
-@@ -759,9 +981,10 @@
+@@ -759,9 +1156,10 @@
              setnilvalue(ra + j);
            }
          }

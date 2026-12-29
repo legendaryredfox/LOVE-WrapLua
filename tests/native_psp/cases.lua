@@ -1646,6 +1646,18 @@ describe("interpreter", function()
         ok(not pcall(function() return (nil).x end)); ok(not pcall(function() return o:none() end))
         eq(setmetatable({}, { __index = "abc" }).len, string.len)
     end)
+    it("__index of a class changes after it was used", function()
+        local C = {}; C.__index = C; C.a = 1; local o = setmetatable({}, C); eq(o.a, 1); eq(o.a, 1); C.__index = { a = 2 }; eq(o.a, 2); C.__index = C; eq(o.a, 1)
+        C.__index = function() return 3 end; eq(o.a, 3); C.__index = nil; eq(o.a, nil); rawset(C, "__index", { a = 9 }); eq(o.a, 9)
+    end)
+    it("loops over pairs that remove keys, yield and run under a hook", function()
+        local t, n, sum = { 1, 2, 3, x = 4, y = 5, [true] = 6, [100] = 7 }, 0, 0
+        for k, v in pairs(t) do n = n + 1; sum = sum + v; t[k] = nil; collectgarbage("step") end; eq(n, 7); eq(sum, 28); eq(next(t), nil)
+        for i = 1, 100 do t["k" .. i] = i; t[i] = i end
+        local co = coroutine.wrap(function() for k in pairs(t) do coroutine.yield(k) end end); local k = next(t); while k do eq(co(), k); k = next(t, k) end
+        sum = 0; debug.sethook(function() end, "", 7); for _, v in pairs(t) do for i, w in ipairs({ 1, 2 }) do sum = sum + v * w end end; debug.sethook(); eq(sum, 2 * 5050 * 3)
+        n = 0; for k2, v in next, { 1, 2, 3 }, 1 do n = n + k2 * v end; eq(n, 13)
+    end)
     it("a write to a missing field goes to __newindex, one to a present field does not", function()
         local log = {}
         local o = setmetatable({ x = 1, 10 }, { __newindex = function(t, k, v) log[#log + 1] = k; rawset(t, k, v) end })

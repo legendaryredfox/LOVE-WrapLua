@@ -23,6 +23,7 @@
 #include "lstate.h"
 #include "ltable.h"
 #include "lstring.h"
+#include "../luafield.h"
 #include "lgc.h"
 #include "ltm.h"
 #include <math.h>
@@ -70,15 +71,6 @@ static int keys_ready = 0;
 static int ref_with_major = LUA_NOREF, ref_lr_clamp = LUA_NOREF, ref_fallback = LUA_NOREF;
 static int ref_card_move = LUA_NOREF, ref_card_popup = LUA_NOREF;
 
-/* luaH_getstr, inlined: a move reads about fifty fields, and the call costs as much as the lookup */
-static inline const TValue *field(const Table *t, const TString *key) {
-    const Node *n = gnode(t, lmod(key->tsv.hash, sizenode(t)));
-    do {
-        if (rawtsvalue(gkey(n)) == key && ttisstring(gkey(n))) return gval(n);
-        n = gnext(n);
-    } while (n);
-    return luaO_nilobject;
-}
 #define GS(h, k) field((h), K[k])
 #define IS_NUM(v) ttisnumber(v)
 #define IS_TBL(v) ttistable(v)

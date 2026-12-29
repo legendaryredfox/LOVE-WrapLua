@@ -57,6 +57,7 @@ local test_files = {
     "tests/sound_test.lua",
     "tests/loading_test.lua",
     "tests/kept_test.lua",
+    "tests/glsl_test.lua",
     "tests/ps3_draw_test.lua",
     "tests/image_test.lua",
     "tests/native_psp_test.lua",

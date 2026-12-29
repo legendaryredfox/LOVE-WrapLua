@@ -81,7 +81,7 @@ defined, so calling it errors.
 | getStats / getRendererInfo / isGammaCorrect / isActive / present | ✓ (stats are all zero) | ✓ | ✓ | ✓ | ✓ |
 | captureScreenshot | stub | stub | ✓ file name only (`System.takeScreenshot`, format from the extension, PNG by default); a callback cannot be served | stub | stub |
 
-The table's five columns are the Lua backends. The native PSP backend also draws canvases (`renderTo`, `Canvas:newImageData`, real alpha), stencils, both filters and the four wrap modes, `setColorMask` and culled meshes, and `getStats` counts there. It has no shaders.
+The table's five columns are the Lua backends. The native PSP backend also draws canvases (`renderTo`, `Canvas:newImageData`, real alpha), stencils, both filters and the four wrap modes, `setColorMask` and culled meshes, and `getStats` counts there. It runs shaders that change colours (see Known limitations).
 
 On the native PSP backend a SpriteBatch keeps its sprites in the engine, already placed, and drawing it does not enter Lua. So does
 a Text with its glyphs; there `print`, `printf` and Text keep the colours of coloured text, wrapped too, and `printf` can justify.
@@ -441,7 +441,17 @@ records its usual emulator and the areas it gets wrong in
   upstream patch), tiny3D has scene-to-texture surfaces; OneLua exposes none.
 - The **native PSP backend** runs on a real PSP-3000 (Balatro, silent build, 2026-12-23). `love.window.setMode` vsync is always on there: flips
   wait for the vertical sync.
-- **Shader** is a stub. **Mesh** takes any vertex format, attached attributes, a vertex map, a draw range and the four draw modes on every
+- **Shader** is a stub on the Lua backends. The native PSP backend draws **shaders that change colours**: greyscale, flash, tint, palette swap
+  (also from a second image), hue, colour matrices, `discard`. The PSP has no shaders: `core/glsl.lua` reads the GLSL and `native/src/shader.c`
+  runs it on the CPU over the 16 or 256 colours of the texture's palette, once for each set of uniforms and vertex colour. Works for images,
+  text, shapes, SpriteBatch, particles and Mesh.
+  - An image with more than 256 colours is drawn from a copy reduced to 256, made the first time (it takes a moment and a quarter of the image's memory).
+  - A canvas is drawn once for its alpha and once for each channel, which takes a shader that is a sum of what red, green and blue give
+    (greyscale, inversion, tint, matrices), and the blend modes `alpha`, `add`, `subtract`, `replace`.
+  - A pixel read from a displaced place is read in place: a heat haze stands still, an outline is not drawn, a blur does nothing.
+  - Nothing changes, and `Shader:getWarnings()` and `psp_log.txt` say why, with a shader whose result depends on the position (gradients, vignettes, noise),
+    vertex shaders, loops of unknown length, structures and compressed images. `newShader` does not raise for code it cannot read.
+- **Mesh** takes any vertex format, attached attributes, a vertex map, a draw range and the four draw modes on every
   backend, but only the native PSP backend draws it (`native.draw_mesh`: position, texture coordinates and colour; single-tile textures up to
   512x512). No other SDK here gives Lua arbitrary vertices.
 - **Around `love`**, native PSP backend: `io.open` for reading and `io.lines` also look in the game folder, and `debug.getregistry()` has the class of

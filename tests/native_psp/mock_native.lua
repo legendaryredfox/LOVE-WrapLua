@@ -681,6 +681,52 @@ function M.audio_advance(sec)
         end
     end
 end
+-- Shaders: the operations core/glsl.lua makes, one pixel at a time (native/src/shader.c runs them on a palette).
+function M.shader_new(program)
+    assert(#program.once % 5 == 0 and #program.each % 5 == 0 and #program.out == 4, "shader_new")
+    return { program = program, images = {}, memory = { unpack(program.scalars) } }
+end
+function M.shader_set() end
+function M.shader_image(shader, number, tex) assert(number < shader.program.images); shader.images[number] = tex end
+function M.shader_send(shader, slot, size, count, columns, ...)
+    local values, by_column = { ... }, false
+    assert(slot >= 4 and slot + size * count <= 4 + shader.program.uniforms, "shader_send")
+    if type(values[1]) == "string" then by_column = table.remove(values, 1) == "column" end
+    for n = 1, math.min(count, #values) do
+        local value = values[n]
+        if type(value) ~= "table" then value = { value } end
+        for i = 0, size - 1 do
+            local v = value[i + 1]
+            if type(value[1]) == "table" then v = value[math.floor(i / columns) + 1][i % columns + 1] end
+            if type(v) == "boolean" then v = v and 1 or 0 end
+            local at = columns > 0 and not by_column and i % columns * columns + math.floor(i / columns) or i
+            shader.memory[slot + (n - 1) * size + at + 1] = assert(tonumber(v), "shader_send: a number expected")
+        end
+    end
+end
+function M.shader_run(shader, r, g, b, a, cr, cg, cb, ca)
+    local program, memory, names = shader.program, shader.memory, {}
+    local base = #program.scalars
+    for name, code in pairs(lv1lua.core.shaderOps) do names[code] = name end
+    memory[1], memory[2], memory[3], memory[4] = cr, cg, cb, ca
+    memory[base + 1], memory[base + 2], memory[base + 3], memory[base + 4] = r, g, b, a
+    for _, list in ipairs({ program.once, program.each }) do
+        for i = 1, #list, 5 do
+            local name, x, y, z = names[list[i]], memory[list[i + 2] + 1], memory[list[i + 3] + 1], memory[list[i + 4] + 1]
+            local value
+            if name == "tex" then
+                local tex = shader.images[z]
+                value = { M.tex_pixel(tex, math.floor(x * tex.w), math.floor(y * #tex.data / 4 / tex.w)) }
+            elseif name == "ch" then value = x[y + 1] / 255
+            else value = lv1lua.core.shaderFold[name](x, y, z) end
+            memory[list[i + 1] + 1] = value
+        end
+    end
+    local out = {}
+    for i = 1, 4 do out[i] = memory[program.out[i] + 1] end
+    return unpack(out)
+end
+
 -- The samples of a SoundData, in the Lua storage of LOVE-WrapLua/sound.lua loaded apart from the backend's.
 local plain
 local function plainSound()

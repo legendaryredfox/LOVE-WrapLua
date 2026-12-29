@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### 2026-12-29, shaders that change colours
+
+Native PSP backend:
+
+- **`love.graphics.newShader` works for shaders that change colours**: greyscale, flash, tint, palette swap, hue, colour matrices, `discard`. Such
+  effects were not drawn before. A shader runs over the palette of the texture and not over its pixels, so it costs little: 0.03 ms for a new
+  palette of 16 colours, 0.2 ms for one of 256, and nothing while its uniforms stay the same (measured in PPSSPP).
+- Images, text, shapes, batches and canvases go through it. `send`, `sendColor`, `hasUniform`, matrices, arrays and images as uniforms work as in LÖVE.
+- A shader that depends on the position of the pixel is ignored, as before. `Shader:getWarnings()` and `psp_log.txt` say why.
+- **`Shader:send` raises LÖVE's error for a uniform that the shader does not have.**
+
 ### 2026-12-28, games played with the mouse
 
 Native PSP backend:

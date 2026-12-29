@@ -126,7 +126,8 @@ local CAPS = {
                                 modes = { add = true, subtract = true } }),
     },
     -- Native PSP backend (PSPNative/love_psp.lua over the C engine in native/): sceGu draws, a GPU transform and
-    -- scissor, canvases, stencils, images over 512 tiled. Tier 2: no shader.
+    -- scissor, canvases, stencils, images over 512 tiled. Tier 2: shaders only
+    -- where they change colours (core/glsl.lua), so `shader` stays false.
     ["PSPNative"] = {
         renderer  = "PSP native (GU)",
         tier      = 2,

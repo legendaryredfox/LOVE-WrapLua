@@ -26,6 +26,7 @@
 #include "gstate.h"
 #include "dxt.h"
 #include "quant.h"
+#include "shader.h"
 
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG
@@ -55,7 +56,8 @@ enum { FMT_DXT = 3 };
 /* swz: stored swizzled, in blocks of 16 bytes x 8 rows. The GE's texture cache reads those far faster than plain rows, mostly
    when a big sheet is drawn smaller than it is. Images and glyph pages are; canvases are not (the GE draws into them). */
 /* row: pixels from one row to the next in a canvas, where that is no power of 2; 0 elsewhere, then it is pw. */
-typedef struct { int x0, y0, w, h, pw, ph; uint32_t *px; int fmt; const uint32_t *clut; int swz, row; } Tile;
+/* colors: how many of the 256 the palette of a fmt 1 has, 0 for all. */
+typedef struct { int x0, y0, w, h, pw, ph; uint32_t *px; int fmt; const uint32_t *clut; int swz, row, colors; } Tile;
 /* start of row y in a swizzled texture of rb bytes per row (a multiple of 16); byte xb of the row is at SWZ_X(xb) from it */
 #define SWZ_ROW(rb, y) ((size_t)((y) >> 3) * (rb) * 8 + (size_t)((y) & 7) * 16)
 #define SWZ_X(xb) ((size_t)((xb) >> 4) * 128 + ((xb) & 15))
@@ -66,8 +68,8 @@ enum { WRAP_CLAMP, WRAP_REPEAT, WRAP_MIRROR, WRAP_ZERO };
 static struct { int calls, switches, images, canvases, fonts; } stats;   /* the first two count from the start of the frame */
 /* surface: not NULL for a canvas. mip: the texture at half the size, which the environment of this one keeps alive. It is used
    when mip_scale is not 0: 1, or less for a picture that stays sharp for longer. level: it is the mipmap of another.
-   unit: texels to a unit of the game, below 1 for a canvas made smaller than the game asked for; uw, uh: its size in those units. */
-typedef struct Tex { int w, h, ntx, nty, sampler, wrap[2]; Tile *tiles; uint32_t *clut; size_t bytes; struct Surface *surface; struct Tex *mip; float mip_scale; int level; float unit, uw, uh; } Tex;
+   unit: texels to a unit of the game, below 1 for a canvas made smaller than the game asked for; uw, uh: its size in those units. serial: no other texture has or had it. */
+typedef struct Tex { int w, h, ntx, nty, sampler, wrap[2]; Tile *tiles; uint32_t *clut; size_t bytes; struct Surface *surface; struct Tex *mip; float mip_scale; int level; float unit, uw, uh; unsigned serial; } Tex;
 static size_t tex_bytes_total = 0;
 static int use_palette = 1;          /* native.palette(false) stores everything as RGBA8888 (A/B and fallback) */   /* live texture RAM (pixels + palettes), for telemetry */
 
@@ -126,6 +128,8 @@ static int suppress_draw = 0;      /* nothing is drawn: one of the two below */
 static int no_target = 0;          /* a canvas that could not get VRAM: drop draws instead of corrupting the screen */
 static int no_area = 0;            /* the scissor is empty */
 static int with_stencil = 0;       /* cur_target was set with stencil=true */
+static EngStencil stencil = { GU_ALWAYS, 0, GU_KEEP, 0 };
+static EngBlend blend = { GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0, 0, 1 };
 
 /* The window of the game, where it is not the screen: w x h units, `scale` pixels to a unit, from pixel (left, top) on over pw x ph pixels. */
 static struct { int on, w, h, left, top, pw, ph; float scale; } win = { 0, SCR_W, SCR_H, 0, 0, SCR_W, SCR_H, 1 };
@@ -153,8 +157,9 @@ static void free_later(void *p) {
     if (nlater == LATER) { gpu_wait(); gpu_go_on(); }
     later[nlater++] = p;
 }
-static void free_now(void) { while (nlater) free(later[--nlater]); }
+static void free_now(void) { while (nlater) free(later[--nlater]); shader_ge_done(); }
 
+static void copy_drop(const uint32_t *px);
 static void vram_leave(Tex *t) {
     Surface *c = t->surface;
     if (!c->vram) return;
@@ -173,8 +178,9 @@ static void tex_free(Tex *t) {
         if (depth.of == t) depth.of = NULL;
         vram_leave(t);
         free(t->surface->ram); free(t->surface); t->surface = NULL;
-    } else for (int i = 0; i < t->ntx * t->nty; i++) free(t->tiles[i].px);
+    } else for (int i = 0; i < t->ntx * t->nty; i++) { copy_drop(t->tiles[i].px); free(t->tiles[i].px); }
     free(t->tiles); t->tiles = NULL;
+    if (t->clut) shader_forget(t->clut);
     free(t->clut); t->clut = NULL;
     tex_bytes_total -= t->bytes; t->bytes = 0;
 }
@@ -219,6 +225,8 @@ static Tex *tex_new(lua_State *L, int w, int h, int fmt) {
     t->ntx = (w + TILE_MAX - 1) / TILE_MAX; t->nty = (h + TILE_MAX - 1) / TILE_MAX;
     t->tiles = calloc(t->ntx * t->nty, sizeof(Tile));
     if (!t->tiles) { lua_pop(L, 1); return NULL; }
+    static unsigned serial = 0;
+    t->serial = ++serial;
     stats.images++;
     for (int ty = 0; ty < t->nty; ty++) for (int tx = 0; tx < t->ntx; tx++) {
         Tile *k = &t->tiles[ty * t->ntx + tx];
@@ -280,7 +288,7 @@ static int tex_from_rgba(lua_State *L, unsigned char *img, int w, int h) {
     }
     for (int n = 0; n < t->ntx * t->nty; n++) {
         Tile *k = &t->tiles[n];
-        k->clut = t->clut;
+        k->clut = t->clut; k->colors = npal;
         size_t rb = tile_row_bytes(k), bytes = rb * k->ph;
         if (!tile_alloc(L, t, k, bytes)) return 0;
         unsigned char *dst = (unsigned char *)k->px;
@@ -519,6 +527,8 @@ static int l_tex_filter(lua_State *L) {
 static int l_tex_wrap(lua_State *L) {
     Tex *t = luaL_checkudata(L, 1, "balatro.tex");
     t->wrap[0] = luaL_checkinteger(L, 2); t->wrap[1] = luaL_checkinteger(L, 3);
+    if (shader_now) flush_batch();
+    for (int i = 0; t->tiles && i < t->ntx * t->nty; i++) copy_drop(t->tiles[i].px);
     wrap_flags(t);
     mips_follow(t);
     return 0;
@@ -540,7 +550,7 @@ static unsigned pack_color(lua_State *L, int i) {
 static void bind_tile(const Tile *k, int sampler) {
     if (!tex_mode_on) { sceGuEnable(GU_TEXTURE_2D); tex_mode_on = 1; }
     gpu_reads = 1;
-    if (bound_px != k->px) {
+    if (bound_px != k->px || ((k->fmt == 1 || k->fmt == 2) && bound_clut != k->clut)) {
         if (k->fmt >= FMT_DXT) sceGuTexMode(GU_PSM_DXT1 + k->fmt - FMT_DXT, 0, 0, 0);
         else if (k->fmt) {
             if (bound_clut != k->clut) { sceGuClutMode(GU_PSM_8888, 0, 0xFF, 0); sceGuClutLoad(k->fmt == 1 ? 32 : 2, k->clut); bound_clut = k->clut; }
@@ -577,8 +587,10 @@ static void wait_flip(void) {
     flip_pending = 0;
 }
 static void target_touch(void);
+static void shaded_batch(void);
 static void flush_batch(void) {
     if (nbt || nbc || nbg) { if (cur_target) target_touch(); else wait_flip(); }
+    if (shader_now) shaded_batch();
     if (nbt) {
         bind_tile(&bt_tile, bt_sampler);
         sceGuDrawArray(GU_TRIANGLES, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D, nbt, 0, bt);
@@ -597,6 +609,138 @@ static void flush_batch(void) {
         stats.calls++;
         bg += nbg; bg_cap -= nbg; nbg = 0;
     }
+}
+
+/* ---- shaders (shader.c). What is drawn with one goes through here on its way to the GE: a texture gets the palette the shader makes of its
+   own, a shape the colour. */
+/* A texture of 4 bytes per pixel is drawn from a copy with 256 colours. */
+typedef struct Copy { const uint32_t *of; Tile tile; struct Copy *next; uint32_t clut[256] __attribute__((aligned(16))); } Copy;
+static Copy *copies = NULL;
+static void copy_drop(const uint32_t *px) {
+    for (Copy **at = &copies; *at; at = &(*at)->next) if ((*at)->of == px) {
+        Copy *c = *at;
+        *at = c->next;
+        shader_forget(c->clut);
+        if (c->tile.px) { size_t bytes = (size_t)c->tile.pw * c->tile.ph; tex_bytes_total -= bytes; free_later(c->tile.px); }
+        free(c);
+        return;
+    }
+}
+static const Tile *copy_of(const Tile *k, int sampler) {
+    for (Copy *c = copies; c; c = c->next) if (c->of == k->px) return c->tile.px ? &c->tile : NULL;
+    size_t n = (size_t)k->pw * k->ph, rb = tile_row_bytes(k);
+    int pw = k->pw < 16 ? 16 : k->pw;                /* a row takes at least 16 bytes */
+    Copy *c = memalign(16, sizeof(Copy));
+    if (!c) return NULL;
+    memset(c, 0, sizeof(Copy));
+    c->of = k->px; c->next = copies; copies = c;     /* without memory for its pixels it stays, so that this is not tried for each draw */
+    uint32_t *px = malloc(n * 4);
+    unsigned char *out = px ? memalign(16, (size_t)pw * k->ph) : NULL;
+    if (out) for (int y = 0; y < k->ph; y++) for (int x = 0; x < k->pw; x += 4)
+        memcpy(px + (size_t)y * k->pw + x, (const unsigned char *)k->px + SWZ_ROW(rb, y) + SWZ_X((size_t)x * 4), 16);
+    if (!out || !quantize(px, n)) { free(px); free(out); return NULL; }
+    uint32_t keys[1024]; short index[1024]; int used = 0;
+    memset(index, -1, sizeof index);
+    for (int y = 0; y < k->ph; y++) for (int x = 0; x < pw; x++) {
+        uint32_t v = px[(size_t)y * k->pw + (x < k->pw ? x : sampler & REPEAT_S ? x - k->pw : k->pw - 1)];
+        if (!(v >> 24)) v = 0;
+        unsigned at = (v * 2654435761u) >> 22;
+        while (index[at] >= 0 && keys[at] != v) at = (at + 1) & 1023;
+        if (index[at] < 0) { keys[at] = v; index[at] = (short)used; c->clut[used++] = v; }
+        out[SWZ_ROW(pw, y) + SWZ_X(x)] = (unsigned char)index[at];
+    }
+    free(px);
+    n = (size_t)pw * k->ph;
+    sceKernelDcacheWritebackRange(out, n);
+    c->tile = *k; c->tile.pw = pw;
+    c->tile.px = (uint32_t *)out; c->tile.fmt = 1; c->tile.clut = c->clut; c->tile.colors = used;
+    tex_bytes_total += n;
+    return &c->tile;
+}
+static void draw_textured(const Tile *k, int sampler, int kind, const void *v, int n) {
+    bind_tile(k, sampler);
+    if (kind == GU_SPRITES) sceGuDrawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_COLOR_8888 | GU_VERTEX_16BIT | GU_TRANSFORM_2D, n, 0, v);
+    else sceGuDrawArray(GU_TRIANGLES, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D, n, 0, v);
+    stats.calls++;
+}
+static void set_colors(VertT *v, int n, unsigned keep, unsigned with) { for (int i = 0; i < n; i++) v[i].color = (v[i].color & keep) | with; }
+/* A canvas has no palette and its pixels are not known here. The GE can take one byte of each pixel for an index, so the canvas is drawn once
+   as if it were black, with its alpha, and then once for each channel, adding or taking away what that changes. */
+static int draw_split(const Tile *k, int sampler, VertT *v, int n, unsigned color, unsigned keep, unsigned with) {
+    static const unsigned char shift[7] = { 24, 0, 8, 16, 0, 8, 16 };
+    int over = blend.op == GU_ADD && (blend.dst == GU_ONE_MINUS_SRC_ALPHA || blend.dst == GU_FIX);
+    int less = blend.op == GU_REVERSE_SUBTRACT;
+    const uint32_t *part[7];
+    if (!(over || less) || blend.src == GU_DST_COLOR || !shader_split(color, part)) return 0;
+    set_colors(v, n, keep, with);
+    for (int i = 0; i < 7; i++) {
+        if (!part[i] || (i && stencil.writes)) continue;
+        if (i) sceGuBlendFunc((i > 3) != less ? GU_REVERSE_SUBTRACT : GU_ADD, blend.src, GU_FIX, blend.src_fix, 0xFFFFFF);
+        bind_tile(k, sampler);
+        sceGuClutMode(GU_PSM_8888, shift[i], 0xFF, 0);
+        sceGuClutLoad(32, part[i]);
+        sceGuTexMode(GU_PSM_T32, 0, 0, k->swz);
+        sceGuTexFlush();
+        bound_px = NULL; bound_clut = NULL;
+        sceGuDrawArray(GU_TRIANGLES, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D, n, 0, v);
+        stats.calls++;
+    }
+    sceGuBlendFunc(blend.op, blend.src, blend.dst, blend.src_fix, blend.dst_fix);
+    return 1;
+}
+static void shaded_batch(void) {
+    int mixed = shader_mixed();
+    unsigned keep = mixed ? 0 : 0xFFFFFFFF, with = mixed ? 0xFFFFFFFF : shader_fixed();
+    if (nbt) {
+        const Tile *k = bt_tile.fmt || bt_tile.row ? &bt_tile : copy_of(&bt_tile, bt_sampler);
+        for (int at = 0, n; at < nbt; at += n) {
+            unsigned color = mixed ? bt[at].color : 0xFFFFFFFF;
+            n = nbt - at;
+            if (mixed) for (n = 3; at + n < nbt && bt[at + n].color == color; n += 3) {}
+            if (k && k->row && draw_split(k, bt_sampler, bt + at, n, color, keep, with)) continue;
+            if (!k || k->row || k->fmt >= FMT_DXT) { draw_textured(&bt_tile, bt_sampler, GU_TRIANGLES, bt + at, n); continue; }
+            Tile shaded = *k;
+            shaded.clut = shader_palette(k->clut, k->fmt == 2 ? 16 : k->colors ? k->colors : 256, color);
+            if (with) set_colors(bt + at, n, keep, with);
+            draw_textured(&shaded, bt_sampler, GU_TRIANGLES, bt + at, n);
+        }
+        bt += nbt; bt_cap -= nbt; nbt = 0;
+    }
+    for (int i = 0; i < nbc; i++) bc[i].color = shader_color(bc[i].color);
+    if (nbg) {
+        for (int at = 0, n; at < nbg; at += n) {
+            unsigned color = mixed ? bg[at].color : 0xFFFFFFFF;
+            n = nbg - at;
+            if (mixed) for (n = 2; at + n < nbg && bg[at + n].color == color; n += 2) {}
+            Tile shaded = bg_tile;
+            shaded.clut = shader_palette(bg_tile.clut, 256, color);
+            if (with) for (int i = at; i < at + n; i++) bg[i].color = (bg[i].color & keep) | with;
+            draw_textured(&shaded, 0, GU_SPRITES, bg + at, n);
+        }
+        bg += nbg; bg_cap -= nbg; nbg = 0;
+    }
+}
+uint32_t *eng_list_memory(int bytes) { return (uint32_t *)(((uintptr_t)sceGuGetMemory(bytes + 16) + 15) & ~(uintptr_t)15); }
+unsigned eng_tex_serial(const Tex *t) { return t ? t->serial : 0; }
+int eng_tex_can_sample(const Tex *t) { return t->tiles && !t->surface && t->tiles[0].fmt < FMT_DXT; }
+static int wrapped(int i, int size, int wrap) {
+    if (wrap == WRAP_REPEAT) { i %= size; return i < 0 ? i + size : i; }
+    if (wrap == WRAP_MIRROR) { i %= size * 2; if (i < 0) i += size * 2; return i < size ? i : size * 2 - 1 - i; }
+    if (wrap == WRAP_ZERO && (i < 0 || i >= size)) return -1;
+    return i < 0 ? 0 : i >= size ? size - 1 : i;
+}
+unsigned eng_tex_sample(const Tex *t, float u, float v) {
+    float x = u * t->w, y = v * t->h;
+    if (!(x > -30000 && x < 30000 && y > -30000 && y < 30000)) return 0;
+    if (!(t->sampler & SMOOTH_MAG)) return eng_tex_at(t, wrapped(whole(x), t->w, t->wrap[0]), wrapped(whole(y), t->h, t->wrap[1]));
+    int x0 = whole(x - 0.5f), y0 = whole(y - 0.5f);
+    float fx = x - 0.5f - x0, fy = y - 0.5f - y0, sum[4] = { 0.5f, 0.5f, 0.5f, 0.5f };
+    for (int i = 0; i < 4; i++) {
+        unsigned c = eng_tex_at(t, wrapped(x0 + (i & 1), t->w, t->wrap[0]), wrapped(y0 + (i >> 1), t->h, t->wrap[1]));
+        float w = (i & 1 ? fx : 1 - fx) * (i >> 1 ? fy : 1 - fy);
+        for (int n = 0; n < 4; n++) sum[n] += w * (float)(c >> n * 8 & 255);
+    }
+    return (unsigned)sum[0] | (unsigned)sum[1] << 8 | (unsigned)sum[2] << 16 | (unsigned)sum[3] << 24;
 }
 static void batch_reset(void) { bt = NULL; nbt = bt_cap = 0; bc = NULL; nbc = bc_cap = 0; bg = NULL; nbg = bg_cap = 0; }
 /* the two corners of one more glyph of tile k; the caller fills them and then does nbg += 2 */
@@ -982,8 +1126,6 @@ static void trace(const char *what) {
 /* ---- for gstate.c: the scissor and the blend mode stay from frame to frame and from canvas to canvas, as in LÖVE */
 static int scissor_on = 0, scissor_box[4];
 static unsigned pixel_mask = 0;     /* the channels drawing leaves as they are */
-static EngStencil stencil = { GU_ALWAYS, 0, GU_KEEP, 0 };
-static EngBlend blend = { GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0, 0, 1 };
 /* the edge of a pixel that is closest to a place across (0) or down (1) the target */
 static int pixel_at(float place, int down) {
     float v = place * base[0] + base[1 + down] + 0.5f;
@@ -1010,6 +1152,7 @@ static void scissor_apply(void) {
 }
 /* The alpha of a canvas is the GE's stencil, which cannot take the alpha of a pixel: it becomes 255 where something is drawn, stays as it
    is where the blend mode does not change it, and a pixel that would change nothing is not drawn. */
+static int shader_leaves = 0;       /* the shader leaves pixels out: they have alpha 0 */
 static void alpha_apply(void) {
     int on_depth = cur_target && depth.of == cur_target && with_stencil && (stencil.writes || stencil.func != GU_ALWAYS);
     if (on_depth) {
@@ -1019,15 +1162,19 @@ static void alpha_apply(void) {
     } else sceGuDisable(GU_DEPTH_TEST);
     eng_z = on_depth ? stencil.writes ? depth.top : stencil.value : 0;
     if (cur_target) {
-        if (blend.cuts && !stencil.writes) sceGuEnable(GU_ALPHA_TEST); else sceGuDisable(GU_ALPHA_TEST);
+        if ((blend.cuts && !stencil.writes) || shader_leaves) sceGuEnable(GU_ALPHA_TEST); else sceGuDisable(GU_ALPHA_TEST);
         sceGuStencilFunc(GU_ALWAYS, 0xFF, 0xFF);
         sceGuStencilOp(GU_KEEP, GU_KEEP, blend.keeps_alpha ? GU_KEEP : GU_REPLACE);
     } else {   /* the alpha of the screen is not shown: it is love.graphics' stencil buffer */
-        sceGuDisable(GU_ALPHA_TEST);
+        if (shader_leaves) sceGuEnable(GU_ALPHA_TEST); else sceGuDisable(GU_ALPHA_TEST);
         sceGuStencilFunc(stencil.func, stencil.value, 0xFF);
         sceGuStencilOp(GU_KEEP, GU_KEEP, stencil.op);
     }
     sceGuPixelMask(!stencil.writes ? pixel_mask : cur_target ? 0xFFFFFFFF : 0xFFFFFF);
+}
+void eng_shader_changes(int cuts) {
+    flush_batch();
+    if (cuts != shader_leaves) { shader_leaves = cuts; alpha_apply(); }
 }
 static void blend_apply(void) { sceGuBlendFunc(blend.op, blend.src, blend.dst, blend.src_fix, blend.dst_fix); alpha_apply(); }
 static void state_apply(void) { scissor_apply(); blend_apply(); }
@@ -1380,6 +1527,8 @@ void eng_tex_write(Tex *t, int x, int y, int w, int h, const uint32_t *from) {
         sceKernelDcacheWritebackRange(k->px, rb * k->ph);
     }
     bound_px = NULL;
+    for (int i = 0; i < t->ntx * t->nty; i++) copy_drop(t->tiles[i].px);
+    shader_forget(NULL);
     gpu_go_on();
 }
 static int l_suppress(lua_State *L) { flush_batch(); no_target = lua_toboolean(L, 1); suppress_draw = no_target || no_area; return 0; }
@@ -2401,6 +2550,7 @@ void random_register(lua_State *L);
 void slice_register(lua_State *L);
 void gstate_register(lua_State *L);
 void osk_register(lua_State *L);
+void shader_register(lua_State *L);
 #ifdef GAME_BALATRO
 int balatro_open(lua_State *L);
 #endif
@@ -2424,6 +2574,7 @@ int luaopen_native(lua_State *L) {
     slice_register(L);
     gstate_register(L);
     osk_register(L);
+    shader_register(L);
 #ifdef GAME_BALATRO
     balatro_open(L);
 #endif

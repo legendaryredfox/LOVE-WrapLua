@@ -38,6 +38,32 @@ lv1luaconf = {}
 ---@field wheel fun(up: boolean)
 ---@field draw fun() Draws the cursor; called at the end of a frame.
 
+---@class lv1lua.ShaderUniform
+---@field type string
+---@field slot? integer Its first number among the scalars, from 0.
+---@field size? integer Numbers in an element.
+---@field count? integer Elements, for an array.
+---@field columns? integer Columns, for a matrix.
+---@field image? integer The number of an image, from 0.
+---@field used? boolean
+
+---@class lv1lua.ShaderProgram
+---@field scalars number[] The vertex colour, the uniforms, constants and results of `once`.
+---@field uniforms integer
+---@field images integer
+---@field registers integer
+---@field once integer[] Operation, result and three operands, for each operation.
+---@field each integer[]
+---@field out integer[]
+---@field follow ("color"|"fixed"|"mixed")[]
+---@field discards boolean
+
+---@class lv1lua.ShaderSource
+---@field uniforms? table<string, lv1lua.ShaderUniform>
+---@field effect? boolean
+---@field program? lv1lua.ShaderProgram
+---@field reason? string Why there is no program.
+
 ---@class lv1lua.Core
 ---@field step fun(elapsed: number): integer Called once per frame by a backend's whileloop; returns the update slices run.
 ---@field shouldDraw fun(): boolean Asked before each love.draw (frameskip).
@@ -56,6 +82,9 @@ lv1luaconf = {}
 ---@field quadLayer fun(quad: any): integer The layer a quad shows, 1 for anything else.
 ---@field readBMFont fun(text: string): table The metrics, pages, characters and kerning pairs of a BMFont file (core/bmfont.lua).
 ---@field isDDS fun(bytes: string): boolean Whether they are a DDS file with a compressed image (core/compressed.lua).
+---@field compileShader? fun(code: string): lv1lua.ShaderSource Reads the GLSL of a pixel shader; made by core/glsl.lua, which is loaded when a game makes one.
+---@field shaderOps? table<string, integer> The number of each operation of a lv1lua.ShaderProgram.
+---@field shaderFold? table<string, fun(a: number, b: number?, c: number?): number> What each operation computes.
 ---@field newCompressedData fun(bytes: string): love.CompressedImageData The compressed image in a DDS file; raises LÖVE's error for anything else.
 ---@field isCompressedData fun(object: any): boolean
 ---@field imageLevels? boolean newImage of this backend takes a table of mipmaps.

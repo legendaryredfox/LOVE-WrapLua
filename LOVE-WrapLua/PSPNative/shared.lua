@@ -87,6 +87,7 @@ end
 local pad, nativeJoystick = love.joystick.getJoysticks()[1], love.joystick
 love._console_name = love._console_name or "PSP"
 lv1lua.load("LOVE-WrapLua/joystick.lua")
+lv1lua.pad = pad
 setmetatable(pad, getmetatable(love.joystick.getJoysticks()[1]))
 love.joystick.getJoysticks = function() return { pad } end
 function pad:getGamepadMappingString() return love.joystick.getGamepadMappingString(self:getGUID()) end

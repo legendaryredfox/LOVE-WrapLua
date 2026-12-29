@@ -3,6 +3,8 @@
 --   SpriteBatch, ParticleSystem    shared core/spritebatch.lua, core/particles.lua
 --   newImage, compressed images, mipmaps  images.lua
 --   BMFont files, love.font        fonts.lua
+--   the pad as a keyboard          keys.lua
+--   io and debug.getregistry       classes.lua
 --   line style, line join, point size, colour mask, depth mode, wireframe and friends, push("all"),
 --   getStackDepth, getStats
 --   love.event.wait, love.math.getRandomState / setRandomState
@@ -215,4 +217,6 @@ lv1lua.load("LOVE-WrapLua/core/kept.lua")
 
 love.system.vibrate = love.system.vibrate or noop
 love.system.hasBackgroundMusic = love.system.hasBackgroundMusic or function() return false end
-love.keyboard.hasScreenKeyboard = love.keyboard.hasScreenKeyboard or function() return false end
+
+dofile("keys.lua")
+dofile("classes.lua")

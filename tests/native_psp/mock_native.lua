@@ -570,6 +570,7 @@ function M.file_poll()
 end
 function M.file_wait() finish() end
 function M.exit_wanted() return false end
+function M.osk() end   -- the player cancels
 -- Too deep for the C stack: the caller copies in Lua.
 function M.table_copy(v)
     local seen, deep = {}, false

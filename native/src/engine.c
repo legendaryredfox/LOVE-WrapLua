@@ -1359,6 +1359,17 @@ static int l_clear(lua_State *L) { trace("clear");
 /* display_sleep(on): off, as LÖVE starts, keeps the screen lit when no button is pressed */
 static int display_sleep;
 static int l_display_sleep(lua_State *L) { display_sleep = lua_toboolean(L, 1); return 0; }
+void eng_flip(void) {
+    wait_flip();   /* a frame that drew nothing: at most one flip in flight */
+    trace("swap");
+    sceGuSwapBuffers();
+    flip_vcount = sceDisplayGetVcount(); flip_pending = 1;   /* read after the flip: a vblank in between only costs a wait */
+    screen_draw_off = screen_draw_off ? 0 : 0x88000;
+}
+/* For osk.c, between end_frame and begin_frame */
+void eng_screen_begin(void) { wait_flip(); sceGuStart(GU_DIRECT, gu_list); }
+void eng_screen_end(void) { sceGuFinish(); sceGuSync(0, 0); }
+unsigned eng_screen_offset(void) { return screen_draw_off; }
 static int l_end(lua_State *L) {
     trace("finish");
     flush_batch();
@@ -1368,11 +1379,7 @@ static int l_end(lua_State *L) {
     gpu_reads = 0;
     free_now();
     trace("vblank");
-    wait_flip();   /* a frame that drew nothing: at most one flip in flight */
-    trace("swap");
-    sceGuSwapBuffers();
-    flip_vcount = sceDisplayGetVcount(); flip_pending = 1;   /* read after the flip: a vblank in between only costs a wait */
-    screen_draw_off = screen_draw_off ? 0 : 0x88000;
+    eng_flip();
     frame_no++;
     if (!display_sleep && frame_no % 60 == 0) scePowerTick(PSP_POWER_TICK_DISPLAY);
     host_frame_end();
@@ -2313,6 +2320,7 @@ void mathobj_register(lua_State *L);
 void random_register(lua_State *L);
 void slice_register(lua_State *L);
 void gstate_register(lua_State *L);
+void osk_register(lua_State *L);
 #ifdef GAME_BALATRO
 int balatro_open(lua_State *L);
 #endif
@@ -2335,6 +2343,7 @@ int luaopen_native(lua_State *L) {
     random_register(L);
     slice_register(L);
     gstate_register(L);
+    osk_register(L);
 #ifdef GAME_BALATRO
     balatro_open(L);
 #endif

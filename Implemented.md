@@ -22,7 +22,7 @@ defined, so calling it errors.
 | love.keypressed(key, scancode, isrepeat), once per press | ✓ | ✓ | ✓ | ✓ | ✓ |
 | love.keyreleased(key, scancode), once per release | ✓ | ✓ | ✓ | ✓ | ✓ |
 | love.gamepadpressed / gamepadreleased | routed from the key callbacks when the game defines no keypressed / keyreleased; the d-pad arrives as `dpup` / `dpdown` / `dpleft` / `dpright` | same | same | same | same |
-| love.textinput | ✓ on-screen keyboard | ✓ on-screen keyboard | ✓ IME, fires when it closes | stub | ✓ bottom-screen keyboard, fires when Enter is pressed |
+| love.textinput; on the native PSP backend the console's on-screen keyboard, one call per letter | ✓ on-screen keyboard | ✓ on-screen keyboard | ✓ IME, fires when it closes | stub | ✓ bottom-screen keyboard, fires when Enter is pressed |
 | love.mousepressed / mousereleased / mousemoved | ✓ first finger, `istouch` true | none | none | none | none |
 | love.touchpressed / touchmoved / touchreleased | ✓ front panel | none | none | none | none |
 | love.quit | ✓ returning true cancels the quit | ✓ | ✓ | ✓ (an XMB exit or L3+R3 cannot be cancelled) | ✓ |
@@ -164,6 +164,9 @@ assumes one slice per frame.
 | getKeyFromScancode / getScancodeFromKey | identity (no scancodes on a pad) |
 | showTextInput / setTextInput | ✓ on OL, PSP, LPP and 3DS (the 3DS keyboard fills the bottom screen and takes `text` as its starting string, no header); stub on PS3 |
 | hasTextInput | `false` |
+
+On the native PSP backend the pad is a keyboard for games that do not use a gamepad (the table is in the README, `lv1luaconf.keys` changes it).
+There `setTextInput(true)` opens the console's on-screen keyboard after the frame, `hasTextInput` is true until it closes, and only the key pressed last repeats.
 
 ---
 
@@ -433,6 +436,8 @@ records its usual emulator and the areas it gets wrong in
 - **Shader** is a stub. **Mesh** takes any vertex format, attached attributes, a vertex map, a draw range and the four draw modes on every
   backend, but only the native PSP backend draws it (`native.draw_mesh`: position, texture coordinates and colour; single-tile textures up to
   512x512). No other SDK here gives Lua arbitrary vertices.
+- **Around `love`**, native PSP backend: `io.open` for reading and `io.lines` also look in the game folder, and `debug.getregistry()` has the class of
+  every kind of object (`ImageData`, `SpriteBatch`, ...), where libraries add methods.
 - **`love.physics`** exists only on the native PSP backend, where LÖVE's Box2D is part of the engine. Elsewhere it is `nil`.
 - **Not there on any backend**: `love.video`, cube and volume images.
 - **Compressed images** (`love.image.newCompressedData`, `isCompressed`, `newImage`) exist only on the native PSP backend: DDS files, drawn when they hold

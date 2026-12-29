@@ -12,6 +12,7 @@
 ---@field frameskip? integer Most love.draw calls skipped in a row while love.update is behind. Default 0.
 ---@field rotatesnap? number Degrees below which a turn is drawn upright.
 ---@field keys? false|table<string, string|string[]|false> Native PSP backend: the keys of each pad button, by its gamepad name; "textinput" opens the on-screen keyboard. False for none.
+---@field window? false|integer[] Native PSP backend, set in conf.lua: the size of the game's window as { width, height }, whatever the game asks for; false for the screen, 480x272.
 ---@field lowmemory? number Lua heap in KB past which love.lowmemory is called. Off by default.
 lv1luaconf = {}
 
@@ -111,6 +112,8 @@ lv1luaconf = {}
 ---@field keyset string[] Face and shoulder button names: circle, cross, triangle, square, L, R.
 ---@field pad? love.Joystick Native PSP backend: the one joystick.
 ---@field padkeys? lv1lua.PadKeys Native PSP backend: the pad as a keyboard.
+---@field openWindow? fun(conf: table|false|nil) Native PSP backend: opens the window that love.conf's t.window describes.
+---@field canvasUnit? fun(width: number, height: number): number Native PSP backend: pixels to a unit for a canvas of this size.
 ---@field joystickState {axes: number[], buttons: boolean[], hats: string[]}
 ---@field current table Active graphics state: font, color, colorRGBA, bgcolor, canvas, blendMode.
 ---@field gfx lv1lua.Gfx

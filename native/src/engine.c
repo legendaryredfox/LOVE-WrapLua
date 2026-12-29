@@ -65,8 +65,9 @@ enum { SMOOTH_MIN = 1, SMOOTH_MAG = 2, SMOOTH = 3, REPEAT_S = 4, REPEAT_T = 8 };
 enum { WRAP_CLAMP, WRAP_REPEAT, WRAP_MIRROR, WRAP_ZERO };
 static struct { int calls, switches, images, canvases, fonts; } stats;   /* the first two count from the start of the frame */
 /* surface: not NULL for a canvas. mip: the texture at half the size, which the environment of this one keeps alive. It is used
-   when mip_scale is not 0: 1, or less for a picture that stays sharp for longer. level: it is the mipmap of another. */
-typedef struct Tex { int w, h, ntx, nty, sampler, wrap[2]; Tile *tiles; uint32_t *clut; size_t bytes; struct Surface *surface; struct Tex *mip; float mip_scale; int level; } Tex;
+   when mip_scale is not 0: 1, or less for a picture that stays sharp for longer. level: it is the mipmap of another.
+   unit: texels to a unit of the game, below 1 for a canvas made smaller than the game asked for; uw, uh: its size in those units. */
+typedef struct Tex { int w, h, ntx, nty, sampler, wrap[2]; Tile *tiles; uint32_t *clut; size_t bytes; struct Surface *surface; struct Tex *mip; float mip_scale; int level; float unit, uw, uh; } Tex;
 static size_t tex_bytes_total = 0;
 static int use_palette = 1;          /* native.palette(false) stores everything as RGBA8888 (A/B and fallback) */   /* live texture RAM (pixels + palettes), for telemetry */
 
@@ -125,6 +126,22 @@ static int suppress_draw = 0;      /* nothing is drawn: one of the two below */
 static int no_target = 0;          /* a canvas that could not get VRAM: drop draws instead of corrupting the screen */
 static int no_area = 0;            /* the scissor is empty */
 static int with_stencil = 0;       /* cur_target was set with stencil=true */
+
+/* The window of the game, where it is not the screen: w x h units, `scale` pixels to a unit, from pixel (left, top) on over pw x ph pixels. */
+static struct { int on, w, h, left, top, pw, ph; float scale; } win = { 0, SCR_W, SCR_H, 0, 0, SCR_W, SCR_H, 1 };
+static int bars_drawn[2];          /* the screen around the window is black in this one of the two buffers */
+/* From the units of the target to its pixels: scale, left, top. The matrix stack is the game's and knows nothing of it. */
+static float base[3] = { 1, 0, 0 }; static int based = 0;
+/* With 3 pixels to 8 units, as in a window of 1280x720, many edges fall on the middle of a pixel, where the last bit of a number decides
+   which side it is on. Everything is moved by this part of a pixel then: the GE counts in sixteenths, and it is one and a half of them. */
+#define NUDGE 0.09375f
+static float nudge = 0;
+static void base_apply(void) {
+    base[0] = cur_target ? cur_target->unit : win.scale;
+    nudge = base[0] < 1 ? NUDGE : 0;
+    base[1] = (cur_target ? 0 : win.left) + nudge; base[2] = (cur_target ? 0 : win.top) + nudge;
+    based = base[0] != 1 || base[1] != 0 || base[2] != 0;
+}
 
 static void gpu_wait(void);
 static void gpu_go_on(void);
@@ -198,7 +215,7 @@ static Tex *tex_new(lua_State *L, int w, int h, int fmt) {
     Tex *t = lua_newuserdata(L, sizeof(Tex));
     memset(t, 0, sizeof *t);
     luaL_getmetatable(L, "balatro.tex"); lua_setmetatable(L, -2);
-    t->w = w; t->h = h;
+    t->w = w; t->h = h; t->uw = w; t->uh = h; t->unit = 1;
     t->ntx = (w + TILE_MAX - 1) / TILE_MAX; t->nty = (h + TILE_MAX - 1) / TILE_MAX;
     t->tiles = calloc(t->ntx * t->nty, sizeof(Tile));
     if (!t->tiles) { lua_pop(L, 1); return NULL; }
@@ -762,8 +779,16 @@ void eng_translate_container(float a, float b, float r, float c, float d) {
     M[0] = m0 * cr + m2 * sr; M[1] = m1 * cr + m3 * sr; M[2] = -m0 * sr + m2 * cr; M[3] = -m1 * sr + m3 * cr;
     M[4] += M[0] * c + M[2] * d; M[5] += M[1] * c + M[3] * d;
 }
+const float *eng_matrix(void) {
+    static float m[6];
+    if (!based) return M;
+    for (int i = 0; i < 6; i++) m[i] = M[i] * base[0];
+    m[4] += base[1]; m[5] += base[2];
+    return m;
+}
+float eng_base_scale(void) { return base[0]; }
 unsigned eng_color(float r, float g, float b, float a) { return pack4(cur_r * r, cur_g * g, cur_b * b, cur_a * a); }
-void eng_tex_size(const Tex *t, float *w, float *h) { *w = t->w; *h = t->h; }
+void eng_tex_size(const Tex *t, float *w, float *h) { *w = t->uw; *h = t->uh; }
 
 /* the part of the texture in rect (x, y, w, h), one quad per tile it touches */
 /* ---- a region that leaves its texture. Along each axis it falls into spans: u0 to u1 in the texture, p0 to p1 in the region. */
@@ -800,10 +825,11 @@ static int span_cut(const Span *s, float t0, float t1, Span *out) {
     *out = (Span){ flip ? high : low, flip ? low : high, p0, p0 + high - low };
     return 1;
 }
-/* Texel on pixel there is nothing to smooth, and the GE is a little off when it tries. */
+/* Texel on pixel there is nothing to smooth, and the GE is a little off when it tries. A small window has 2 or more pixels to a texel. */
 static inline int sampler_for(const Tex *t, float sx, float sy, const float *m) {
     int sampler = t->sampler & SMOOTH;
-    return sampler && m[0] == 1 && m[1] == 0 && m[2] == 0 && m[3] == 1 && m[4] == (int)m[4] && m[5] == (int)m[5] && sx == (int)sx && sy == (int)sy ? 0 : sampler;
+    float one = base[0] > 1 ? base[0] : 1;
+    return sampler && m[0] == one && m[1] == 0 && m[2] == 0 && m[3] == one && m[4] - nudge == (int)m[4] && m[5] - nudge == (int)m[5] && sx == (int)sx && sy == (int)sy ? 0 : sampler;
 }
 static void draw_outside(const Tex *t, float sx, float sy, float ex, float ey, const float *m, unsigned col) {
     static Span across[SPANS], down[SPANS];
@@ -847,6 +873,13 @@ static const Tex *mip_for(const Tex *t, const float *m) {
 }
 void eng_draw_region(const Tex *t, const float *rect, const float *m, unsigned col) {
     if (suppress_draw || !t->tiles) return;
+    if (t->unit != 1) {
+        float k = t->unit, part[4] = { rect[0] * k, rect[1] * k, rect[2] * k, rect[3] * k }, n[6] = { m[0] / k, m[1] / k, m[2] / k, m[3] / k, m[4], m[5] };
+        if (rect[0] + rect[2] == t->uw) part[2] = t->uw * k - part[0];
+        if (rect[1] + rect[3] == t->uh) part[3] = t->uh * k - part[1];
+        draw_region(t, part, n, col);
+        return;
+    }
     if (t->mip && t->mip_scale > 0) {
         const Tex *l = mip_for(t, m);
         if (l != t) {
@@ -876,7 +909,6 @@ static int l_draw(lua_State *L) {
 VertC *eng_shape(int most) { return suppress_draw ? NULL : col_reserve(most); }
 void eng_shape_end(int used) { nbc += used; }
 unsigned eng_pack(float r, float g, float b, float a) { return pack4(r, g, b, a); }
-const float *eng_matrix(void) { return M; }
 
 /* native.draw_mesh(tex|nil, flat, mode, map|nil, first, last): LOVE's Mesh. `flat` holds 8 numbers per vertex
    (x, y, u, v, r, g, b, a; u and v in 0..1, colour in 0..1), `mode` is 1 fan, 2 strip, 3 triangles. `map` is an
@@ -903,7 +935,8 @@ static int l_draw_mesh(lua_State *L) {
     VertT *pv = malloc((size_t)n * sizeof(VertT));
     if (!pv) return 0;
     float cr = cur_r, cg = cur_g, cb = cur_b, ca = cur_a;
-    float tw = t ? (float)t->w : 1, th = t ? (float)t->h : 1;
+    float tw = t ? t->uw * t->unit : 1, th = t ? t->uh * t->unit : 1;
+    const float *m = eng_matrix();
     int used = 0;
     for (int i = 0; i < n; i++) {
         int vi = first + i;
@@ -913,7 +946,7 @@ static int l_draw_mesh(lua_State *L) {
         float f[8];
         for (int k = 0; k < 8; k++) { lua_rawgeti(L, 2, base + k + 1); f[k] = (float)lua_tonumber(L, -1); lua_pop(L, 1); }
         VertT *q = &pv[used++];
-        q->x = M[0] * f[0] + M[2] * f[1] + M[4]; q->y = M[1] * f[0] + M[3] * f[1] + M[5]; q->z = eng_z;
+        q->x = m[0] * f[0] + m[2] * f[1] + m[4]; q->y = m[1] * f[0] + m[3] * f[1] + m[5]; q->z = eng_z;
         q->u = f[2] * tw; q->v = f[3] * th;
         q->color = pack4(f[4] * cr, f[5] * cg, f[6] * cb, f[7] * ca);
     }
@@ -951,10 +984,21 @@ static int scissor_on = 0, scissor_box[4];
 static unsigned pixel_mask = 0;     /* the channels drawing leaves as they are */
 static EngStencil stencil = { GU_ALWAYS, 0, GU_KEEP, 0 };
 static EngBlend blend = { GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0, 0, 1 };
+/* the edge of a pixel that is closest to a place across (0) or down (1) the target */
+static int pixel_at(float place, int down) {
+    float v = place * base[0] + base[1 + down] + 0.5f;
+    return whole(v < -8192 ? -8192 : v > 8192 ? 8192 : v);
+}
 static void scissor_apply(void) {
-    int right = cur_target ? cur_target->w : SCR_W, bottom = cur_target ? cur_target->h : SCR_H, left = 0, top = 0;
+    int right = cur_target ? cur_target->w : win.left + win.pw, bottom = cur_target ? cur_target->h : win.top + win.ph;
+    int left = cur_target ? 0 : win.left, top = cur_target ? 0 : win.top;
     if (scissor_on) {
-        const int *b = scissor_box;
+        int b[4];
+        memcpy(b, scissor_box, sizeof b);
+        if (based) for (int i = 0; i < 2; i++) {   /* two boxes that meet still do */
+            float at = b[i], end = at + b[i + 2];
+            b[i] = pixel_at(at, i); b[i + 2] = pixel_at(end, i) - b[i];
+        }
         if (b[0] > left) left = b[0];
         if (b[1] > top) top = b[1];
         if (b[0] < right - b[2]) right = b[0] + b[2];
@@ -1035,6 +1079,7 @@ static int l_begin(lua_State *L) {
     batch_reset();
     stats.calls = stats.switches = 0;
     cur_target = NULL; no_target = 0; with_stencil = 0;
+    base_apply();
     bound_px = NULL; bound_clut = NULL; bound_sampler = -1; tex_mode_on = 0;
     sceGuDisable(GU_TEXTURE_2D);   /* the GPU keeps the enable bit across frames: make it match tex_mode_on */
     state_apply();
@@ -1190,9 +1235,12 @@ static void depth_clear(int value) {
 }
 /* native.canvas_free(tex): its video memory can hold another canvas. Not for the canvas that is drawn to. */
 static int l_canvas_free(lua_State *L) { tex_free(luaL_checkudata(L, 1, "balatro.tex")); return 0; }
-/* native.canvas_new(w,h) -> tex | nil and why: the GE draws into VRAM only, and it has to fit there. RGBA8888, usable as a texture. */
+/* native.canvas_new(w, h [, unit]) -> tex | nil and why: the GE draws into VRAM only, and it has to fit there. RGBA8888, usable as a texture.
+   unit: pixels to a unit, for a canvas that has fewer of them than its size says. */
 static int l_canvas_new(lua_State *L) {
-    int w = (int)luaL_checknumber(L, 1), h = (int)luaL_checknumber(L, 2);
+    int uw = (int)luaL_checknumber(L, 1), uh = (int)luaL_checknumber(L, 2);
+    float unit = (float)luaL_optnumber(L, 3, 1);
+    int w = (int)ceilf(uw * unit), h = (int)ceilf(uh * unit);
     if (w < 1 || h < 1 || w > 1024 || h > 1024) { lua_pushnil(L); lua_pushstring(L, "canvas size must be 1..1024"); return 2; }
     int last_w = (w - 1) % TILE_MAX + 1, last_h = (h - 1) % TILE_MAX + 1;
     int row = (w + (last_w < pow2ge(last_w)) + 63) & ~63, rows = h + (last_h < pow2ge(last_h));
@@ -1202,6 +1250,7 @@ static int l_canvas_new(lua_State *L) {
     Surface *c = t ? calloc(1, sizeof(Surface)) : NULL;
     if (!c) { if (t) tex_free(t); lua_pushnil(L); lua_pushstring(L, "out of memory"); return 2; }
     stats.images--; stats.canvases++;
+    t->unit = unit; t->uw = uw; t->uh = uh;
     t->surface = c;
     c->row = row; c->rows = rows;
     for (int i = 0; i < t->ntx * t->nty; i++) { t->tiles[i].swz = 0; t->tiles[i].row = row; }
@@ -1247,6 +1296,7 @@ static int l_canvas_set(lua_State *L) {
     }
     with_stencil = t && lua_toboolean(L, 2);
     target_apply();
+    base_apply();
     scissor_apply();
     if (t) depth_need(L);
     alpha_apply();
@@ -1284,7 +1334,10 @@ int eng_canvas_read(const Tex *t, int x, int y, int w, int h, uint32_t *to) {
     gpu_wait();
     const volatile uint32_t *from = surface_read(t->surface);
     int stride = t->surface->row;
-    for (int j = 0; j < h; j++) for (int i = 0; i < w; i++) *to++ = from[(y + j) * stride + x + i];
+    if (t->unit != 1) for (int j = 0; j < h; j++) {
+        const volatile uint32_t *row = from + (size_t)(int)((y + j + 0.5f) * t->unit) * stride;
+        for (int i = 0; i < w; i++) *to++ = row[(int)((x + i + 0.5f) * t->unit)];
+    } else for (int j = 0; j < h; j++) for (int i = 0; i < w; i++) *to++ = from[(y + j) * stride + x + i];
     gpu_go_on();
     return 1;
 }
@@ -1351,6 +1404,13 @@ static int l_clear(lua_State *L) { trace("clear");
     }
     if (flip_pending) idle_collect(L, flip_vcount);
     wait_flip();
+    if (win.on && !bars_drawn[screen_draw_off != 0]) {
+        sceGuScissor(0, 0, SCR_W, SCR_H);
+        sceGuClearColor(0);
+        sceGuClear(GU_COLOR_BUFFER_BIT);
+        scissor_apply();
+        bars_drawn[screen_draw_off != 0] = 1;
+    }
     sceGuClearColor(pack_color(L, 1));
     sceGuClearStencil(0);
     sceGuClear(GU_COLOR_BUFFER_BIT | GU_STENCIL_BUFFER_BIT);
@@ -1368,7 +1428,7 @@ void eng_flip(void) {
 }
 /* For osk.c, between end_frame and begin_frame */
 void eng_screen_begin(void) { wait_flip(); sceGuStart(GU_DIRECT, gu_list); }
-void eng_screen_end(void) { sceGuFinish(); sceGuSync(0, 0); }
+void eng_screen_end(void) { sceGuFinish(); sceGuSync(0, 0); bars_drawn[0] = bars_drawn[1] = 0; }
 unsigned eng_screen_offset(void) { return screen_draw_off; }
 static int l_end(lua_State *L) {
     trace("finish");
@@ -1385,20 +1445,40 @@ static int l_end(lua_State *L) {
     host_frame_end();
     return 0;
 }
-/* native.screen_rgba() -> 480*272*4 bytes (R, G, B, 255): the frame end_frame finished last, read from the uncached
+/* native.window([w, h]): the size of the game's window, drawn as large as it fits on the screen, in the middle of it: with a pixel to a unit
+   or a whole number of them when it is smaller. Without a size it is the screen. */
+static int l_window(lua_State *L) {
+    int w = (int)luaL_optnumber(L, 1, SCR_W), h = (int)luaL_optnumber(L, 2, SCR_H);
+    if (w < 1 || h < 1) return luaL_error(L, "window: a size of at least 1 x 1 expected");
+    flush_batch();
+    float across = (float)SCR_W / w, down = (float)SCR_H / h, scale = across < down ? across : down;
+    win.scale = scale > 1 ? whole(scale) : scale;
+    win.w = w; win.h = h;
+    win.pw = (int)(w * win.scale + 0.5f); win.ph = (int)(h * win.scale + 0.5f);
+    win.left = (SCR_W - win.pw) / 2; win.top = (SCR_H - win.ph) / 2;
+    win.on = win.pw != SCR_W || win.ph != SCR_H;
+    bars_drawn[0] = bars_drawn[1] = 0;
+    base_apply();
+    scissor_apply();
+    lua_pushnumber(L, win.scale);
+    return 1;
+}
+/* native.screen_rgba() -> the window's w*h*4 bytes (R, G, B, 255), w, h: the frame end_frame finished last, read from the uncached
    VRAM mirror. The swap has made that buffer the displayed one, so the display driver names it. */
 static int l_screen_rgba(lua_State *L) {
     void *top = NULL; int bw = 0, fmt = 0;
     if (sceDisplayGetFrameBuf(&top, &bw, &fmt, PSP_DISPLAY_SETBUF_NEXTFRAME) != 0 || !top || bw < SCR_W) { lua_pushnil(L); return 1; }
     const volatile uint32_t *src = (const volatile uint32_t *)(((uintptr_t)top & 0x1FFFFFFFu) | 0x40000000u);
-    luaL_Buffer b; luaL_buffinit(L, &b);
-    uint32_t row[480];
-    for (int y = 0; y < 272; y++) {
-        for (int x = 0; x < 480; x++) row[x] = src[y * bw + x] | 0xFF000000u;
-        luaL_addlstring(&b, (const char *)row, sizeof row);
+    uint32_t *px = big_alloc(L, (size_t)win.w * win.h * 4);
+    if (!px) { lua_pushnil(L); return 1; }
+    for (int y = 0; y < win.h; y++) {
+        const volatile uint32_t *row = src + (win.top + (int)((y + 0.5f) * win.scale)) * bw + win.left;
+        for (int x = 0; x < win.w; x++) px[y * win.w + x] = row[(int)((x + 0.5f) * win.scale)] | 0xFF000000u;
     }
-    luaL_pushresult(&b);
-    return 1;
+    lua_pushlstring(L, (const char *)px, (size_t)win.w * win.h * 4);
+    free(px);
+    lua_pushinteger(L, win.w); lua_pushinteger(L, win.h);
+    return 3;
 }
 /* -------------------------------------------------------------------- fonts */
 #define GLYPH_HASH 8192   /* of a font file; an image font has as many places as it needs */
@@ -2303,7 +2383,7 @@ static const luaL_Reg funcs[] = {
     {"font_load", l_font_load}, {"font_image", l_font_image}, {"font_bitmap", l_font_bitmap}, {"font_fallbacks", l_font_fallbacks}, {"font_info", l_font_info}, {"font_glyph", l_font_glyph}, {"font_line_height", l_font_line_height}, {"font_filter", l_font_filter}, {"font_width", l_font_width}, {"font_has", l_font_has}, {"font_draw", l_font_draw}, {"font_wrap", l_font_wrap},
     {"pad", l_pad}, {"time", l_time}, {"sleep", l_sleep}, {"mem", l_mem}, {"heap", l_heap}, {"tex_mem", l_texmem}, {"stats", l_stats}, {"mesh_cull", l_mesh_cull}, {"canvas_new", l_canvas_new}, {"canvas_free", l_canvas_free}, {"canvas_set", l_canvas_set}, {"suppress", l_suppress}, {"canvas_pixel", l_canvas_pixel}, {"palette", l_palette}, {"cpu", l_cpu}, {"fpu_traps", l_fpu_traps}, {"exit", l_exit},
     {"listdir", l_listdir}, {"stat", l_stat}, {"mkdir", l_mkdir}, {"remove", l_remove},
-    {"power", l_power}, {"display_sleep", l_display_sleep}, {"physics", physics_open}, {"png_encode", l_png_encode}, {"screen_rgba", l_screen_rgba}, {"exit_wanted", l_exit_wanted}, {NULL, NULL}
+    {"power", l_power}, {"display_sleep", l_display_sleep}, {"physics", physics_open}, {"png_encode", l_png_encode}, {"screen_rgba", l_screen_rgba}, {"window", l_window}, {"exit_wanted", l_exit_wanted}, {NULL, NULL}
 };
 void audio_register(lua_State *L);
 void sound_register(lua_State *L);

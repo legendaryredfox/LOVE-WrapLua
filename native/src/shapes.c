@@ -87,6 +87,12 @@ static int segments_arg(lua_State *L, int i, int low) {
 }
 
 /* ---- fills and outlines */
+/* `half` a width in local coordinates, or half a pixel where that is less: what is thinner than a pixel falls between two of them */
+static float half_width(float half) {
+    const float *m = eng_matrix();
+    float x = m[0] * m[0] + m[1] * m[1], y = m[2] * m[2] + m[3] * m[3], most = x > y ? x : y;   /* squared */
+    return half * half * most < 0.2499f && half > 0 && most > 0 ? 0.5f / sqrtf(most) : half;
+}
 static inline void put_quad(VertC *v, unsigned col, float x0, float y0, float x1, float y1, float x2, float y2, float x3, float y3) {
     v[0].color = col; v[0].x = x0; v[0].y = y0; v[0].z = eng_z;
     v[1].color = col; v[1].x = x1; v[1].y = y1; v[1].z = eng_z;
@@ -158,7 +164,7 @@ static void stroke(const float *p, int n, int closed) {
     VertC *start = eng_shape(segments * 9);   /* a quad each, and the triangle of a bevel */
     if (!start) return;
     const float *m = eng_matrix();
-    Stroke s = { start, eng_color(1, 1, 1, 1), m[0], m[1], m[2], m[3], m[4], m[5], line_width / 2 };
+    Stroke s = { start, eng_color(1, 1, 1, 1), m[0], m[1], m[2], m[3], m[4], m[5], half_width(line_width / 2) };
     float ax = p[0], ay = p[1], first_x = 0, first_y = 0;
     if (closed) {
         float dx = ax - p[2 * n - 2], dy = ay - p[2 * n - 1], k = 1 / sqrtf(dx * dx + dy * dy);
@@ -188,7 +194,7 @@ static void ring(const float *c, int n, float x, float y, float r) {
     unsigned col = eng_color(1, 1, 1, 1);
     const float *m = eng_matrix();
     float m0 = m[0], m1 = m[1], m2 = m[2], m3 = m[3], cx = m0 * x + m2 * y + m[4], cy = m1 * x + m3 * y + m[5];
-    float half = line_width / 2 / vfpu_cosf((float)M_PI / n), out = r + half, in = r - half;
+    float half = half_width(line_width / 2) / vfpu_cosf((float)M_PI / n), out = r + half, in = r - half;
     float ox = 0, oy = 0, ix = 0, iy = 0;
     for (int k = 0; k <= n; k++) {
         const float *u = k < n ? &c[2 * k] : c;
@@ -261,6 +267,14 @@ static int l_arc(lua_State *L) {
     if (fill) fan(p, count, eng_matrix()); else stroke(p, count, type != 'o');
     return 0;
 }
+/* A side of a rectangle that a large window makes shorter than a pixel is a pixel long, around the same middle. */
+static void at_least_pixel(float *ox, float *oy, float *x, float *y) {
+    float len = sqrtf(*x * *x + *y * *y);
+    if (len >= 1 || len == 0) return;
+    float k = 1 / len, nx = *x * k, ny = *y * k;
+    *ox -= (nx - *x) / 2; *oy -= (ny - *y) / 2;
+    *x = nx; *y = ny;
+}
 /* rectangle(mode, x, y, w, h [, rx [, ry [, segments]]]) */
 static int l_rectangle(lua_State *L) {
     int fill = filled(L);
@@ -286,13 +300,14 @@ static int l_rectangle(lua_State *L) {
     if (fill) {
         VertC *v = eng_shape(6);
         if (!v) return 0;
+        if (eng_base_scale() < 1) { at_least_pixel(&ox, &oy, &wx, &wy); at_least_pixel(&ox, &oy, &hx, &hy); }
         put_quad(v, eng_color(1, 1, 1, 1), ox, oy, ox + wx, oy + wy, ox + wx + hx, oy + wy + hy, ox + hx, oy + hy);
         eng_shape_end(6);
     } else if (line_join == JOIN_MITER && w != 0 && h != 0) {
         VertC *v = eng_shape(24);
         if (!v) return 0;
         unsigned col = eng_color(1, 1, 1, 1);
-        float a = line_width / 2 / fabsf(w), b = line_width / 2 / fabsf(h);
+        float half = half_width(line_width / 2), a = half / fabsf(w), b = half / fabsf(h);
         float ax = wx * a, ay = wy * a, bx = hx * b, by = hy * b;           /* half the line width along either side */
         float dx = ax + bx, dy = ay + by, ex = ax - bx, ey = ay - by;       /* from a corner to the outline's own */
         float x1 = ox + wx, y1 = oy + wy, x2 = x1 + hx, y2 = y1 + hy, x3 = ox + hx, y3 = oy + hy;
@@ -362,7 +377,7 @@ static int l_points(lua_State *L) {
     VertC *v = n < 1 ? NULL : eng_shape(n * 6);
     if (!v) return 0;
     const float *p = pts, *m = eng_matrix();
-    float m0 = m[0], m1 = m[1], m2 = m[2], m3 = m[3], m4 = m[4], m5 = m[5], h = point_size / 2;
+    float m0 = m[0], m1 = m[1], m2 = m[2], m3 = m[3], m4 = m[4], m5 = m[5], h = half_width(point_size / 2);
     float ax = (m0 + m2) * h, ay = (m1 + m3) * h, bx = (m0 - m2) * h, by = (m1 - m3) * h;   /* centre to the corners (h, h) and (h, -h) */
     for (int i = 0; i < n; i++, v += 6) {
         float x = p[2 * i], y = p[2 * i + 1], sx = m0 * x + m2 * y + m4, sy = m1 * x + m3 * y + m5;

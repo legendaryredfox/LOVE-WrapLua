@@ -1924,3 +1924,153 @@ describe("FPU traps", function()
         eq(mixer, 0)
     end)
 end)
+
+-- A window that is not of the size of the screen (window.lua, native.window).
+describe("window", function()
+    local g, w = love.graphics, love.window
+    local function events()
+        local list = {}
+        for name, a, b in love.event.poll() do if name == "resize" then list[#list + 1] = a .. "x" .. b end end
+        return table.concat(list, " ")
+    end
+    local function with(conf, aw, ah, flags, fn)
+        local before = lv1luaconf
+        if conf ~= nil then lv1luaconf = { window = conf } end
+        events(); w.setMode(aw, ah, flags)
+        local fine, err = pcall(fn, g.getWidth() .. "x" .. g.getHeight(), events())
+        g.present(); w.setMode(480, 272); events(); lv1luaconf = before
+        if not fine then error(err, 0) end
+    end
+    local function size(want, resized, conf, aw, ah, flags)
+        with(conf, aw, ah, flags, function(got, sent) eq(got, want); eq(sent, resized) end)
+    end
+    it("setMode gives the size asked for", function()
+        size("1280x720", "", nil, 1280, 720); size("240x136", "", nil, 240, 136); size("480x272", "", nil, 480, 272)
+        ok(not pcall(w.setMode)); ok(not pcall(w.setMode, 100, "x"))
+    end)
+    it("a window that can grow or fills the desktop is the screen, and love.resize says so", function()
+        size("480x272", "480x272", nil, 800, 600, { resizable = true }); size("480x272", "480x272", nil, 800, 600, { fullscreen = true })
+        size("480x272", "", nil, 0, 0); size("480x272", "", nil, 480, 272, { resizable = true })
+        size("800x600", "", nil, 800, 600, { fullscreen = true, fullscreentype = "exclusive" })
+        size("800x600", "", nil, 800, 600, { resizable = true, minwidth = 640, minheight = 480 })
+    end)
+    it("lv1luaconf.window comes first", function()
+        size("480x272", "480x272", false, 1280, 720); size("960x544", "960x544", { 960, 544 }, 1280, 720)
+        size("800x600", "", { 800, 600 }, 800, 600, { resizable = true })
+    end)
+    it("getMode, updateMode and setFullscreen", function()
+        with(nil, 1280, 720, { vsync = 0, msaa = 4 }, function()
+            local mw, mh, f = w.getMode(); eq(mw, 1280); eq(mh, 720); eq(f.fullscreen, false); eq(f.vsync, 0); eq(f.msaa, 4); eq(f.fullscreentype, "desktop")
+            w.updateMode(640, 480); eq(g.getWidth(), 640); eq(select(3, w.getMode()).msaa, 4); eq(events(), "")
+            ok(w.setFullscreen(true)); eq(g.getWidth(), 480); eq(w.getFullscreen(), true); eq(events(), "480x272")
+            w.setFullscreen(false); eq(g.getWidth(), 640); eq(w.getFullscreen(), false); eq(events(), "640x480")
+            w.setFullscreen(true, "exclusive"); eq(g.getHeight(), 480); eq(events(), "")
+            w.updateMode({ resizable = true, fullscreen = false }); eq(g.getHeight(), 272); eq(events(), "480x272")
+            ok(not pcall(w.setFullscreen, true, "other"))
+        end)
+        local dw, dh = w.getDesktopDimensions(); eq(dw, 480); eq(dh, 272)
+    end)
+    it("openWindow takes what love.conf left", function()
+        for _, t in ipairs({ { {}, "480x272" }, { { width = 1280, height = 720 }, "1280x720" }, { { width = 1024 }, "1024x600" }, { { width = 800, height = 600, resizable = true }, "480x272" }, { { width = 0, height = 0 }, "480x272" } }) do
+            w.setMode(480, 272); events(); lv1lua.openWindow(t[1]); eq(g.getWidth() .. "x" .. g.getHeight(), t[2])
+        end
+        local title = w.getTitle(); lv1lua.openWindow({ title = "Other" }); eq(w.getTitle(), "Other"); w.setTitle(title); lv1lua.openWindow(false)
+        w.setMode(480, 272); events()
+    end)
+    it("transforms, the scissor and canvases are in units of the window", function()
+        with(nil, 1280, 720, nil, function()
+            local x, y = g.transformPoint(10, 20); eq(x, 10); eq(y, 20)
+            g.setScissor(100, 50, 300, 200); local a, b, c, d = g.getScissor(); eq(a .. b .. c .. d, "10050300200"); g.setScissor()
+            local whole = g.newCanvas(); eq(whole:getWidth(), 1280); eq(whole:getHeight(), 720); ok(not whole._null)
+            local part = whole:newImageData(1, 1, 1270, 710, 10, 10); eq(part:getWidth(), 10)
+            local small = g.newCanvas(320, 180); eq(small:getWidth(), 320)
+            N.reset(); g.newCanvas(1280, 720); eq(N.last("canvas_new")[4], 0.375); g.newCanvas(320, 180); eq(N.last("canvas_new")[4], 1); g.newCanvas(640, 360); eq(N.last("canvas_new")[4], 0.75)
+        end)
+    end)
+    it("a screenshot has the size of the window", function()
+        with(nil, 960, 544, nil, function()
+            local got; g.captureScreenshot(function(d) got = d end); g.present(); eq(got:getWidth(), 960); eq(got:getHeight(), 544)
+        end)
+    end)
+    if not N.PICTURES then return end
+    -- colours of places of the window in the finished frame, which holds a pixel for each unit
+    local function frame(fn)
+        g.present(); g.clear(0, 0, 0, 1); fn(); g.setColor(1, 1, 1, 1); g.present()
+        local px, pw = N.screen_rgba()
+        return function(x, y)
+            local i = (y * pw + x) * 4
+            local r, gg, b = px:byte(i + 1, i + 3)
+            return (r > 200 and "r" or "") .. (gg > 200 and "g" or "") .. (b > 200 and "b" or "")
+        end
+    end
+    it("a large window fits on the screen, with black beside it", function()
+        with(nil, 1000, 1000, nil, function()
+            local at = frame(function() g.clear(1, 0, 0, 1); g.setColor(0, 1, 0, 1); g.rectangle("fill", 500, 500, 500, 500); g.rectangle("fill", -900, 0, 850, 1000) end)
+            eq(at(2, 2), "r"); eq(at(495, 495), "r"); eq(at(505, 505), "g"); eq(at(997, 997), "g"); eq(at(997, 495), "r")
+            N.window(); local px = N.screen_rgba(); local function screen(x) local i = (136 * 480 + x) * 4; return px:byte(i + 1) + px:byte(i + 2) end
+            eq(screen(103), 0); eq(screen(104), 255); eq(screen(375), 255); eq(screen(376), 0); eq(screen(20), 0)
+        end)
+    end)
+    it("a canvas of the window's size drawn on it changes nothing", function()
+        with(nil, 1280, 720, nil, function()
+            local function scene() g.setColor(1, 0, 0, 1); g.rectangle("fill", 100, 100, 400, 300); g.setColor(0, 0, 1, 1); g.circle("fill", 900, 400, 200); g.setColor(1, 1, 1, 1); g.print("window", 600, 100, 0, 4) end
+            local function pixels() return (N.screen_rgba()) end
+            frame(scene); local direct = pixels()
+            local canvas = g.newCanvas()
+            frame(function() g.setCanvas(canvas); scene(); g.setCanvas(); g.setBlendMode("alpha", "premultiplied"); g.draw(canvas); g.setBlendMode("alpha") end)
+            ok(pixels() == direct, "the pictures differ")
+            local data = canvas:newImageData(); eq(data:getWidth(), 1280); local r = data:getPixel(300, 300); eq(r, 1); eq((data:getPixel(90, 90)), 0); eq((select(3, data:getPixel(900, 400))), 1)
+            local quad = g.newQuad(640, 0, 640, 720, canvas:getDimensions())
+            local at = frame(function() g.draw(canvas, quad, 0, 0) end); eq(at(260, 400), "b"); eq(at(700, 400), "")
+        end)
+    end)
+    it("the scissor cuts at the window's places, on the screen and on a canvas", function()
+        with(nil, 960, 544, nil, function()
+            local function cut() g.setScissor(100, 100, 200, 50); g.rectangle("fill", 0, 0, 960, 544); g.setScissor() end
+            local canvas = g.newCanvas()
+            for _, fn in ipairs({ cut, function() g.setCanvas(canvas); g.clear(0, 0, 0, 1); cut(); g.setCanvas(); g.draw(canvas) end }) do
+                local at = frame(fn)
+                eq(at(102, 102), "rgb"); eq(at(297, 147), "rgb"); eq(at(97, 120), ""); eq(at(302, 120), ""); eq(at(200, 97), ""); eq(at(200, 152), "")
+            end
+        end)
+    end)
+    it("lines, points and thin rectangles are not lost between the pixels", function()
+        with(nil, 1920, 1088, nil, function()
+            local at = frame(function()
+                for i = 0, 7 do
+                    local x = 100 + i * 101
+                    g.line(x, 100, x, 200); g.rectangle("fill", x, 300, 1, 100); g.points(x, 500); g.rectangle("line", x, 600, 40, 40); g.circle("line", x, 900, 40)
+                end
+            end)
+            local function near(x, y) for dx = -4, 4, 4 do for dy = -4, 4, 4 do if at(x + dx, y + dy) == "rgb" then return true end end end end
+            for i = 0, 7 do
+                local x = 100 + i * 101
+                ok(near(x, 150), "line " .. i); ok(near(x, 350), "rectangle " .. i); ok(near(x, 500), "point " .. i); ok(near(x, 620), "outline " .. i); ok(near(x - 40, 900), "circle " .. i)
+            end
+        end)
+    end)
+    it("an image and a rectangle of the same size end at the same pixel", function()
+        with(nil, 1280, 720, nil, function()
+            local data = love.image.newImageData(90, 57); data:mapPixel(function() return 1, 0, 0, 1 end)
+            local img, rest = g.newImage(data), {}
+            local at = frame(function()
+                for i = 0, 9 do
+                    local x, y, size = 20 + i * 124, 30 + i * 3, 80 + i * 3 + i / 3
+                    g.setColor(1, 1, 1, 1); g.draw(img, x, y, 0, size / 90, size / 57); g.setColor(0, 0, 0, 1); g.rectangle("fill", x, y, size, size)
+                end
+            end)
+            for y = 0, 719, 2 do for x = 0, 1279, 2 do if at(x, y) ~= "" then rest[#rest + 1] = x .. "," .. y end end end
+            eq(table.concat(rest, " "), "")
+        end)
+    end)
+    it("a small window has whole pixels", function()
+        with(nil, 160, 90, nil, function()
+            local data = love.image.newImageData(2, 1); data:setPixel(0, 0, 1, 0, 0, 1); data:setPixel(1, 0, 0, 0, 1, 1)
+            local at = frame(function() g.draw(g.newImage(data), 10, 10) end)
+            eq(at(9, 10), ""); eq(at(10, 10), "r"); eq(at(11, 10), "b"); eq(at(12, 10), "")
+            N.window(); local px = N.screen_rgba(); local row = {}
+            for x = 29, 36 do local i = (31 * 480 + x) * 4; row[#row + 1] = px:byte(i + 1) .. "/" .. px:byte(i + 3) end
+            eq(table.concat(row, " "), "0/0 255/0 255/0 255/0 0/255 0/255 0/255 0/0")
+        end)
+    end)
+end)

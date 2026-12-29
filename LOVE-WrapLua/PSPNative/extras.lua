@@ -1,6 +1,7 @@
 -- API the native backend gains from the wrapper's shared modules and from small additions of its own, loaded
 -- after love_psp.lua and shared.lua:
 --   SpriteBatch, ParticleSystem    shared core/spritebatch.lua, core/particles.lua
+--   love.window, a window that is not of the size of the screen  window.lua
 --   newImage, compressed images, mipmaps  images.lua
 --   BMFont files, love.font        fonts.lua
 --   the pad as a keyboard          keys.lua
@@ -14,6 +15,8 @@
 local N = native
 local g = love.graphics
 local noop = function() end
+
+dofile("window.lua")
 
 -- ── shared draw objects ──────────────────────────────────────────
 lv1lua.load("LOVE-WrapLua/core/drawobject.lua")

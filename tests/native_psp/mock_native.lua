@@ -240,8 +240,9 @@ function M.b64decode(d)
     end
     return table.concat(out)
 end
-function M.canvas_new(w, h)
-    rec("canvas_new", w, h)
+function M.canvas_new(w, h, unit)
+    rec("canvas_new", w, h, unit)
+    w, h = math.ceil(w * (unit or 1)), math.ceil(h * (unit or 1))
     if w > 1024 or h > 1024 or w * h * 4 > 0xF0000 then return nil, "larger than the video memory" end
     return { canvas = true }
 end
@@ -292,9 +293,16 @@ function M.image_from_rgba(w, h, str)
     if #str ~= w * h * 4 then return nil, "bad size" end
     return { tex = "rgba", data = str, w = w }
 end
+local window_w, window_h = 480, 272
+function M.window(w, h)
+    window_w, window_h = w or 480, h or 272
+    assert(window_w >= 1 and window_h >= 1, "a size of at least 1 x 1 expected")
+    local scale = math.min(480 / window_w, 272 / window_h)
+    return scale > 1 and math.floor(scale) or scale
+end
 function M.screen_rgba()
     rec("screen_rgba")
-    return string.rep(screen, 480 * 272)
+    return string.rep(screen, window_w * window_h), window_w, window_h
 end
 function M.png_encode(w, h, str)
     rec("png_encode", w, h, str)

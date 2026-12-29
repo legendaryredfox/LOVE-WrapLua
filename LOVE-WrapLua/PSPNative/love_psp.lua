@@ -20,7 +20,6 @@ end
 local floor, sin, cos, sqrt, abs, max, min = math.floor, math.sin, math.cos, math.sqrt, math.abs, math.max, math.min
 local unpack = unpack
 
-local W, H = 480, 272
 local DEFAULT_FONT = (PSP_CONFIG or {}).font or "default.ttf"
 local GAME, SAVE = "game/", "save/"
 
@@ -202,20 +201,7 @@ love.data = {
 }
 
 -- ----------------------------------------------------------------------- window/mouse/touch/keyboard stubs
-love.window = {
-    getMode = function() return W, H, { fullscreen = true, vsync = 1, resizable = false, display = 1, msaa = 0, minwidth = W, minheight = H, borderless = false, centered = true } end,
-    updateMode = function() return true end, setMode = function() return true end,
-    getDesktopDimensions = function() return W, H end,
-    getFullscreenModes = function() return { { width = W, height = H } } end,
-    getDisplayCount = function() return 1 end,
-    toPixels = function(...) return ... end, fromPixels = function(...) return ... end,
-    getDPIScale = function() return 1 end, getPixelScale = function() return 1 end,
-    isOpen = function() return true end, getTitle = function() return CFG.title or "LOVE" end, setTitle = function(title) CFG.title = title end,
-    showMessageBox = function() return true end, setFullscreen = function() return true end,
-    getFullscreen = function() return true end, setVSync = function() end, getVSync = function() return 1 end,
-    hasFocus = function() return true end, getSafeArea = function() return 0, 0, W, H end,
-    isVisible = function() return true end,
-}
+love.window = {}   -- window.lua, which also has the size of love.graphics
 local noop = function() end
 love.mouse = {}   -- core/kept.lua
 love.touch = { getTouches = function() return {} end, getPosition = function() return 0, 0 end }
@@ -249,11 +235,6 @@ local Font = {}; Font.__index = Font
 local Text = {}; Text.__index = Text
 local Stub = {}; Stub.__index = Stub
 
-function g.getWidth() return W end
-function g.getHeight() return H end
-function g.getDimensions() return W, H end
-g.getPixelWidth = g.getWidth; g.getPixelHeight = g.getHeight; g.getPixelDimensions = g.getDimensions
-function g.getDPIScale() return 1 end
 function g.isActive() return true end
 function g.isCreated() return true end
 function g.isGammaCorrect() return false end
@@ -409,9 +390,9 @@ function Stub:typeOf(name) return name == "Object" or name == self:type() end
 function Stub:send() end
 function Stub:sendColor() end
 function Stub:hasUniform() return false end
-function Stub:getWidth() return self._w or W end
-function Stub:getHeight() return self._h or H end
-function Stub:getDimensions() return self._w or W, self._h or H end
+function Stub:getWidth() return self._w or g.getWidth() end
+function Stub:getHeight() return self._h or g.getHeight() end
+function Stub:getDimensions() return self:getWidth(), self:getHeight() end
 Stub.getPixelWidth = Stub.getWidth; Stub.getPixelHeight = Stub.getHeight; Stub.getPixelDimensions = Stub.getDimensions
 function Stub:setFilter() end
 function Stub:getFilter() return "linear", "linear" end
@@ -439,9 +420,9 @@ local Canvas = setmetatable({}, { __index = Image }); Canvas.__index = Canvas
 g._Canvas = Canvas
 local current_canvas, current_stencil = nil, nil
 function g.newCanvas(w, h)
-    if type(w) ~= "number" then w, h = 480, 272 end
+    if type(w) ~= "number" then w, h = g.getDimensions() end
     h = type(h) == "number" and h or w
-    local tex, why = N.canvas_new(w, h)
+    local tex, why = N.canvas_new(w, h, lv1lua.canvasUnit(w, h))
     if not tex then PSP_LOG("canvas " .. w .. "x" .. h .. ": " .. tostring(why)) end
     return filtered(setmetatable({ _tex = tex, w = w, h = h, _null = tex == nil }, Canvas))
 end
@@ -658,14 +639,14 @@ function g.captureScreenshot(target)
 end
 local function flushScreenshots()
     local list = screenshots; screenshots = {}
-    local rgba = N.screen_rgba()
+    local rgba, w, h = N.screen_rgba()
     if not rgba then return end
     for _, target in ipairs(list) do
         if type(target) == "string" then
-            local png = N.png_encode(W, H, rgba)
+            local png = N.png_encode(w, h, rgba)
             if png then love.filesystem.write(target, png) end
         else
-            target(ImageData._fromRGBA(W, H, rgba))
+            target(ImageData._fromRGBA(w, h, rgba))
         end
     end
 end

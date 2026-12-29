@@ -53,6 +53,14 @@ case("Lua: 1000 function calls", 1000, nil, function() local n = 0; for i = 1, 1
 case("Lua: 300 method calls", 300, actors(Actor), function() for i = 1, #spr do spr[i]:step(0.1) end end)
 case("Lua: 300 inherited method calls", 300, actors(Enemy), function() for i = 1, #spr do spr[i]:step(0.1) end end)
 case("Lua: 300 objects in ipairs", 300, actors(Actor), function() local n = 0; for _, s in ipairs(spr) do n = n + s.x end end)
+case("Lua: 300 objects in pairs", 300, actors(Actor), function() local n = 0; for _, s in pairs(spr) do n = n + s.x end end)
+case("Lua: 300 objects, tests of fields", 300, actors(Actor), function()
+    for i = 1, #spr do local s = spr[i]; if s.x and not s.hidden and s.kind ~= "wall" and s.y ~= nil then s.seen = true end end
+end)
+local function id(x) return x end
+local function through(x) return id(x) end
+case("Lua: 300 tail calls", 300, nil, function() local n = 0; for i = 1, 300 do n = n + through(i) end end)
+case("Lua: 300 type and math.max", 300, nil, function() local n = 0; for i = 1, 300 do if type(i) == "number" then n = math.max(n, i) end end end)
 case("Lua: 1000 array reads and writes", 1000, function() spr = {}; for i = 1, 1000 do spr[i] = i end end, function() for i = 1, 1000 do spr[i] = spr[i] + 1 end end)
 case("Lua: 1000 math.floor", 1000, nil, function() local n = 0; for i = 1, 1000 do n = n + math.floor(i / 3) end end)
 case("Lua: 200 small tables", 200, nil, function() for i = 1, 200 do spr = { x = i, y = i } end end)

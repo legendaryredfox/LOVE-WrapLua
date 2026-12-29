@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### 2026-12-28, a faster interpreter
+
+Native PSP backend, measured in PPSSPP:
+
+- Reading fields, `for` over `pairs` and `ipairs`, method calls, comparisons with constants, tail calls, `type` and the `math` functions cost
+  less: a turn of `pairs` or `ipairs` 0.5 us instead of 1.4, an inherited method call 1.9 us instead of 2.3, 300 moving objects 0.81 ms instead of 0.98.
+  Balatro, update and draw: shop 24.6 to 19.4 ms, blind select 25.0 to 21.5, choosing cards 20.9 to 17.6.
+- A field of a table takes 16 bytes instead of 20 (single precision).
+- `string.dump` writes the same bytecode as before.
+- `tests/lua_vm_test.lua` builds the patched Lua on the desktop with Lua's own assertions and the address sanitizer, and runs `tests/native_c/lua_vm.lua`.
+- `lovepsp.lua build` compiles everything again when the patch to Lua changes. **Delete `native/third_party/lua-5.1.5` once** (an earlier build unpacked it).
+
 ### 2026-12-28, canvases
 
 Native PSP backend:

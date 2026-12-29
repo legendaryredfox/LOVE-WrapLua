@@ -257,6 +257,10 @@ costs in plain LÖVE code (sprites, tile maps, particles, text, shapes), in 13 s
 scene with every way of placing a sprite and saves `sprites.png`; `tests/games/shapes` does it for shapes, wrapped text and particles, `tests/games/text` for text, `tests/games/imagefont` and `tests/games/imagedata` for those: compare the pictures of two engines with `lovepsp.lua pngdiff`,
 with PPSSPP's software renderer on.
 
+The patch to Lua (`native/third_party/lua-5.1.5-psp.patch`) keeps some instructions half decoded: `luaP_specialize` (`lopcodes.c`) rewrites a finished
+function, and only `lvm.c` knows these instructions; code that reads bytecode goes through `luaP_plain`. `tests/lua_vm_test.lua` checks the patch on the
+desktop. To change it, edit the unpacked sources and write the patch again with `diff -ru` against the tarball.
+
 PPSSPP 2.0 (2026-12-09) can install the official PSP firmware, but its kernel stays simulated and CPU caches are not
 emulated, so a pass there is not a hardware pass. `balatro_psp` plays on a real PSP-3000 since 2026-12-23, two to three times
 slower in play than in PPSSPP. **Next step of the project: the open items of `docs/HARDWARE_PLAN.md`, phase 2** (console

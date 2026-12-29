@@ -5,6 +5,7 @@
 --   newImage, compressed images, mipmaps  images.lua
 --   BMFont files, love.font        fonts.lua
 --   the pad as a keyboard          keys.lua
+--   the stick as a mouse           pointer.lua
 --   io and debug.getregistry       classes.lua
 --   line style, line join, point size, colour mask, depth mode, wireframe and friends, push("all"),
 --   getStackDepth, getStats
@@ -222,4 +223,5 @@ love.system.vibrate = love.system.vibrate or noop
 love.system.hasBackgroundMusic = love.system.hasBackgroundMusic or function() return false end
 
 dofile("keys.lua")
+dofile("pointer.lua")
 dofile("classes.lua")

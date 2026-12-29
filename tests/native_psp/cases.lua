@@ -1926,6 +1926,173 @@ describe("FPU traps", function()
 end)
 
 -- A window that is not of the size of the screen (window.lua, native.window).
+describe("the stick as a mouse", function()
+    local m = love.mouse
+    local CROSS, CIRCLE, SQUARE, L, R, RIGHT = 0x4000, 0x2000, 0x8000, 0x100, 0x200, 0x20
+    local now = 1000
+    local function rest()   -- on the device the pad is at rest, and cases that set it are skipped
+        if not N.PICTURES then N.mask, N.lx, N.ly = 0, 0, 0 end
+        love.event.pump(); love.event.clear()
+    end
+    -- runs fn as a game that has asked for nothing yet, in a window of w x h; `conf` is lv1luaconf
+    local function game(conf, fn, w, h)
+        local before, keys, pointer = lv1luaconf, lv1lua.padkeys, lv1lua.pointer
+        local asked, clock, mouse = keys.asked, pointer.clock, pointer.asked
+        rest()
+        lv1luaconf, keys.asked, pointer.asked, keys.clicking, now = conf, false, false, true, now + 100
+        pointer.clock = function() return now end
+        love.window.setMode(w or 480, h or 272)
+        local fine, err = pcall(fn)
+        rest()
+        for _, name in ipairs({ "mousepressed", "mousemoved", "gamepadpressed", "keypressed" }) do love[name] = nil end
+        m.setRelativeMode(false); m.setVisible(true); m.setCursor()
+        love.window.setMode(480, 272); love.event.clear()
+        lv1luaconf, keys.asked, pointer.asked, pointer.clock, keys.clicking = before, asked, mouse, clock, true
+        if not fine then error(err, 0) end
+    end
+    -- one frame, `dt` seconds after the last: the events of keys and mouse
+    local function events(mask, lx, ly, dt)
+        N.mask, N.lx, N.ly = mask, lx or 0, ly or 0; now = now + (dt or 0.1); love.event.pump()
+        local out = {}
+        for n, a, b, c, d, e in love.event.poll() do
+            if n:find("^mouse[pr]") then out[#out + 1] = ("%s:%d,%d,%d,%s,%d"):format(n:sub(6), a, b, c, tostring(d), e)
+            elseif n == "mousemoved" then out[#out + 1] = ("moved:%d,%d,%d,%d"):format(a, b, c, d)
+            elseif n == "wheelmoved" then out[#out + 1] = ("wheel:%d,%d"):format(a, b)
+            elseif n:find("^key") then out[#out + 1] = n .. ":" .. a end
+        end
+        return table.concat(out, " ")
+    end
+    it("a game that asks for the mouse gets a pointer", function()
+        game({}, function()
+            m.setPosition(240, 136); ok(not lv1lua.pointer.active()); eq(events(0, 1), "keypressed:right"); eq(events(0), "keyreleased:right")
+            eq(m.getX(), 240); eq(m.getY(), 136); ok(lv1lua.pointer.active()); ok(love.window.hasMouseFocus())
+            eq(events(0, 1), "moved:245,136,5,0"); eq(events(0, 1), "moved:281,136,36,0"); eq(m.getX(), 281)
+            eq(events(0, 0.1, 0.1), ""); eq(events(0, 0, -1), "moved:281,131,0,-5")
+        end)
+        game({}, function() m.isDown(1); ok(lv1lua.pointer.active()) end)
+        game({}, function() love.mousepressed = function() end; ok(lv1lua.pointer.active()) end)
+    end)
+    it("a small tilt is slow, and the pointer stays in the window", function()
+        game({ pointer = true }, function()
+            m.setPosition(0, 0); events(0); events(0, 0.4)
+            local x = m.getX(); for _ = 1, 10 do events(0, 0.4) end
+            ok(m.getX() - x >= 20 and m.getX() - x <= 35, "one second went " .. m.getX() - x)
+            for _ = 1, 40 do events(0, 1, 1) end; eq(m.getX(), 479); eq(m.getY(), 271); eq(events(0, 1, 1), "")
+            for _ = 1, 40 do events(0, -1, -1) end; eq(m.getX(), 0); eq(m.getY(), 0)
+        end)
+    end)
+    it("it crosses a large window as fast as the screen", function()
+        game({ pointer = true }, function()
+            m.setPosition(0, 0); events(0); events(0, 1); local x = m.getX(); for _ = 1, 5 do events(0, 1) end
+            ok(math.abs(m.getX() - x - 177.5 / 0.375) <= 2, "half a second went " .. m.getX() - x)
+        end, 1280, 720)
+    end)
+    it("lv1luaconf.pointer turns it on, off, or sets the speed", function()
+        game({ pointer = false }, function() m.getPosition(); eq(events(0, 1), "keypressed:right"); eq(events(CROSS, 1), "keypressed:space") end)
+        game({ pointer = true }, function() love.gamepadpressed = function() end; ok(lv1lua.pointer.active()); m.setPosition(9, 9); events(0); eq(events(CROSS), "pressed:9,9,1,false,1") end)
+        game({ pointer = { speed = 100 } }, function() m.setPosition(0, 0); events(0); events(0, 1); local x = m.getX(); events(0, 1); ok(m.getX() - x >= 11 and m.getX() - x <= 12) end)
+        game({ keys = false }, function() m.getPosition(); ok(not lv1lua.pointer.active()) end)
+    end)
+    it("a game with gamepad functions gets no pointer", function()
+        game({}, function() love.gamepadpressed = function() end; m.getPosition(); eq(events(CROSS, 1), ""); ok(not m.isDown(1)) end)
+        game({}, function() love.joystick.getJoysticks(); m.getPosition(); eq(events(CROSS, 1), "") end)
+    end)
+    it("cross and R are the left button, circle and L the right one", function()
+        game({}, function()
+            love.mousepressed = function() end; m.setPosition(10, 20); events(0)
+            eq(events(CROSS), "pressed:10,20,1,false,1"); ok(m.isDown(1)); ok(not m.isDown(2)); ok(m.isDown(2, 1)); ok(m.isDown({ 2, 1 }))
+            eq(events(CROSS + R), ""); eq(events(R), ""); ok(m.isDown(1)); eq(events(0), "released:10,20,1,false,1"); ok(not m.isDown(1))
+            eq(events(CIRCLE), "pressed:10,20,2,false,1"); eq(events(CIRCLE + SQUARE), "keypressed:z"); ok(m.isDown(2))
+        end)
+    end)
+    it("clicks at one place in half a second are counted", function()
+        game({}, function()
+            love.mousepressed = function() end; m.setPosition(10, 20); events(0)
+            events(CROSS); events(0); eq(events(CROSS), "pressed:10,20,1,false,2"); eq(events(0), "released:10,20,1,false,2")
+            now = now + 1; m.setPosition(10, 20); eq(events(CROSS), "pressed:10,20,1,false,1"); events(0)
+            m.setPosition(50, 20); events(0); eq(events(CROSS), "pressed:50,20,1,false,1"); eq(events(CROSS + L), "pressed:50,20,2,false,1")
+        end)
+    end)
+    it("after the d-pad cross and circle are keys, until the stick moves", function()
+        game({}, function()
+            love.mousepressed = function() end; love.keypressed = function() end; m.setPosition(10, 20); events(0)
+            eq(events(RIGHT), "keypressed:right"); eq(events(0), "keyreleased:right"); eq(events(CROSS), "keypressed:space"); eq(events(0), "keyreleased:space")
+            eq(events(R), "pressed:10,20,1,false,1"); eq(events(0), "released:10,20,1,false,1")
+            eq(events(0, 1), "moved:15,20,5,0"); eq(events(CROSS), "pressed:15,20,1,false,1")
+        end)
+    end)
+    it("lv1luaconf.keys names mouse buttons and the wheel", function()
+        game({ keys = { a = "space", y = "mouse3", leftshoulder = "wheelup", rightshoulder = "wheeldown" } }, function()
+            love.mousepressed = function() end; m.setPosition(1, 2); events(0)
+            eq(events(CROSS), "keypressed:space"); eq(events(0), "keyreleased:space"); eq(events(0x1000), "pressed:1,2,3,false,1"); ok(m.isDown(3)); events(0)
+            eq(events(L), "wheel:0,1"); eq(events(0), ""); eq(events(R), "wheel:0,-1"); eq(events(0), "")
+        end)
+    end)
+    it("setPosition moves the pointer and says so", function()
+        game({ pointer = true }, function()
+            m.setPosition(10, 20); love.event.clear(); m.setPosition(15.7, 18.2); eq(m.getX(), 15); eq(m.getY(), 18); eq(events(0), "moved:15,18,0,0")
+            m.setX(15); eq(events(0), ""); m.setY(9999); eq(m.getY(), 271); ok(not pcall(m.setPosition, 1))
+        end)
+    end)
+    it("relative mode goes on at the edge of the window", function()
+        game({ pointer = true }, function()
+            m.setPosition(10, 20); events(0); m.setRelativeMode(true)
+            eq(events(0, 1), "moved:15,20,5,0"); m.setPosition(479, 20); events(0); events(0, 1); eq(events(0, 1), "moved:479,20,36,0")
+        end)
+    end)
+    it("a library that defines every callback does not make a gamepad game", function()
+        local defined, before = {}, {}
+        for name in pairs(love.handlers) do defined[#defined + 1] = name; before[name] = love[name] end
+        ok(#defined >= 30, "love.handlers has " .. #defined .. " names")
+        local fine, err = pcall(game, {}, function()
+            for _, name in ipairs(defined) do love[name] = function() end end
+            m.setPosition(240, 136); ok(not lv1lua.pointer.active()); eq(events(CROSS, 1), "keypressed:space keypressed:right"); events(0)
+            eq(events(0x1000), "keypressed:c"); events(0); m.getPosition(); eq(events(CROSS), "pressed:240,136,1,false,1")
+        end)
+        for _, name in ipairs(defined) do love[name] = before[name] end
+        if not fine then error(err, 0) end
+    end)
+    if not N.PICTURES then it("the cursor is drawn for a game with a pointer, unless hidden", function()   -- the engine draws without native.draw
+        local function drawn() N.reset(); love.graphics.present(); return N.count("draw") end
+        game({ pointer = true }, function()
+            drawn(); eq(drawn(), 1); m.setVisible(false); eq(drawn(), 0); m.setVisible(true); m.setRelativeMode(true); eq(drawn(), 0); m.setRelativeMode(false)
+            love.keypressed = function() end; events(R); events(RIGHT); events(0); eq(drawn(), 1); now = now + 4; eq(drawn(), 0); events(R); eq(drawn(), 1); events(0)
+        end)
+        game({}, function() eq(drawn(), 0) end)
+    end) end
+    it("the cursor leaves the drawing state as it was", function()
+        local g = love.graphics
+        game({ pointer = true }, function()
+            g.setColor(0.25, 0.5, 0.75, 0.5); g.setBlendMode("add"); g.setScissor(1, 2, 3, 4); g.present()
+            local r, gg, b, a = g.getColor(); eq(r .. " " .. gg .. " " .. b .. " " .. a, "0.25 0.5 0.75 0.5"); eq((g.getBlendMode()), "add"); eq(select(4, g.getScissor()), 4)
+            g.reset()
+        end)
+    end)
+    it("newCursor takes a picture and its hot spot", function()
+        local cursor = m.newCursor(love.image.newImageData(4, 4), 1, 2); eq(cursor:type(), "Cursor"); eq(cursor:getType(), "image"); ok(m.isCursorSupported())
+        ok(not pcall(m.newCursor, "no such file.png"))
+    end)
+    if not N.PICTURES then return end
+    it("the cursor has its own size in every window, over everything else", function()
+        local g = love.graphics
+        local function pixels()
+            g.setScissor(); g.present(); g.clear(0, 0, 1, 1); g.setScissor(0, 0, 5, 5); g.present()
+            local px, pw = N.screen_rgba()
+            return function(x, y) local i = (y * pw + x) * 4; local r, gg, b = px:byte(i + 1, i + 3); return (r > 200 and "r" or "") .. (gg > 200 and "g" or "") .. (b > 200 and "b" or "") end
+        end
+        game({ pointer = true }, function()
+            m.setPosition(100, 50); local at = pixels()
+            eq(at(100, 50), ""); eq(at(102, 55), "rgb"); eq(at(99, 50), "b"); eq(at(103, 50), "b"); eq(at(100, 60), "")
+            local red = love.image.newImageData(4, 4); red:mapPixel(function() return 1, 0, 0, 1 end)
+            m.setCursor(m.newCursor(red, 2, 2)); at = pixels(); eq(at(98, 48), "r"); eq(at(101, 51), "r"); eq(at(102, 52), "b"); eq(at(97, 48), "b"); g.setScissor()
+        end)
+        game({ pointer = true }, function()
+            local red = love.image.newImageData(4, 4); red:mapPixel(function() return 1, 0, 0, 1 end)
+            m.setPosition(100, 50); m.setCursor(m.newCursor(red)); local at = pixels(); eq(at(101, 51), "r"); eq(at(106, 56), "r"); eq(at(110, 60), "b"); g.setScissor()
+        end, 960, 544)
+    end)
+end)
+
 describe("window", function()
     local g, w = love.graphics, love.window
     local function events()

@@ -96,7 +96,7 @@ LOVE-WrapLua/
                       imagedraw.lua (draw for both), audio (2 channels), keyboard (+OSK),
                       timer, whileloop (draw/update/controls + touch), event, touch/mouse (Vita)
   PSPNative/          native PSP backend, Lua side: love_psp.lua (the `love.*` layer over the C module
-                      `native`), boot.lua, images.lua (newImage, mipmaps, compressed images), fonts.lua (BMFont files, love.font), window.lua (love.window, a window larger or smaller than the screen), keys.lua (the pad as a keyboard), classes.lua (io, debug.getregistry), psp_ffi.lua (ffi shim for LuaJIT-style games)
+                      `native`), boot.lua, images.lua (newImage, mipmaps, compressed images), fonts.lua (BMFont files, love.font), window.lua (love.window, a window larger or smaller than the screen), keys.lua (the pad as a keyboard), pointer.lua (the stick as a mouse, and its cursor), classes.lua (io, debug.getregistry), psp_ffi.lua (ffi shim for LuaJIT-style games)
   lpp-vita/, PS3/     graphics.lua + graphics/{state,image,draw,font,text,primitives,info},
                       audio, keyboard, timer, whileloop, event
   3DS/                same, plus graphics/scissor.lua, text (deferred CPU print), fileio.lua

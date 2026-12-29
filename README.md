@@ -153,7 +153,7 @@ that backend, so calling it errors.
 | love.audio | partial | partial | partial | partial | partial | shared Source (`core/audio.lua`, LÖVE 11 play/pause semantics); 2 simultaneous voices on OneLua/PSP, 1 background voice on PS3 (the last stream played holds it), WAV/OGG/AIFF without volume on 3DS; position and pitch are timed in software, `seek` moves the reported position only |
 | love.keyboard | full | full | full | full | full | edge-triggered press/release, optional key repeat, `isDown(k1, k2, ...)` |
 | love.joystick | full | full | full | full | full | one virtual gamepad: axes, buttons and the d-pad hat are filled every frame |
-| love.touch / love.mouse | full | none | none | none | none | Vita front touchscreen, OneLua only; every touch and mouse callback fires, and the first finger is mouse button 1 |
+| love.touch / love.mouse | full | none | none | none | none | Vita front touchscreen, OneLua only; every touch and mouse callback fires, and the first finger is mouse button 1. On the native PSP backend the stick is the mouse, see [Input model](#input-model) |
 | love.filesystem | full | full | full | full | full | `mount`/`unmount` directories only; `modtime` is 0 except on the native PSP; 3DS goes through `System.openFile` (lpp-3ds replaces `io`) |
 | love.math | full | full | full | full | full | own RNG, Perlin 1D to 4D, 2D affine transforms, triangulate |
 | love.data | full | full | full | full | full | real hash and deflate/zlib; `pack`/`unpack` need Lua 5.3 |
@@ -259,7 +259,7 @@ A practical checklist, roughly in the order things bite:
    renders white-clipped or wrong. Convert, or call
    `love.math.colorFromBytes(r, g, b)`.
 2. **Drop desktop-only input.** Keyboard and mouse do not exist on these consoles
-   (except the Vita front touchscreen on OneLua). Route everything through
+   (except the Vita front touchscreen on OneLua, and on the native PSP backend, where the pad plays both). Route everything through
    `love.keypressed` / `love.gamepadpressed` and the single virtual joystick, see
    [Input model](#input-model).
 3. **Resize to the console.** PSP is 480x272, PS3 is 720x480, Vita is 960x544,
@@ -303,6 +303,7 @@ Define it before the wrapper boots, at the top of `game/main.lua`.
 | `rotatesnap` | number (degrees) | `0` (off) | OneLua only (Vita and PSP): a draw turned by less than this angle is drawn upright, which skips the pivot and the clip of a rotated blit. Changes pixels slightly; for games that tilt idle sprites by a fraction of a degree |
 | `frameskip` | number | `0` (off) | Most `love.draw` calls the main loop may skip in a row while `love.update` is behind (a frame that ran two or more update slices). Off by default: every frame draws. Ignored with `updaterate = "variable"` |
 | `window` | `{ width, height }`, `false` | off | Native PSP backend only, set in `conf.lua`: the size of the window, see [Window size](#window-size-native-psp-backend) |
+| `pointer` | `true`, `false`, `{ speed = n }` | automatic | Native PSP backend only: the stick as a mouse, see [Input model](#input-model) |
 | `lowmemory` | number | off | Lua heap size in KB. `love.lowmemory` is called once when the heap grows past it, and again after it has fallen under 90% of it; a game with no handler gets a full garbage collection |
 | `maxframeskip` | number | `5` | Most update slices one frame may run, so a long stall (loading, sleep and resume) cannot queue hundreds of catch-up updates |
 
@@ -390,6 +391,29 @@ lv1luaconf = { keys = { a = "return", x = { "z", "j" }, y = "textinput", back = 
 The first key of a button goes to `keypressed`, `isDown` answers for all of them, and `"textinput"` opens the console's on-screen
 keyboard. `love.keyboard.setTextInput(true)` opens it too. The game waits while the player writes; every letter then arrives as a
 `love.textinput`.
+
+**The stick as a mouse.** A game that defines `love.mousepressed`, `love.mousereleased` or `love.mousemoved`, or calls
+`love.mouse.getPosition`, `getX`, `getY` or `isDown`, and does not use the gamepad, gets a pointer:
+
+| Control | Mouse |
+|---|---|
+| stick | moves it, slowly when tilted a little; it no longer sends the arrows |
+| R, L | left and right button |
+| cross, circle | left and right button too. After the d-pad was used they are `space` and `x`, until the stick moves again |
+
+The cursor is drawn on top of the frame until the game calls `love.mouse.setVisible(false)`, and leaves the screen three seconds after the last
+movement or click while the player uses the d-pad. `love.mouse.newCursor` and `setCursor` change its picture; the system cursors all look like the arrow.
+
+`lv1luaconf.pointer` decides instead of the wrapper, and `lv1luaconf.keys` also takes `"mouse1"` to `"mouse5"`, `"wheelup"` and `"wheeldown"`:
+
+```lua
+lv1luaconf = { pointer = true }                     -- always, false for never
+lv1luaconf = { pointer = { speed = 500 },           -- pixels of the screen a second, 340 unless set
+               keys = { leftshoulder = "wheelup", rightshoulder = "wheeldown", a = "space", x = "mouse1" } }
+```
+
+A game whose library defines every callback (`Gamestate.registerEvents()` of hump) shows neither that it uses the gamepad nor that it uses the
+mouse: it gets keys, and a pointer once it calls one of the `love.mouse` functions above or sets `lv1luaconf.pointer`.
 
 ---
 

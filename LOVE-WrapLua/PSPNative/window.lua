@@ -9,6 +9,7 @@ local CFG = PSP_CONFIG
 local SCREEN_W, SCREEN_H = 480, 272
 
 local width, height, scale = SCREEN_W, SCREEN_H, 1
+lv1lua.windowScale = scale
 local DEFAULTS = {
     fullscreen = false, fullscreentype = "desktop", vsync = 1, msaa = 0, resizable = false, borderless = false, centered = true, display = 1,
     minwidth = 1, minheight = 1, highdpi = false, refreshrate = 60, x = 0, y = 0,
@@ -27,6 +28,7 @@ end
 local function apply(known_w, known_h)
     width, height = size_for(asked_w, asked_h)
     scale = N.window(width, height)
+    lv1lua.windowScale = scale
     if known_w > 0 and known_h > 0 and (known_w ~= width or known_h ~= height) then love.event.push("resize", width, height) end
 end
 local function read_flags(settings, base)

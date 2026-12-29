@@ -96,7 +96,7 @@ LOVE-WrapLua/
                       imagedraw.lua (draw for both), audio (2 channels), keyboard (+OSK),
                       timer, whileloop (draw/update/controls + touch), event, touch/mouse (Vita)
   PSPNative/          native PSP backend, Lua side: love_psp.lua (the `love.*` layer over the C module
-                      `native`), boot.lua, images.lua (newImage, mipmaps, compressed images), fonts.lua (BMFont files, love.font), keys.lua (the pad as a keyboard), classes.lua (io, debug.getregistry), psp_ffi.lua (ffi shim for LuaJIT-style games)
+                      `native`), boot.lua, images.lua (newImage, mipmaps, compressed images), fonts.lua (BMFont files, love.font), window.lua (love.window, a window larger or smaller than the screen), keys.lua (the pad as a keyboard), classes.lua (io, debug.getregistry), psp_ffi.lua (ffi shim for LuaJIT-style games)
   lpp-vita/, PS3/     graphics.lua + graphics/{state,image,draw,font,text,primitives,info},
                       audio, keyboard, timer, whileloop, event
   3DS/                same, plus graphics/scissor.lua, text (deferred CPU print), fileio.lua
@@ -314,7 +314,8 @@ assertions run on PUC Lua only: LuaJIT counts trace memory in `collectgarbage("c
 
 | Feature | Status |
 |---|---|
-| Canvas | Real on the native PSP backend, up to 960 KB each (about 640x360), as many as RAM holds. Elsewhere a stub: `renderTo(fn)` draws to the screen, drawing the Canvas does nothing (`canvas=false`) |
+| Window | On the native PSP backend a game gets the window size it asks for, drawn to fit the screen (`native.window`; the matrix stack stays in the game's units, `eng_matrix()` gives pixels). Elsewhere it is the screen |
+| Canvas | Real on the native PSP backend, up to 960 KB each (about 640x360; in a window larger than the screen a canvas has fewer pixels than units), as many as RAM holds. Elsewhere a stub: `renderTo(fn)` draws to the screen, drawing the Canvas does nothing (`canvas=false`) |
 | love.physics | Native PSP backend only, as LÖVE 11.5 has it; `nil` elsewhere |
 | Shader / Mesh | Shader is a stub everywhere. Mesh keeps its data everywhere and is drawn only on the native PSP backend, through `native.draw_mesh` (position, texture coordinates, colour; single-tile textures) |
 | Rotation in the stack | Turns what is drawn, not later positions |

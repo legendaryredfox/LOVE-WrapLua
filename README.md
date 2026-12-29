@@ -159,7 +159,7 @@ that backend, so calling it errors.
 | love.data | full | full | full | full | full | real hash and deflate/zlib; `pack`/`unpack` need Lua 5.3 |
 | love.physics | none | none | none | none | none | the native PSP backend has all of it: LÖVE 11.5's module and its Box2D are part of the engine |
 | love.timer | full | full | full | full | full | Fixed-timestep updates (`lv1luaconf.updaterate`); PS3 has no timer, so its frame time is assumed and `getTime` is the frame clock |
-| love.window | partial | partial | partial | partial | partial | always fullscreen, `setMode` is a no-op |
+| love.window | partial | partial | partial | partial | partial | always fullscreen; only the native PSP backend has windows of other sizes, see [Window size](#window-size-native-psp-backend) |
 | love.system | full | full | full | full | full | `getOS()` returns `"LOVE-WrapLua"`; battery is native on lpp-vita and 3DS (in steps of 20%), `nobattery` on PS3, `unknown` on OneLua; clipboard is process-local |
 | love.thread | partial | partial | partial | partial | partial | cooperative coroutine threads, resumed once per frame; errors reach `getError` and `love.threaderror` |
 | love.event | full | full | full | full | full | `quit` flushes open save handles first; `love.quit` returning true cancels it |
@@ -302,6 +302,7 @@ Define it before the wrapper boots, at the top of `game/main.lua`.
 | `updaterate` | number, or `"variable"` | `60` | Fixed updates per second. `love.update` gets exactly `1/updaterate` as `dt`, whatever the frame took. `"variable"` restores desktop LÖVE's one-update-per-frame with the measured `dt` |
 | `rotatesnap` | number (degrees) | `0` (off) | OneLua only (Vita and PSP): a draw turned by less than this angle is drawn upright, which skips the pivot and the clip of a rotated blit. Changes pixels slightly; for games that tilt idle sprites by a fraction of a degree |
 | `frameskip` | number | `0` (off) | Most `love.draw` calls the main loop may skip in a row while `love.update` is behind (a frame that ran two or more update slices). Off by default: every frame draws. Ignored with `updaterate = "variable"` |
+| `window` | `{ width, height }`, `false` | off | Native PSP backend only, set in `conf.lua`: the size of the window, see [Window size](#window-size-native-psp-backend) |
 | `lowmemory` | number | off | Lua heap size in KB. `love.lowmemory` is called once when the heap grows past it, and again after it has fallen under 90% of it; a game with no handler gets a full garbage collection |
 | `maxframeskip` | number | `5` | Most update slices one frame may run, so a long stall (loading, sleep and resume) cannot queue hundreds of catch-up updates |
 
@@ -322,8 +323,33 @@ accepted.
 
 A normal LÖVE `conf.lua` is loaded and `love.conf(t)` is called when it is
 defined. The wrapper uses `t.identity` (save directory name on the Vita and 3DS,
-defaults to `"LOVE-WrapLua"`) and `t.window.title`. Window size and flags are ignored: consoles are always
+defaults to `"LOVE-WrapLua"`) and `t.window.title`. Window size and flags are ignored, except by the native PSP backend: consoles are always
 fullscreen at their native resolution.
+
+### Window size (native PSP backend)
+
+The screen has 480x272 pixels. A game that asks for another size, with `t.window.width` and `t.window.height` or with
+`love.window.setMode`, gets a window of that size: `love.graphics.getDimensions`, places, the scissor, canvases and screenshots are all in
+its units. It is drawn as large as it fits on the screen, with black bars where the shape differs. A smaller window is enlarged by a whole number
+(240x136 twice), or stays as it is.
+
+| The game asks for | It gets |
+|---|---|
+| no size | 480x272 |
+| 1280x720 | 1280x720, 0.375 pixels to a unit |
+| 1280x720 and `resizable`, or `fullscreen` of the `"desktop"` type | 480x272, and a `love.resize(480, 272)` |
+| the same with a `minwidth` or `minheight` larger than the screen | 1280x720 |
+
+Text and shapes are drawn at the size they have on the screen, but a letter of 12 units in a window of 1280x720 is 4 pixels high: use at least 24
+there. A canvas gets no more pixels than the screen needs, so one of the size of the window always fits in the video memory; one smaller
+than the screen keeps a pixel for each unit.
+
+`lv1luaconf.window`, set at the top of `conf.lua`, comes before what the game asks for:
+
+```lua
+lv1luaconf = { window = { 800, 600 } }   -- for a game without conf.lua that counts on LÖVE's own 800x600
+lv1luaconf = { window = false }          -- always 480x272
+```
 
 ---
 

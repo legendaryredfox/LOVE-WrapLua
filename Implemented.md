@@ -275,6 +275,10 @@ Every function exists. The window is always fullscreen at the console's
 resolution, so `setMode` and `setFullscreen` change nothing and `getMode`
 reports the fixed mode.
 
+The native PSP backend gives a game the window size it asks for, in `conf.lua` or with `setMode`, `updateMode` and `setFullscreen`, and draws it to
+fit the screen (see "Window size" in `README.md`). A window that is `resizable` or fills the desktop is 480x272, and `love.resize` tells the game.
+`getDPIScale` is always 1. An ImageData of the screen or of a canvas has a pixel for each unit, repeated where the screen has fewer.
+
 ---
 
 ## love.joystick

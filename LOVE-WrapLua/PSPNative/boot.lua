@@ -78,6 +78,7 @@ native.begin_frame()
 local function crash(msg)
     if PSP_LINES then PSP_LOG("LAST LINES:\n" .. PSP_LINES()) end
     PSP_LOG("FATAL: " .. tostring(msg) .. string.format("  [lua %dKB, free %dKB, largest block %dKB, tex %dKB]", collectgarbage("count"), native.mem() / 1024, select(2, native.mem()) / 1024, (native.tex_mem and native.tex_mem() or 0) / 1024))
+    native.window()
     local lines = {}
     for l in tostring(msg):gmatch("[^\n]+") do lines[#lines + 1] = l end
     local ok, font = pcall(love.graphics.newFont, 12)
@@ -122,7 +123,7 @@ local ok, err = xpcall(function()
         conf()
         local t = { window = {}, modules = {}, audio = {}, version = "11.5", identity = nil }
         if love.conf then love.conf(t) end
-        if t.window and t.window.title then love.window.setTitle(t.window.title) end
+        lv1lua.openWindow(t.window)
     end
     local main = assert(loadfile("game/main.lua"))
     PSP_LOG("conf ok; running main.lua"); local default_run = love.run

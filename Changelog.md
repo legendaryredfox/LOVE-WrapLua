@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### 2026-12-28, windows larger than the screen
+
+Native PSP backend:
+
+- **A game gets the window size it asks for**, in `conf.lua` or with `love.window.setMode`, drawn to fit the screen. Games laid out for 1280x720 or
+  800x600 were cut off at 480x272. Text and shapes are drawn at the size they have on the screen. A smaller window is enlarged by a whole number.
+- A window that is `resizable` or fills the desktop stays 480x272, and `love.resize` now tells the game. `lv1luaconf.window` sets the size, or `false` turns this off.
+- `love.window.getMode`, `getFullscreen` and `getVSync` answer with what the game set. `setMode` without a size raises an error, as in LÖVE.
+- A canvas of the size of a large window has only the pixels the screen needs, so it fits in the video memory.
+- Lines and points thinner than a pixel are drawn one pixel wide instead of vanishing between two.
+
 ### 2026-12-28, keyboard games
 
 Native PSP backend, found by running games written for the desktop:

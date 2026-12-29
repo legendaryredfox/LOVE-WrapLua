@@ -76,12 +76,13 @@ local function listed(dir)
     end
     return names
 end
+local open = io.open   -- not the one of classes.lua, which also looks in the game folder
 lv1lua.fileio = {
     open = function(path, mode)
         if mode ~= "rb" then note_case(path) end
-        local f, err = io.open(path, mode)
+        local f, err = open(path, mode)
         -- the emulator host FS cannot append to a missing file
-        if not f and mode == "ab" then f, err = io.open(path, "wb") end
+        if not f and mode == "ab" then f, err = open(path, "wb") end
         return f, err
     end,
     loadfile = loadfile,
@@ -678,6 +679,7 @@ function g.present()
     if N.exit_wanted() then finish_writes() end
     N.end_frame(true)
     if screenshots[1] then flushScreenshots() end
+    if lv1lua.padkeys.text then lv1lua.padkeys.text() end
     N.begin_frame()
     N.reset_stack()
     current_canvas, current_stencil = nil, nil
@@ -1076,6 +1078,7 @@ btn_event = function(name, down)
         jstate.hats[1] = hat == "" and "c" or hat
     end
     event.push(down and "gamepadpressed" or "gamepadreleased", joy, name)
+    lv1lua.padkeys.button(name, down)
 end
 local function axis_event(name, v)
     v = floor(v * 20 + 0.5) / 20
@@ -1083,6 +1086,7 @@ local function axis_event(name, v)
     if gp.axes[name] ~= v then
         gp.axes[name] = v; jstate.axes[name == "leftx" and 1 or 2] = v
         event.push("gamepadaxis", joy, name, v)
+        lv1lua.padkeys.stick(name, v)
     end
 end
 local sent_added = false
@@ -1096,6 +1100,7 @@ function event.pump()
     end
     prev_mask = mask
     axis_event("leftx", lx); axis_event("lefty", ly)
+    lv1lua.padkeys.repeats()
     if autoplay_co and coroutine.status(autoplay_co) ~= "dead" then
         local ok, err = coroutine.resume(autoplay_co)
         if not ok then PSP_LOG("autoplay error: " .. tostring(err)); autoplay_co = nil end

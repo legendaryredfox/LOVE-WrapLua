@@ -341,6 +341,30 @@ fullscreen at their native resolution.
   use `:isGamepadDown(...)`, `:getGamepadAxis(...)`, `:getAxis(n)`, `:getHat(n)`.
 - `keyconf` picks the physical to logical layout, see [Configuration](#configuration).
 
+### The native PSP backend
+
+The pad sends LÖVE's gamepad events, as on a desktop. A game that knows only the keyboard (it defines no gamepad or joystick
+callback and never asks for the joysticks) gets keys instead, in `love.keypressed`, `love.keyreleased` and `love.keyboard.isDown`:
+
+| Button | Key | Button | Key |
+|---|---|---|---|
+| d-pad, stick | arrows (`isDown` also answers for `w`, `a`, `s`, `d`) | L | `lshift` |
+| cross | `space` | R | `lctrl` |
+| circle | `x` | Start | `return` |
+| square | `z` | Select | `escape` |
+| triangle | `c`; in a game with `love.textinput`, the on-screen keyboard | | |
+
+`lv1luaconf.keys`, set in `conf.lua` or `main.lua`, changes the buttons it names, by their gamepad names. With it the game gets keys
+even if it uses the gamepad; `keys = false` turns them off:
+
+```lua
+lv1luaconf = { keys = { a = "return", x = { "z", "j" }, y = "textinput", back = false } }
+```
+
+The first key of a button goes to `keypressed`, `isDown` answers for all of them, and `"textinput"` opens the console's on-screen
+keyboard. `love.keyboard.setTextInput(true)` opens it too. The game waits while the player writes; every letter then arrives as a
+`love.textinput`.
+
 ---
 
 ## Running the tests

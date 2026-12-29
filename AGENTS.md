@@ -68,6 +68,7 @@ native/               C engine for the native PSP backend (src/, Makefile, Lua 5
                       src/audio.c: the mixer thread, over mp3.c (decoder), mix.c (loops, filter), place.c (how loud in each ear); src/sound.c: love.sound.
                       src/pixels.c: the pixels of an ImageData. src/dxt.c: the blocks of compressed images. src/quant.c: 256 colours for a mipmap. src/noise.c: love.math.noise. src/mathobj.c: hot methods of Transform. src/luafield.h: table fields without the API.
                       src/particles.c: the particles of a ParticleSystem (settings stay in core/particles.lua).
+                      src/osk.c: the on-screen keyboard of the console.
                       src/zip.c: love.data.compress and decompress, all four formats.
                       src/physics/: the LÖVE core that LÖVE 11.5's physics module needs (love.h, love.cpp). The module and Box2D are
                       third_party/love-physics-11.5 (tarball + patch): change them through the patch only.
@@ -95,7 +96,7 @@ LOVE-WrapLua/
                       imagedraw.lua (draw for both), audio (2 channels), keyboard (+OSK),
                       timer, whileloop (draw/update/controls + touch), event, touch/mouse (Vita)
   PSPNative/          native PSP backend, Lua side: love_psp.lua (the `love.*` layer over the C module
-                      `native`), boot.lua, images.lua (newImage, mipmaps, compressed images), fonts.lua (BMFont files, love.font), psp_ffi.lua (ffi shim for LuaJIT-style games)
+                      `native`), boot.lua, images.lua (newImage, mipmaps, compressed images), fonts.lua (BMFont files, love.font), keys.lua (the pad as a keyboard), classes.lua (io, debug.getregistry), psp_ffi.lua (ffi shim for LuaJIT-style games)
   lpp-vita/, PS3/     graphics.lua + graphics/{state,image,draw,font,text,primitives,info},
                       audio, keyboard, timer, whileloop, event
   3DS/                same, plus graphics/scissor.lua, text (deferred CPU print), fileio.lua

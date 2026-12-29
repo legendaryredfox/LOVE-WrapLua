@@ -402,6 +402,109 @@ describe("timer/event/input", function()
     it("joystick present", function() eq(#love.joystick.getJoysticks(), 1) end)
 end)
 
+describe("the pad as a keyboard", function()
+    local CROSS, START, UP, RIGHT = 0x4000, 0x8, 0x10, 0x20
+    -- runs fn as a game that has never asked for a joystick; `keys` is lv1luaconf.keys
+    local function game(keys, fn)
+        local conf, asked = lv1luaconf, lv1lua.padkeys.asked
+        lv1luaconf, lv1lua.padkeys.asked = { keys = keys }, false
+        N.mask, N.lx, N.ly = 0, 0, 0; love.event.pump(); love.event.clear()
+        local fine, err = pcall(fn)
+        N.mask, N.lx, N.ly = 0, 0, 0; love.event.pump(); love.event.clear()
+        love.keyboard.setKeyRepeat(false); love.gamepadpressed = nil
+        lv1luaconf, lv1lua.padkeys.asked = conf, asked
+        if not fine then error(err, 0) end
+    end
+    local function keys(mask, lx, ly)
+        N.mask, N.lx, N.ly = mask, lx or 0, ly or 0; love.event.pump()
+        local out = {}
+        for n, key, code, rep in love.event.poll() do
+            if n:find("^key") then eq(key, code); out[#out + 1] = n:sub(4) .. ":" .. key .. (rep and ":repeat" or "") end
+        end
+        return table.concat(out, " ")
+    end
+    it("buttons are keys for a game that does not use a gamepad", function()
+        game(nil, function()
+            eq(keys(CROSS), "pressed:space"); eq(keys(CROSS), ""); ok(love.keyboard.isDown("space")); ok(love.keyboard.isScancodeDown("space"))
+            ok(love.keyboard.isDown("q", "space")); ok(love.keyboard.isDown({ "q", "space" })); ok(not love.keyboard.isDown("q"))
+            eq(keys(CROSS + START), "pressed:return"); eq(keys(0), "released:return released:space"); ok(not love.keyboard.isDown("space"))
+        end)
+    end)
+    it("the d-pad is the arrows, and wasd for isDown", function()
+        game(nil, function()
+            eq(keys(UP), "pressed:up"); ok(love.keyboard.isDown("up")); ok(love.keyboard.isDown("w")); ok(not love.keyboard.isDown("s"))
+            eq(keys(0), "released:up"); ok(not love.keyboard.isDown("w"))
+        end)
+    end)
+    it("the stick is the arrows too, and one key held twice is one press", function()
+        game(nil, function()
+            eq(keys(0, 0.3), ""); eq(keys(0, 1), "pressed:right"); eq(keys(RIGHT, 1), ""); eq(keys(RIGHT, 0), "")
+            ok(love.keyboard.isDown("right")); eq(keys(0), "released:right")
+            eq(keys(0, -1), "pressed:left"); eq(keys(0, 1), "released:left pressed:right"); eq(keys(0, 1, -1), "pressed:up")
+        end)
+    end)
+    it("a game with gamepad functions gets no keys", function()
+        game(nil, function() love.gamepadpressed = function() end; eq(keys(CROSS), ""); ok(not love.keyboard.isDown("space")) end)
+        game(nil, function() love.joystick.getJoysticks(); eq(keys(CROSS), "") end)
+        game(nil, function() love.joystick.getJoystickCount(); eq(keys(CROSS), "") end)
+    end)
+    it("lv1luaconf.keys chooses the keys, or none", function()
+        game({ a = "z", start = false, x = { "lshift", "k" } }, function()
+            love.gamepadpressed = function() end
+            eq(keys(CROSS), "pressed:z"); eq(keys(CROSS + START), ""); eq(keys(0x8000), "released:z pressed:lshift"); ok(love.keyboard.isDown("k"))
+            eq(keys(UP), "pressed:up released:lshift")
+        end)
+        game(false, function() eq(keys(CROSS), "") end)
+    end)
+    it("a button can open the on-screen keyboard", function()
+        game({ y = "textinput" }, function() eq(keys(0x1000), ""); ok(lv1lua.padkeys.text); love.keyboard.setTextInput(false); ok(not lv1lua.padkeys.text) end)
+    end)
+    it("the last key held repeats when the game asks for it", function()
+        game(nil, function()
+            local real, now = love.timer.getTime, 100
+            lv1lua.padkeys.clock = function() return now end
+            local fine, err = pcall(function()
+                eq(keys(UP), "pressed:up"); now = 101; eq(keys(UP), "")
+                love.keyboard.setKeyRepeat(true)
+                eq(keys(UP + CROSS), "pressed:space"); now = 101.3; eq(keys(UP + CROSS), ""); now = 101.45; eq(keys(UP + CROSS), "pressed:space:repeat")
+                now = 101.47; eq(keys(UP + CROSS), ""); now = 101.51; eq(keys(UP + CROSS), "pressed:space:repeat")
+                eq(keys(UP), "released:space"); now = 103; eq(keys(UP), "")
+            end)
+            lv1lua.padkeys.clock = real
+            if not fine then error(err, 0) end
+        end)
+    end)
+end)
+
+describe("writing on the on-screen keyboard", function()
+    -- presents a frame with a keyboard that answers `answer`; returns the letters the game gets and what the keyboard was opened with
+    local function written(answer)
+        local real, opened = N.osk, nil
+        N.osk = function(...) opened = { ... }; return answer end
+        love.event.clear()
+        local fine, err = pcall(love.graphics.present)
+        N.osk = real
+        if not fine then error(err, 0) end
+        local letters = {}
+        for n, letter in love.event.poll() do if n == "textinput" then letters[#letters + 1] = letter end end
+        return table.concat(letters, "|"), opened
+    end
+    it("setTextInput opens it after the frame, and every letter is a textinput", function()
+        love.keyboard.setTextInput(true); ok(love.keyboard.hasTextInput())
+        local letters, opened = written("Ana\195\169")
+        eq(letters, "A|n|a|\195\169"); ok(opened); ok(not love.keyboard.hasTextInput())
+        letters, opened = written("x"); eq(letters, ""); eq(opened, nil)
+    end)
+    it("nothing arrives when the player cancels or the game takes it back", function()
+        love.keyboard.setTextInput(true); eq((written(nil)), "")
+        love.keyboard.setTextInput(true); love.keyboard.setTextInput(false); local _, opened = written("a"); eq(opened, nil)
+    end)
+    it("takes a header, a text and a limit as on the other consoles", function()
+        love.keyboard.showTextInput({ header = "Name", text = "Bob", limit = 8 })
+        local _, opened = written("Bobby"); eq(opened[1], "Name"); eq(opened[2], "Bob"); eq(opened[3], 8)
+    end)
+end)
+
 describe("love.joystick from the shared module", function()
     local function pump(mask, lx, ly) N.mask, N.lx, N.ly = mask, lx, ly; love.event.pump(); love.event.clear() end
     local j = love.joystick.getJoysticks()[1]
@@ -1134,7 +1237,7 @@ describe("api added by extras.lua", function()
         local state, percent, seconds = love.system.getPowerInfo()
         ok(({ battery = true, charging = true, charged = true, nobattery = true })[state], state)
         ok(percent == nil or percent >= 0 and percent <= 100); ok(seconds == nil or seconds > 0)
-        love.system.vibrate(0.1); ok(not love.keyboard.hasScreenKeyboard())
+        love.system.vibrate(0.1); ok(love.keyboard.hasScreenKeyboard())
     end)
     it("getStats and the image/canvas format tables exist", function()
         ok(type(g.getStats().texturememory) == "number"); ok(g.getImageFormats().normal); ok(g.getCanvasFormats().normal)
@@ -1780,6 +1883,35 @@ describe("math.randomseed with fractional seeds", function()
         local a = pick(42); math.randomseed(42); eq(math.random(1000000), a)
     end)
     it("a negative fraction is accepted", function() ok(pcall(pick, -0.5)) end)
+end)
+
+describe("a game that goes around love", function()
+    it("io.open and io.lines find the files of the game", function()
+        local f = assert(io.open("hello.txt")); eq(f:read("*l"), "hi"); f:close()
+        for line in io.lines("hello.txt") do eq(line, "hi") end
+        local none, err = io.open("nope.txt"); eq(none, nil); eq(err, "nope.txt: No such file or directory")
+        ok(not pcall(io.lines, "nope.txt"))
+    end)
+    it("debug.getregistry has the classes of the objects", function()
+        local r = debug.getregistry()
+        local image = love.graphics.newImage("pic.png")
+        local objects = { Image = image, Quad = love.graphics.newQuad(0, 0, 1, 1, 2, 2), Font = love.graphics.getFont(),
+            ImageData = love.image.newImageData(2, 2), SpriteBatch = love.graphics.newSpriteBatch(image), ParticleSystem = love.graphics.newParticleSystem(image),
+            Canvas = love.graphics.newCanvas(8, 8), Mesh = love.graphics.newMesh(3), Text = love.graphics.newText(love.graphics.getFont(), "a"),
+            Shader = love.graphics.newShader(""), Transform = love.math.newTransform(), RandomGenerator = love.math.newRandomGenerator(),
+            BezierCurve = love.math.newBezierCurve(0, 0, 1, 1), Source = love.audio.newSource("tone.wav", "static"), SoundData = love.sound.newSoundData(8),
+            ByteData = love.data.newByteData(4), File = love.filesystem.newFile("hello.txt"), FileData = love.filesystem.newFileData("a", "b"),
+            Channel = love.thread.newChannel(), Thread = love.thread.newThread("return"), Joystick = love.joystick.getJoysticks()[1] }
+        for name, object in pairs(objects) do
+            local class = r[name]
+            ok(type(class) == "table", "no class " .. name)
+            class.addedByGame = function(self) return self == object end
+            local fine, found = pcall(object.addedByGame, object)
+            class.addedByGame = nil
+            ok(fine and found, name .. ": a method added to the class is not one of the object")
+            ok(type(class.type) == "function", name .. " has no type()")
+        end
+    end)
 end)
 
 describe("FPU traps", function()

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### 2026-12-28, keyboard games
+
+Native PSP backend, found by running games written for the desktop:
+
+- **Games that only use the keyboard can be played**: the pad sends keys to a game that does not use a gamepad. `lv1luaconf.keys` changes them.
+  `love.keyboard.isDown` always answered false before.
+- **The console's on-screen keyboard** writes text: `love.keyboard.setTextInput(true)`, or triangle in a keyboard game with `love.textinput`.
+- `io.open` and `io.lines` find the files of the game by the name they have in its folder.
+- `debug.getregistry()` has LÖVE's classes, for libraries that add methods to them.
+
 ### 2026-12-28, a faster interpreter
 
 Native PSP backend, measured in PPSSPP:

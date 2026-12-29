@@ -17,7 +17,7 @@ PHYS_OBJS = src/physics/love.o $(PHYS_VENDOR)
 PHYS_FLAGS = -std=gnu++17 -fno-math-errno -Isrc/physics -I$(PHYSDIR)
 LUADIR = third_party/lua-5.1.5/src
 LUA_SRCS = lapi lcode ldebug ldo ldump lfunc lgc llex lmem lobject lopcodes lparser lstate lstring ltable ltm lundump lvm lzio lauxlib lbaselib ldblib liolib lmathlib loslib ltablib lstrlib loadlib linit
-OBJS = src/main.o src/engine.o src/audio.o src/mix.o src/mp3.o src/place.o src/sound.o src/hash.o src/filejob.o src/sprite.o src/shapes.o src/particles.o src/zip.o src/text.o src/pixels.o src/dxt.o src/quant.o src/noise.o src/mathobj.o src/random.o src/slice.o src/gstate.o src/lbit.o src/numstr.o src/luaalloc.o src/idlegc.o $(PHYS_OBJS) $(GAME_OBJS) $(addprefix $(LUADIR)/,$(addsuffix .o,$(LUA_SRCS)))
+OBJS = src/main.o src/engine.o src/audio.o src/mix.o src/mp3.o src/place.o src/sound.o src/hash.o src/filejob.o src/sprite.o src/shapes.o src/particles.o src/zip.o src/text.o src/pixels.o src/dxt.o src/quant.o src/noise.o src/mathobj.o src/random.o src/slice.o src/gstate.o src/osk.o src/lbit.o src/numstr.o src/luaalloc.o src/idlegc.o $(PHYS_OBJS) $(GAME_OBJS) $(addprefix $(LUADIR)/,$(addsuffix .o,$(LUA_SRCS)))
 
 INCDIR = $(LUADIR)
 CFLAGS = $(OPT) -G0 -Wall -DLUA_ANSI $(LUAFLOAT) $(GAME_FLAGS) $(FPU_FLAGS)

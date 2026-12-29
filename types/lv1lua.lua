@@ -11,8 +11,17 @@
 ---@field maxframeskip? integer Most update slices one frame may run. Default 5.
 ---@field frameskip? integer Most love.draw calls skipped in a row while love.update is behind. Default 0.
 ---@field rotatesnap? number Degrees below which a turn is drawn upright.
+---@field keys? false|table<string, string|string[]|false> Native PSP backend: the keys of each pad button, by its gamepad name; "textinput" opens the on-screen keyboard. False for none.
 ---@field lowmemory? number Lua heap in KB past which love.lowmemory is called. Off by default.
 lv1luaconf = {}
+
+---@class lv1lua.PadKeys
+---@field asked boolean The game has asked for the joysticks, so it gets no keys.
+---@field clock fun(): number
+---@field button fun(name: string, on: boolean?) A button went down or up.
+---@field stick fun(axis: "leftx"|"lefty", value: number)
+---@field repeats fun() Called once per frame for key repeat.
+---@field text? fun() Set while the on-screen keyboard waits for the end of the frame, which opens it.
 
 ---@class lv1lua.Core
 ---@field step fun(elapsed: number): integer Called once per frame by a backend's whileloop; returns the update slices run.
@@ -100,6 +109,8 @@ lv1luaconf = {}
 ---@field dt number The fixed slice the current love.update was called with.
 ---@field frameDelta number The real frame time.
 ---@field keyset string[] Face and shoulder button names: circle, cross, triangle, square, L, R.
+---@field pad? love.Joystick Native PSP backend: the one joystick.
+---@field padkeys? lv1lua.PadKeys Native PSP backend: the pad as a keyboard.
 ---@field joystickState {axes: number[], buttons: boolean[], hats: string[]}
 ---@field current table Active graphics state: font, color, colorRGBA, bgcolor, canvas, blendMode.
 ---@field gfx lv1lua.Gfx

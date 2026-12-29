@@ -195,7 +195,7 @@ describe("graphics drawing", function()
         local depth = g.getStackDepth()
         g.push(); eq(g.getStackDepth(), depth + 1); g.translate(1, 2); g.pop(); eq(g.getStackDepth(), depth)
     end)
-    it("canvas/shader stubs do not crash", function()
+    it("a canvas and a shader that cannot be read do not crash", function()
         local c = g.newCanvas(10, 10); g.setCanvas(c); g.setCanvas()
         local s = g.newShader("x"); s:send("a", 1); g.setShader(s); g.setShader()
         g.draw(c, 0, 0)
@@ -1284,6 +1284,42 @@ describe("state", function() state_cases(it) end)
 
 describe("pictures", function()
     if N.PICTURES then picture_cases(it); canvas_cases(it) end   -- the mock draws nothing
+end)
+
+describe("shaders", function()
+    local g = love.graphics
+    shader_cases(it, not N.PICTURES and function(shader, t, c) return N.shader_run(shader._program, t[1], t[2], t[3], t[4], c[1], c[2], c[3], c[4]) end or nil)
+    it("a shader that cannot be drawn says why and changes nothing", function()
+        for code, why in pairs({
+            ["garbage"] = "'garbage' is no type",
+            ["vec4 effect(vec4 c, Image t, vec2 uv, vec2 s) { return vec4(uv, 0.0, 1.0); }"] = "depends on the position",
+            ["vec4 effect(vec4 c, Image t, vec2 uv, vec2 s) { return Texel(t, s / 100.0); }"] = "read from a computed place",
+            ["uniform float n; vec4 effect(vec4 c, Image t, vec2 uv, vec2 s) { for (float i = 0.0; i < n; i++) c.r += 0.1; return c; }"] = "a loop whose length is not known",
+            ["vec4 position(mat4 m, vec4 p) { return m * p; }"] = "there is no effect()",
+        }) do
+            local shader = g.newShader(code)
+            ok(shader:getWarnings():find(why, 1, true), shader:getWarnings())
+            g.setShader(shader); eq(g.getShader(), shader); g.setShader()
+        end
+        local shader = g.newShader("uniform float time; vec4 effect(vec4 c, Image t, vec2 uv, vec2 s) { return c * sin(time + uv.x); }")
+        ok(shader:hasUniform("time")); shader:send("time", 1); ok(not pcall(shader.send, shader, "tim", 1))
+    end)
+    it("a displaced picture is drawn in place", function()
+        local shader = g.newShader("uniform float time;\nvec4 effect(vec4 c, Image t, vec2 uv, vec2 s) {\nuv.x += sin(s.y + time) * 0.1; return Texel(t, uv) * c; }")
+        eq(shader:getWarnings(), "")
+    end)
+    it("the code can be a file, and come with a vertex shader", function()
+        love.filesystem.write("tint.glsl", "uniform float v; vec4 effect(vec4 c, Image t, vec2 uv, vec2 s) { return c * v; }")
+        local vertex = "uniform mat4 view; vec4 position(mat4 m, vec4 p) { return view * m * p; }"
+        for _, shader in ipairs({ g.newShader("tint.glsl"), g.newShader(vertex, "tint.glsl"), g.newShader("tint.glsl", vertex) }) do
+            eq(shader:getWarnings(), ""); shader:send("v", 0.5)
+        end
+        g.newShader(vertex, "tint.glsl"):send("view", { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 })
+        love.filesystem.write("tint.glsl", "")
+        local empty = g.newShader("tint.glsl")
+        empty:send("time", 1); eq(empty:hasUniform("time"), false); g.setShader(empty); g.setShader()
+        love.filesystem.remove("tint.glsl")
+    end)
 end)
 
 describe("objects", function()

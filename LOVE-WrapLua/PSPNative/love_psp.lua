@@ -384,12 +384,9 @@ function Quad:type() return "Quad" end
 function Quad:release() return true end
 function Quad:typeOf(t) return t == "Quad" or t == "Object" end
 
--- stubs for features the PSP lacks: shaders, canvas, video
+-- stubs for features the PSP lacks: video
 function Stub:type() return self._type or "Object" end
 function Stub:typeOf(name) return name == "Object" or name == self:type() end
-function Stub:send() end
-function Stub:sendColor() end
-function Stub:hasUniform() return false end
 function Stub:getWidth() return self._w or g.getWidth() end
 function Stub:getHeight() return self._h or g.getHeight() end
 function Stub:getDimensions() return self:getWidth(), self:getHeight() end
@@ -407,12 +404,8 @@ function Stub:seek() end
 function Stub:tell() return 0 end
 function Stub:setLooping() end
 function Stub:newImageData() return {} end
-function Stub:getWarnings() return "" end
 local function stub(name) return function() return setmetatable({ _stub = true, _type = name }, Stub) end end
-g.newShader = stub("Shader")
 g.newVideo = stub("Video")
-g.setShader = noop
-g.getShader = function() return nil end
 -- Canvas: the engine draws into video memory, where 960 KB are free next to the screen (480x272 takes 546 KB), and keeps the canvases that do
 -- not fit there at the moment in RAM. One that never fits, or that is over 1024 wide or high, is "null": setCanvas on it leaves the
 -- current target unchanged (content goes wherever it was going) and drawing the canvas itself draws nothing.

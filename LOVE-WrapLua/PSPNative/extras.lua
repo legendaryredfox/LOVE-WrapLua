@@ -4,6 +4,7 @@
 --   love.window, a window that is not of the size of the screen  window.lua
 --   newImage, compressed images, mipmaps  images.lua
 --   BMFont files, love.font        fonts.lua
+--   newShader, setShader           shaders.lua
 --   the pad as a keyboard          keys.lua
 --   the stick as a mouse           pointer.lua
 --   io and debug.getregistry       classes.lua
@@ -75,6 +76,7 @@ end
 
 dofile("images.lua")
 dofile("fonts.lua")
+dofile("shaders.lua")
 
 -- ── ParticleSystem ───────────────────────────────────────────────
 -- The shared object keeps the settings; the particles live, move and are drawn in the engine (native/src/particles.c).

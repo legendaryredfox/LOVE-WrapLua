@@ -152,7 +152,7 @@ end
 -- Shared wrapper modules the backend loads at boot (love_psp.lua, PSPNative/shared.lua). LibDeflate in vendor/ is read only when
 -- a game asks for gzip, raw deflate or a Data container; hashes are the engine's C.
 local SHARED = {
-    "core/loader.lua", "core/util.lua", "core/capabilities.lua", "core/drawobject.lua", "core/savestate.lua", "core/arrayimage.lua", "core/spritebatch.lua", "core/particles.lua", "core/mesh.lua", "core/sourceplace.lua", "core/kept.lua", "core/archive.lua", "core/bmfont.lua", "core/compressed.lua", "sound.lua", "math.lua", "math", "data.lua", "data", "joystick.lua", "filesystem.lua", "love-functions/thread.lua", "vendor",
+    "core/loader.lua", "core/util.lua", "core/capabilities.lua", "core/drawobject.lua", "core/savestate.lua", "core/arrayimage.lua", "core/spritebatch.lua", "core/particles.lua", "core/mesh.lua", "core/sourceplace.lua", "core/kept.lua", "core/archive.lua", "core/bmfont.lua", "core/compressed.lua", "core/glsl.lua", "sound.lua", "math.lua", "math", "data.lua", "data", "joystick.lua", "filesystem.lua", "love-functions/thread.lua", "vendor",
 }
 
 -- Everything except the EBOOT: the game, the backend, the shared modules, the config and the manifest.
@@ -163,7 +163,7 @@ local function stage(game, out, identity, title, mp3)
         .. " " .. q(out .. "/LOVE-WrapLua/core") .. " " .. q(out .. "/LOVE-WrapLua/love-functions"))
     must("cp -R " .. q(game .. "/.") .. " " .. q(out .. "/game/"), "copying the game")
     if not exists(out .. "/game/default.ttf") then must("cp " .. q(FONT) .. " " .. q(out .. "/game/default.ttf")) end
-    for _, f in ipairs({ "boot.lua", "love_psp.lua", "psp_ffi.lua", "shared.lua", "extras.lua", "window.lua", "images.lua", "fonts.lua", "keys.lua", "pointer.lua", "classes.lua" }) do
+    for _, f in ipairs({ "boot.lua", "love_psp.lua", "psp_ffi.lua", "shared.lua", "extras.lua", "window.lua", "images.lua", "fonts.lua", "shaders.lua", "keys.lua", "pointer.lua", "classes.lua" }) do
         must("cp " .. q("LOVE-WrapLua/PSPNative/" .. f) .. " " .. q(out .. "/" .. f))
     end
     for _, f in ipairs(SHARED) do

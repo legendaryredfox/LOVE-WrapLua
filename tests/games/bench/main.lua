@@ -34,6 +34,39 @@ end)
 case("sprites, push and pop each", 300, sprites(300), function()
     for i = 1, #spr do local s = spr[i]; g.push(); g.translate(s.x, s.y); g.rotate(s.r); g.draw(sheet, s.quad, -8, -8); g.pop() end
 end)
+local shader, many, shade_at
+local function flash(n)
+    return function()
+        sprites(n)(); shade_at = 0
+        shader = g.newShader("extern number amount; vec4 effect(vec4 c, Image t, vec2 uv, vec2 s) { vec4 p = Texel(t, uv) * c; return vec4(mix(p.rgb, vec3(1.0), amount), p.a); }")
+        local data = love.image.newImageData(16, 16)
+        data:mapPixel(function(x, y) return x / 15, y / 15, 0.5, 1 end)
+        many = g.newImage(data)
+    end
+end
+case("shader, sprites in one palette", 300, flash(300), function()
+    g.setShader(shader); shader:send("amount", 0.5)
+    for i = 1, #spr do local s = spr[i]; g.draw(sheet, s.quad, s.x, s.y) end
+    g.setShader()
+end)
+case("shader, one of 8 palettes a sprite", 100, flash(100), function()
+    for i = 1, #spr do local s = spr[i]; g.setShader(shader); shader:send("amount", i % 8 / 8); g.draw(sheet, s.quad, s.x, s.y); g.setShader() end
+end)
+case("shader, a new palette of 16 colours", 20, flash(20), function()
+    g.setShader(shader)
+    for i = 1, #spr do local s = spr[i]; shade_at = shade_at + 1; shader:send("amount", shade_at / 4096); g.draw(sheet, s.quad, s.x, s.y) end
+    g.setShader()
+end)
+case("shader, a new palette of 256 colours", 20, flash(20), function()
+    g.setShader(shader)
+    for i = 1, #spr do local s = spr[i]; shade_at = shade_at + 1; shader:send("amount", shade_at / 4096); g.draw(many, s.x, s.y) end
+    g.setShader()
+end)
+local screen
+case("shader, whole canvas in greyscale", 1, function()
+    screen = g.newCanvas()
+    shader = g.newShader("vec4 effect(vec4 c, Image t, vec2 uv, vec2 s) { vec4 p = Texel(t, uv); return vec4(vec3(dot(p.rgb, vec3(0.3, 0.6, 0.1))), p.a); }")
+end, function() g.setShader(shader); g.draw(screen); g.setShader() end)
 case("moving 300 objects (Lua only)", 300, sprites(300), function() end, function(dt)
     for i = 1, #spr do
         local s = spr[i]

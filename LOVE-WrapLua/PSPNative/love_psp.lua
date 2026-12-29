@@ -203,7 +203,7 @@ love.data = {
 -- ----------------------------------------------------------------------- window/mouse/touch/keyboard stubs
 love.window = {}   -- window.lua, which also has the size of love.graphics
 local noop = function() end
-love.mouse = {}   -- core/kept.lua
+love.mouse = {}   -- core/kept.lua, pointer.lua
 love.touch = { getTouches = function() return {} end, getPosition = function() return 0, 0 end }
 local key_repeat = false
 love.keyboard = {
@@ -658,6 +658,7 @@ function g.present()
     end
     draws_n = 0
     if N.exit_wanted() then finish_writes() end
+    if not screenshots[1] then lv1lua.pointer.draw() end   -- a screenshot has no cursor
     N.end_frame(true)
     if screenshots[1] then flushScreenshots() end
     if lv1lua.padkeys.text then lv1lua.padkeys.text() end
@@ -1027,6 +1028,7 @@ local prev_mask, frame_no = 0, 0
 -- coroutine, one step per pump: api.tap(btn), api.wait(frames), api.wait_until(fn), api.log(msg)
 local autoplay, autoplay_co
 local btn_event
+local stick_x, stick_y
 do
     local f = loadfile("autoplay.lua")
     if f then
@@ -1037,6 +1039,7 @@ do
             function api.wait_until(fn, max) local n = 0; while not fn() do coroutine.yield(); n = n + 1; if max and n > max then return false end end return true end
             function api.press(b) btn_event(b, true) end
             function api.release(b) btn_event(b, false) end
+            function api.stick(x, y) stick_x, stick_y = x, y end   -- until the next call; no x: the console's own
             function api.tap(b) btn_event(b, true); api.wait(4); btn_event(b, false); api.wait(4) end
             api.log = PSP_LOG
             autoplay_co = coroutine.create(function() r(api) end)
@@ -1075,6 +1078,8 @@ function event.pump()
     if not sent_added then sent_added = true; event.push("joystickadded", joy) end
     frame_no = frame_no + 1
     local mask, lx, ly = N.pad()
+    if stick_x then lx, ly = stick_x, stick_y end
+    lv1lua.pointer.move(lx, ly)
     for _, b in ipairs(BUTTONS) do
         local was, now = bit.band(prev_mask, b[1]) ~= 0, bit.band(mask, b[1]) ~= 0
         if was ~= now then btn_event(b[2], now) end
@@ -1142,9 +1147,15 @@ do
     love.data.decode = function(_, fmt, data) if fmt == "hex" then return (data:gsub("%x%x", function(h) return string.char(tonumber(h, 16)) end)) end return N.b64decode(data) end
 end
 
-love.handlers = setmetatable({}, { __index = function(_, name)
+local function handler(_, name)
     return function(...) local f = love[name]; if f then return f(...) end end
-end })
+end
+love.handlers = setmetatable({}, { __index = handler })
+for name in ("keypressed keyreleased textinput textedited mousemoved mousepressed mousereleased wheelmoved touchpressed touchreleased "
+    .. "touchmoved joystickpressed joystickreleased joystickaxis joystickhat gamepadpressed gamepadreleased gamepadaxis joystickadded "
+    .. "joystickremoved focus mousefocus visible quit threaderror resize filedropped directorydropped lowmemory displayrotated"):gmatch("%a+") do
+    love.handlers[name] = handler(nil, name)
+end
 
 love.quit = nil
 function love.run_unused() end

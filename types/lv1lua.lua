@@ -11,7 +11,8 @@
 ---@field maxframeskip? integer Most update slices one frame may run. Default 5.
 ---@field frameskip? integer Most love.draw calls skipped in a row while love.update is behind. Default 0.
 ---@field rotatesnap? number Degrees below which a turn is drawn upright.
----@field keys? false|table<string, string|string[]|false> Native PSP backend: the keys of each pad button, by its gamepad name; "textinput" opens the on-screen keyboard. False for none.
+---@field keys? false|table<string, string|string[]|false> Native PSP backend: the keys of each pad button, by its gamepad name; "textinput" opens the on-screen keyboard, "mouse1" to "mouse5", "wheelup" and "wheeldown" are the mouse. False for none.
+---@field pointer? boolean|{speed: number?} Native PSP backend: the stick as a mouse, with its speed in pixels of the screen a second. Decided by what the game uses when nil.
 ---@field window? false|integer[] Native PSP backend, set in conf.lua: the size of the game's window as { width, height }, whatever the game asks for; false for the screen, 480x272.
 ---@field lowmemory? number Lua heap in KB past which love.lowmemory is called. Off by default.
 lv1luaconf = {}
@@ -19,10 +20,23 @@ lv1luaconf = {}
 ---@class lv1lua.PadKeys
 ---@field asked boolean The game has asked for the joysticks, so it gets no keys.
 ---@field clock fun(): number
+---@field down table<string, integer> The keys and mouse buttons that are down, and how many buttons of the pad hold each.
+---@field clicking boolean Cross and circle are mouse buttons in a game with a pointer.
+---@field defines fun(name: string): boolean Whether the game itself defines a callback of love.
+---@field gamepad fun(): boolean Whether the game uses the gamepad.
 ---@field button fun(name: string, on: boolean?) A button went down or up.
 ---@field stick fun(axis: "leftx"|"lefty", value: number)
 ---@field repeats fun() Called once per frame for key repeat.
 ---@field text? fun() Set while the on-screen keyboard waits for the end of the frame, which opens it.
+
+---@class lv1lua.Pointer
+---@field asked boolean The game has asked where the mouse is, or whether a button of it is down.
+---@field clock fun(): number
+---@field active fun(): boolean Whether the stick is a mouse now.
+---@field move fun(x: number, y: number) Called once per frame with the stick.
+---@field press fun(button: integer, on: boolean)
+---@field wheel fun(up: boolean)
+---@field draw fun() Draws the cursor; called at the end of a frame.
 
 ---@class lv1lua.Core
 ---@field step fun(elapsed: number): integer Called once per frame by a backend's whileloop; returns the update slices run.
@@ -112,6 +126,8 @@ lv1luaconf = {}
 ---@field keyset string[] Face and shoulder button names: circle, cross, triangle, square, L, R.
 ---@field pad? love.Joystick Native PSP backend: the one joystick.
 ---@field padkeys? lv1lua.PadKeys Native PSP backend: the pad as a keyboard.
+---@field pointer? lv1lua.Pointer Native PSP backend: the stick as a mouse.
+---@field windowScale? number Native PSP backend: pixels of the screen to a unit of the window.
 ---@field openWindow? fun(conf: table|false|nil) Native PSP backend: opens the window that love.conf's t.window describes.
 ---@field canvasUnit? fun(width: number, height: number): number Native PSP backend: pixels to a unit for a canvas of this size.
 ---@field joystickState {axes: number[], buttons: boolean[], hats: string[]}

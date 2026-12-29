@@ -23,7 +23,7 @@ defined, so calling it errors.
 | love.keyreleased(key, scancode), once per release | ✓ | ✓ | ✓ | ✓ | ✓ |
 | love.gamepadpressed / gamepadreleased | routed from the key callbacks when the game defines no keypressed / keyreleased; the d-pad arrives as `dpup` / `dpdown` / `dpleft` / `dpright` | same | same | same | same |
 | love.textinput; on the native PSP backend the console's on-screen keyboard, one call per letter | ✓ on-screen keyboard | ✓ on-screen keyboard | ✓ IME, fires when it closes | stub | ✓ bottom-screen keyboard, fires when Enter is pressed |
-| love.mousepressed / mousereleased / mousemoved | ✓ first finger, `istouch` true | none | none | none | none |
+| love.mousepressed / mousereleased / mousemoved | ✓ first finger, `istouch` true | ✓ on the native PSP backend, with the stick; none on OneLua | none | none | none |
 | love.touchpressed / touchmoved / touchreleased | ✓ front panel | none | none | none | none |
 | love.quit | ✓ returning true cancels the quit | ✓ | ✓ | ✓ (an XMB exit or L3+R3 cannot be cancelled) | ✓ |
 | love.threaderror | ✓ | ✓ | ✓ | ✓ | ✓ |
@@ -329,8 +329,8 @@ A failed Box2D assertion is a Lua error with its text, where LÖVE says `C++ exc
 
 ## love.touch / love.mouse
 
-The front panel of the Vita (OneLua) is the pointer, whatever the button layout. Elsewhere `isDown` is `false` and the position is the one the game
-set.
+The front panel of the Vita (OneLua) is the pointer, whatever the button layout. On the native PSP backend it is the stick, for games that use the
+mouse and not the gamepad (README, "Input model"). Elsewhere `isDown` is `false` and the position is the one the game set.
 
 | Function | Notes |
 |---|---|
@@ -338,6 +338,10 @@ set.
 | love.mouse.getX / getY / getPosition | ✓ the last position of the first finger |
 | love.mouse.isDown(button) | ✓ the first finger is button 1 |
 | love.mouse.setVisible / setGrabbed / setRelativeMode / setCursor and their getters, getSystemCursor, newCursor | kept and read back, no cursor is drawn (`isCursorSupported` is `false`) |
+
+On the native PSP backend the cursor is drawn (`isCursorSupported` is `true`), with the picture of `newCursor` or an arrow for every system
+cursor; it is not in screenshots. `mousepressed` counts clicks as LÖVE does, `setPosition` sends a `mousemoved` without distance, and
+`setRelativeMode(true)` hides the cursor and goes on at the edge of the window. `love.handlers` lists LÖVE's callbacks there.
 
 ---
 

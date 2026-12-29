@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### 2026-12-28, games played with the mouse
+
+Native PSP backend:
+
+- **Games that need a mouse can be played**: the stick moves a pointer, cross and R click with the left button, circle and L with the right one. It turns on by
+  itself for a game that uses the mouse and not the gamepad; `lv1luaconf.pointer` turns it on, off, or sets its speed. The mouse did nothing before.
+- `love.mouse.newCursor` and `setCursor` change the picture of the cursor, `setVisible(false)` hides it.
+- `lv1luaconf.keys` takes mouse buttons and the wheel.
+- `pairs(love.handlers)` lists LÖVE's callbacks. States of `hump.gamestate` got no events before, and such games now get keys.
+
 ### 2026-12-28, windows larger than the screen
 
 Native PSP backend:

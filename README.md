@@ -218,6 +218,20 @@ tell you which entry file and layout the wrapper expects.
 - PSP: place the EBOOT plus the project under `ms0:/PSP/GAME/LOVE-WrapLua/`.
 - See the [OneLua](http://onelua.x10.mx/) docs for packaging specifics.
 
+### PSP, native engine
+
+The fastest way to run a game on the PSP. The engine is built once, with Docker; a game needs no build:
+
+```bash
+lua tools/lovepsp.lua build                            # native/EBOOT.PBP
+lua tools/lovepsp.lua package mygame.love out/MYGAME   # or the folder of the game
+```
+
+- Copy `out/MYGAME` to `ms0:/PSP/GAME/`, or open its `EBOOT.PBP` in PPSSPP. `ffmpeg` converts the sounds and the icon.
+- The menu of the PSP shows `t.window.title` and `t.window.icon` of the game's `conf.lua`. Pictures made for it can lie in the game's
+  folder: `ICON0.PNG` (144x80), `PIC1.PNG` (480x272, the background), `PIC0.PNG`, `ICON1.PMF` and `SND0.AT3`.
+- An error in the game is shown on the screen with its traceback, and written to `psp_log.txt`. START leaves.
+
 ### PS3, Lua Player PS3
 
 - Entry point: **`app.lua`** (loads `script.lua`).

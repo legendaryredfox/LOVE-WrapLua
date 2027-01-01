@@ -62,6 +62,7 @@ local test_files = {
     "tests/image_test.lua",
     "tests/native_psp_test.lua",
     "tests/lovepsp_audio_test.lua",
+    "tests/lovepsp_package_test.lua",
     "tests/place_test.lua",
     "tests/pngdiff_test.lua",
     "tests/mix_test.lua",

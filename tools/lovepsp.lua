@@ -1,7 +1,9 @@
 -- Development steps for the native PSP backend, all in Lua. Run from the project root:
 --   lua tools/lovepsp.lua build [--double] [--opt="-O2"] [--game=balatro]  compile native/EBOOT.PBP (docker pspdev)
 --       FPU_TRAPS=1 in the environment keeps the FPU traps on, to compare with the normal build on a console
---   lua tools/lovepsp.lua package <game_dir> <out_dir> [identity] [title]
+--   lua tools/lovepsp.lua package <game> <out_dir> [identity] [title]
+--       <game> is a folder or a .love file. Identity, title and icon come from its conf.lua. Pictures for the PSP's menu can be in the
+--       game's folder by the names of an EBOOT: ICON0.PNG (144x80), PIC1.PNG (480x272, the background), PIC0.PNG, ICON1.PMF, SND0.AT3
 --   lua tools/lovepsp.lua stage <game_dir> <out_dir>           package without the EBOOT (tests)
 --   lua tools/lovepsp.lua convert <dir>                       turn every .ogg and .wav under dir into a stereo .mp3
 --   lua tools/lovepsp.lua manifest <dir>                      print the directory manifest the EBOOT reads
@@ -155,10 +157,34 @@ local SHARED = {
     "core/loader.lua", "core/util.lua", "core/capabilities.lua", "core/drawobject.lua", "core/savestate.lua", "core/arrayimage.lua", "core/spritebatch.lua", "core/particles.lua", "core/mesh.lua", "core/sourceplace.lua", "core/kept.lua", "core/archive.lua", "core/bmfont.lua", "core/compressed.lua", "core/glsl.lua", "sound.lua", "math.lua", "math", "data.lua", "data", "joystick.lua", "filesystem.lua", "love-functions/thread.lua", "vendor",
 }
 
+-- What the game's conf.lua says, or an empty table. It runs here with the parts of Lua that touch nothing outside it.
+local function gameConf(game)
+    if not exists(game .. "/conf.lua") then return { window = {} } end
+    local love = setmetatable({ _version = "11.5", getVersion = function() return 11, 5, 0 end, system = { getOS = function() return "PSP" end } },
+        { __index = function() return nil end })
+    local env = { love = love, os = { getenv = function() end, time = os.time, date = os.date, clock = os.clock }, string = string, table = table, math = math, print = function() end,
+        pairs = pairs, ipairs = ipairs, next = next, type = type, tostring = tostring, tonumber = tonumber, select = select, unpack = table.unpack or unpack,
+        setmetatable = setmetatable, getmetatable = getmetatable, rawget = rawget, rawset = rawset, pcall = pcall, error = error, assert = assert,
+        collectgarbage = function() return 0 end }
+    env._G = env
+    local conf = { window = {}, modules = {}, audio = {}, version = "11.5" }
+    local source = read(game .. "/conf.lua"):gsub("^\239\187\191", "")
+    local chunk, err
+    if setfenv then chunk, err = loadstring(source, "@conf.lua"); if chunk then setfenv(chunk, env) end
+    else chunk, err = load(source, "@conf.lua", "t", env) end
+    local ok = chunk ~= nil
+    if ok then ok, err = pcall(function() chunk(); if love.conf then love.conf(conf) end end) end
+    if not ok then print("conf.lua did not run here, so some of its settings may be missing in the package: " .. tostring(err)) end
+    if type(conf.window) ~= "table" then conf.window = {} end
+    return conf
+end
+local function text(v) return type(v) == "string" and v ~= "" and v or nil end
+
 -- Everything except the EBOOT: the game, the backend, the shared modules, the config and the manifest.
 local function stage(game, out, identity, title, mp3)
-    identity = identity or game:gsub("/+$", ""):match("([^/]+)$")
-    title = title or identity
+    local conf = gameConf(game)
+    identity = identity or text(conf.identity) or game:gsub("/+$", ""):match("([^/]+)$")
+    title = title or text(conf.window.title) or text(conf.title) or identity
     must("rm -rf " .. q(out) .. " && mkdir -p " .. q(out .. "/game") .. " " .. q(out .. "/save")
         .. " " .. q(out .. "/LOVE-WrapLua/core") .. " " .. q(out .. "/LOVE-WrapLua/love-functions"))
     must("cp -R " .. q(game .. "/.") .. " " .. q(out .. "/game/"), "copying the game")
@@ -175,13 +201,41 @@ local function stage(game, out, identity, title, mp3)
     end
     write(out .. "/psp_config.lua", string.format("return { identity = %q, title = %q, font = \"default.ttf\" }\n", identity, title))
     write(out .. "/manifest.lua", manifest(out .. "/game"))
+    return title, text(conf.window.icon)
 end
 
 local function package(game, out, identity, title)
     if not exists("native/EBOOT.PBP") then error("build the EBOOT first: lua tools/lovepsp.lua build", 0) end
-    stage(game, out, identity, title, true)
-    must("cp native/EBOOT.PBP " .. q(out .. "/EBOOT.PBP"))
-    print("packaged " .. out)
+    local P = dofile("tools/pbp.lua")
+    local unpacked
+    if run("test -f " .. q(game)) then
+        identity = identity or game:match("([^/]+)$"):gsub("%.%w+$", "")
+        unpacked = os.tmpname()
+        os.remove(unpacked)
+        -- unzip answers 1 for a file with a program in front of the archive, which it reads all the same
+        run("mkdir " .. q(unpacked) .. " && unzip -q -o " .. q(game) .. " -d " .. q(unpacked))
+        game = unpacked
+    end
+    local ok, err = pcall(function()
+        if not exists(game .. "/main.lua") then error("no main.lua at the top of " .. (unpacked and "the archive" or game), 0) end
+        local name, icon = stage(game, out, identity, title, true)
+        local pbp = P.read(read("native/EBOOT.PBP"))
+        pbp["PARAM.SFO"] = P.setTitle(pbp["PARAM.SFO"], name)
+        for _, part in ipairs({ "ICON0.PNG", "ICON1.PMF", "PIC0.PNG", "PIC1.PNG", "SND0.AT3" }) do
+            if exists(game .. "/" .. part) then pbp[part] = read(game .. "/" .. part) end
+        end
+        if pbp["ICON0.PNG"] == "" and icon and exists(game .. "/" .. icon) then
+            local png = out .. "/icon0.png"
+            if run("ffmpeg -y -v error -i " .. q(game .. "/" .. icon) .. " -frames:v 1 -vf " .. q("scale=144:80:force_original_aspect_ratio=decrease,format=rgba,pad=144:80:(ow-iw)/2:(oh-ih)/2:color=black@0") .. " " .. q(png)) then
+                pbp["ICON0.PNG"] = read(png)
+                os.remove(png)
+            else print("no icon: ffmpeg did not read " .. icon) end
+        end
+        write(out .. "/EBOOT.PBP", P.write(pbp))
+        print("packaged " .. out .. " (" .. name .. ")")
+    end)
+    if unpacked then run("rm -rf " .. q(unpacked)) end
+    if not ok then error(err, 0) end
 end
 
 -- ── command line ─────────────────────────────────────────────────
@@ -198,7 +252,7 @@ local ok, err = pcall(function()
         end
         build(opts)
     elseif cmd == "package" then
-        if #rest < 2 then error("usage: package <game_dir> <out_dir> [identity] [title]", 0) end
+        if #rest < 2 then error("usage: package <game folder or .love file> <out_dir> [identity] [title]", 0) end
         package(rest[1], rest[2], rest[3], rest[4])
     elseif cmd == "convert" then
         if not rest[1] then error("usage: convert <dir>", 0) end

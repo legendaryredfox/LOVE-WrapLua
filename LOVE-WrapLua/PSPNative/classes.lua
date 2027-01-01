@@ -14,14 +14,16 @@ function io.open(path, mode)
 end
 
 function io.lines(path, ...)
-    if path == nil then return lines() end
+    if path == nil then return lines(nil, ...) end
     local f, err = io.open(path)
     if not f then error("bad argument #1 to 'lines' (" .. tostring(err) .. ")", 2) end
-    return function()
-        local line = f:read("*l")
-        if line == nil then f:close() end
-        return line
+    local formats, n = { ... }, select("#", ...)
+    if n == 0 then formats, n = { "*l" }, 1 end
+    local function pass(first, ...)
+        if first == nil then f:close() end
+        return first, ...
     end
+    return function() return pass(f:read(unpack(formats, 1, n))) end
 end
 
 -- One object of each kind, made when a game first asks: its metatable is the class.

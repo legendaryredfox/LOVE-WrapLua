@@ -454,6 +454,10 @@ records its usual emulator and the areas it gets wrong in
 - **Mesh** takes any vertex format, attached attributes, a vertex map, a draw range and the four draw modes on every
   backend, but only the native PSP backend draws it (`native.draw_mesh`: position, texture coordinates and colour; single-tile textures up to
   512x512). No other SDK here gives Lua arbitrary vertices.
+- **The Lua of the native PSP backend** is 5.1 with what LuaJIT adds and turns on by default: `goto`, `load` with text, a mode and an environment, `xpcall` with
+  arguments, `\x` `\z` `\u{}`, `table.move` and the rest of its list (`tests/native_psp/language_cases.lua`). Not there: 64-bit and complex literals (`1LL`, `2i`),
+  `string.buffer`, a yield from inside the iterator of a `for` or from a metamethod. An unknown escape such as `"\q"` is taken as the letter, where LuaJIT refuses it.
+  Numbers are single precision: whole numbers are exact up to 16777216.
 - **Around `love`**, native PSP backend: `io.open` for reading and `io.lines` also look in the game folder, and `debug.getregistry()` has the class of
   every kind of object (`ImageData`, `SpriteBatch`, ...), where libraries add methods.
 - **`love.physics`** exists only on the native PSP backend, where LÖVE's Box2D is part of the engine. Elsewhere it is `nil`.

@@ -44,6 +44,7 @@ static char *put_fixed(char *s, uint32_t q, int d) {
 
 void psp_num2str(char *s, float v) {
     uint32_t bits, q; memcpy(&bits, &v, 4);
+    if (v != v) { strcpy(s, "nan"); return; }
     float a = v < 0 ? -v : v;
     if (!(a < 1e7f) || (a < 1e-4f && a != 0)) { sprintf(s, "%.7g", v); return; }
     if (bits >> 31) *s++ = '-';

@@ -1,5 +1,5 @@
 -- The interpreter of the native PSP backend: Lua 5.1.5 with our patch, built with the host C compiler, Lua's own assertions and the
--- address sanitizer, runs tests/native_c/lua_vm.lua. Skipped when there is no cc.
+-- address sanitizer, runs tests/native_c/lua_vm.lua and language.lua. Skipped when there is no cc.
 
 local T = dofile("tests/runner.lua")
 
@@ -29,6 +29,12 @@ T.describe("Lua 5.1.5 with native/third_party/lua-5.1.5-psp.patch", function()
         local out = p:read("*a")
         p:close()
         T.ok(out:match("lua: ok"), out)
+    end)
+    T.it("has what LuaJIT adds to the language", function()
+        local p = io.popen("ASAN_OPTIONS=detect_leaks=0 '" .. src .. "/lua' tests/native_c/language.lua 2>&1")
+        local out = p:read("*a")
+        p:close()
+        T.ok(out:match("language: %d+ passed, 0 failed"), out)
     end)
 end)
 os.execute("rm -rf '" .. dir .. "'")

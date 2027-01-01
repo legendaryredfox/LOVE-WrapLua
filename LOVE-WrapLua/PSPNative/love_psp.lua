@@ -132,7 +132,9 @@ local function finish_writes()
         N.file_wait()
         love.thread._step()
     end
+    lv1lua.core.closeOpenFiles()
 end
+lv1lua.finishWrites = finish_writes
 do
     local exit = N.exit
     N.exit = function() finish_writes(); return exit() end
@@ -650,7 +652,7 @@ function g.present()
         PSP_LOG(string.format("present #%d t=%.1f lua=%dKB tex=%dKB draws/frame~%d canvas=%s", present_n, love.timer.getTime(), collectgarbage("count"), (N.tex_mem and N.tex_mem() or 0) / 1024, draws_n, tostring(current_canvas ~= nil)))
     end
     draws_n = 0
-    if N.exit_wanted() then finish_writes() end
+    if N.exit_due() then finish_writes() end
     if not screenshots[1] then lv1lua.pointer.draw() end   -- a screenshot has no cursor
     N.end_frame(true)
     if screenshots[1] then flushScreenshots() end
@@ -1082,7 +1084,9 @@ local function axis_event(name, v)
     end
 end
 local sent_added = false
+local leaving = false   -- the player chose to leave with HOME: love.quit can save, but not stay
 function event.pump()
+    if not leaving and N.exit_wanted() then leaving = true; event.push("quit") end
     if not sent_added then sent_added = true; event.push("joystickadded", joy) end
     frame_no = frame_no + 1
     local mask, lx, ly = N.pad()
@@ -1164,6 +1168,6 @@ for name in ("keypressed keyreleased textinput textedited mousemoved mousepresse
     .. "joystickremoved focus mousefocus visible quit threaderror resize filedropped directorydropped lowmemory displayrotated"):gmatch("%a+") do
     love.handlers[name] = handler(nil, name)
 end
+love.handlers.quit = noop   -- love.run asks love.quit itself
 
 love.quit = nil
-function love.run_unused() end

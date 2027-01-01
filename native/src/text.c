@@ -408,6 +408,7 @@ static const luaL_Reg funcs[] = {
 };
 /* with the module table on top of the stack */
 void text_register(lua_State *L) {
+    print_font = NULL; print_ref = LUA_NOREF;
     luaL_newmetatable(L, "native.text");
     text_meta = hvalue(L->top - 1);
     lua_pushcfunction(L, text_gc);

@@ -901,34 +901,47 @@ love.math = love.math or { random = math.random, setRandomSeed = math.randomseed
 -- ----------------------------------------------------------------------- utf8 (LÖVE 11 ships the Lua 5.3 module)
 do
     local u = {}
-    u.charpattern = "[\0-\x7F\xC2-\xF4][\x80-\xBF]*"
+    u.charpattern = "[%z\1-\127\194-\244][\128-\191]*"
+    local byte, char = string.byte, string.char
+    local function bad(n, name, why) error(("bad argument #%d to '%s' (%s)"):format(n, name, why), 3) end
     local function enc(c)
-        if c < 0x80 then return string.char(c)
-        elseif c < 0x800 then return string.char(0xC0 + math.floor(c / 0x40), 0x80 + c % 0x40)
-        elseif c < 0x10000 then return string.char(0xE0 + math.floor(c / 0x1000), 0x80 + math.floor(c / 0x40) % 0x40, 0x80 + c % 0x40)
-        else return string.char(0xF0 + math.floor(c / 0x40000), 0x80 + math.floor(c / 0x1000) % 0x40, 0x80 + math.floor(c / 0x40) % 0x40, 0x80 + c % 0x40) end
+        if c < 0x80 then return char(c)
+        elseif c < 0x800 then return char(0xC0 + floor(c / 0x40), 0x80 + c % 0x40)
+        elseif c < 0x10000 then return char(0xE0 + floor(c / 0x1000), 0x80 + floor(c / 0x40) % 0x40, 0x80 + c % 0x40)
+        else return char(0xF0 + floor(c / 0x40000), 0x80 + floor(c / 0x1000) % 0x40, 0x80 + floor(c / 0x40) % 0x40, 0x80 + c % 0x40) end
     end
     function u.char(...)
         local t = { ... }
-        for i = 1, #t do t[i] = enc(t[i]) end
+        for i = 1, select("#", ...) do
+            local c = tonumber(t[i])
+            if not c then bad(i, "char", "number expected, got " .. type(t[i])) end
+            if c < 0 or c > 0x10FFFF then bad(i, "char", "value out of range") end
+            t[i] = enc(floor(c))
+        end
         return table.concat(t)
     end
     -- decode the sequence at byte i: returns codepoint, next index (or nil on invalid)
     local function dec(s, i)
-        local c = s:byte(i); if not c then return nil end
+        local c = byte(s, i); if not c then return nil end
         if c < 0x80 then return c, i + 1 end
-        local n, cp
-        if c >= 0xF0 and c <= 0xF4 then n, cp = 3, c - 0xF0 elseif c >= 0xE0 then n, cp = 2, c - 0xE0
-        elseif c >= 0xC2 and c < 0xE0 then n, cp = 1, c - 0xC0 else return nil end
+        local n, cp, least
+        if c < 0xC0 or c >= 0xF8 then return nil
+        elseif c >= 0xF0 then n, cp, least = 3, c - 0xF0, 0x10000
+        elseif c >= 0xE0 then n, cp, least = 2, c - 0xE0, 0x800
+        else n, cp, least = 1, c - 0xC0, 0x80 end
         for k = 1, n do
-            local b = s:byte(i + k); if not b or b < 0x80 or b > 0xBF then return nil end
+            local b = byte(s, i + k); if not b or b < 0x80 or b > 0xBF then return nil end
             cp = cp * 64 + (b - 0x80)
         end
+        if cp < least or cp > 0x10FFFF then return nil end
         return cp, i + n + 1
     end
+    local function cont(s, p) local b = byte(s, p); return b and b >= 0x80 and b < 0xC0 end
     local function posrel(i, len) if i >= 0 then return i elseif -i > len then return 0 else return len + i + 1 end end
     function u.len(s, i, j)
         local len = #s; i = posrel(i or 1, len); j = posrel(j or -1, len); local n = 0
+        if i < 1 or i > len + 1 then bad(2, "len", "initial position out of string") end
+        if j > len then bad(3, "len", "final position out of string") end
         while i <= j do
             local cp, nx = dec(s, i); if not cp then return nil, i end
             i = nx; n = n + 1
@@ -937,6 +950,8 @@ do
     end
     function u.codepoint(s, i, j)
         local len = #s; i = posrel(i or 1, len); j = posrel(j or i, len); local out = {}
+        if i < 1 then bad(2, "codepoint", "out of range") end
+        if j > len then bad(3, "codepoint", "out of range") end
         while i <= j do
             local cp, nx = dec(s, i); if not cp then error("invalid UTF-8 code", 2) end
             out[#out + 1] = cp; i = nx
@@ -945,26 +960,26 @@ do
     end
     function u.offset(s, n, i)
         local len = #s
-        i = i and posrel(i, len) or (n > 0 and 1 or len + 1)
-        local function cont(p) local b = s:byte(p); return b and b >= 0x80 and b < 0xC0 end
-        if n == 0 then while i > 1 and cont(i) do i = i - 1 end return i end
-        if cont(i) then error("initial position is a continuation byte", 2) end
+        i = posrel(i or (n >= 0 and 1 or len + 1), len)
+        if i < 1 or i > len + 1 then bad(3, "offset", "position out of range") end
+        if n == 0 then while i > 1 and cont(s, i) do i = i - 1 end return i end
+        if cont(s, i) then error("initial position is a continuation byte", 2) end
         if n < 0 then
-            while n < 0 and i > 1 do repeat i = i - 1 until i <= 1 or not cont(i); n = n + 1 end
+            while n < 0 and i > 1 do repeat i = i - 1 until i <= 1 or not cont(s, i); n = n + 1 end
         else
             n = n - 1
-            while n > 0 and i <= len do repeat i = i + 1 until not cont(i); n = n - 1 end
+            while n > 0 and i <= len do repeat i = i + 1 until not cont(s, i); n = n - 1 end
         end
-        if n == 0 then return i end
+        if n ~= 0 then return nil end
+        return i
     end
-    function u.codes(s)
-        return function(_, i)
-            if i > 0 then local _, nx = dec(s, i); i = nx or (i + 1) else i = 1 end
-            if i > #s then return nil end
-            local cp = dec(s, i); if not cp then error("invalid UTF-8 code", 2) end
-            return i, cp
-        end, s, 0
+    local function next_code(s, i)
+        if i > 0 then repeat i = i + 1 until not cont(s, i) else i = 1 end
+        if i > #s then return nil end
+        local cp, nx = dec(s, i); if not cp or cont(s, nx) then error("invalid UTF-8 code", 2) end
+        return i, cp
     end
+    function u.codes(s) return next_code, s, 0 end
     package.loaded.utf8 = u; love.utf8 = u
     if rawget(_G, "utf8") == nil then utf8 = u end
 end

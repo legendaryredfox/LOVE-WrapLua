@@ -261,7 +261,9 @@ with PPSSPP's software renderer on.
 
 The patch to Lua (`native/third_party/lua-5.1.5-psp.patch`) keeps some instructions half decoded: `luaP_specialize` (`lopcodes.c`) rewrites a finished
 function, and only `lvm.c` knows these instructions; code that reads bytecode goes through `luaP_plain`. `tests/lua_vm_test.lua` checks the patch on the
-desktop. To change it, edit the unpacked sources and write the patch again with `diff -ru` against the tarball.
+desktop. The patch also gives this Lua what LuaJIT adds to 5.1 (`goto` in `lparser.c`, a `CLOSE` with a jump for one that leaves kept locals, `load`, `xpcall`, ...):
+`tests/native_psp/language_cases.lua` has the cases, which also hold on `luajit tests/native_c/language.lua`. To change it, edit the unpacked
+sources and write the patch again with `diff -ru` against the tarball.
 
 PPSSPP 2.0 (2026-12-09) can install the official PSP firmware, but its kernel stays simulated and CPU caches are not
 emulated, so a pass there is not a hardware pass. `balatro_psp` plays on a real PSP-3000 since 2026-12-23, two to three times

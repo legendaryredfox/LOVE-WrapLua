@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### 2027-01-01, the language of LuaJIT
+
+Native PSP backend. LÖVE runs games on LuaJIT, which adds to Lua 5.1; a game that used these additions did not start, or failed on the way:
+
+- **`goto` and labels**, `goto continue` above all.
+- `\x41`, `\z` and `\u{20AC}` in strings (`\x41` was read as `x41`), `0b101`, `0x1p4`, names with letters beyond ASCII, files with a byte order mark.
+- `load` takes a string, and `load`, `loadstring` and `loadfile` take a mode and an environment. `xpcall` passes arguments on.
+- `string.format("%s", nil)` and any other value, `%q` for every byte, `string.rep` with a separator, `%g` in patterns, `math.log` with a base, `table.move`.
+- `io.lines` with formats, `"L"` and formats without `*`, `package.searchpath`, `coroutine.isyieldable`, `debug.upvalueid`, `debug.upvaluejoin`, `nparams` and
+  `isvararg` in `debug.getinfo`, parameter names from `debug.getlocal`, `os.exit(true)`.
+- **`utf8.charpattern` works**: using it raised "malformed pattern". `utf8` refuses what LÖVE's refuses: overlong sequences, positions outside the string.
+- Code that already compiled gives the same bytecode, except for strings with `\x`, and runs at the same speed.
+- **Delete `native/third_party/lua-5.1.5` once** before the next `lovepsp.lua build`, which asks for it.
+
 ### 2026-12-29, shaders that change colours
 
 Native PSP backend:

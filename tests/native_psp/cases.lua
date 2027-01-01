@@ -1268,6 +1268,7 @@ local probe = coroutine.create(function() return pcall(coroutine.yield) end)
 coroutine.resume(probe)
 if coroutine.status(probe) == "suspended" then
     describe("coroutines", function() coroutine_cases(it) end)
+    describe("the language of LuaJIT", function() language_cases(it) end)
 end
 
 describe("kept settings", function() kept_cases(it) end)
@@ -1934,6 +1935,9 @@ describe("a game that goes around love", function()
     it("io.open and io.lines find the files of the game", function()
         local f = assert(io.open("hello.txt")); eq(f:read("*l"), "hi"); f:close()
         for line in io.lines("hello.txt") do eq(line, "hi") end
+        local pieces = {}
+        for a, b in io.lines("hello.txt", 1, "*a") do pieces[#pieces + 1] = a .. "|" .. b end
+        eq(table.concat(pieces), "h|i\n")
         local none, err = io.open("nope.txt"); eq(none, nil); eq(err, "nope.txt: No such file or directory")
         ok(not pcall(io.lines, "nope.txt"))
     end)

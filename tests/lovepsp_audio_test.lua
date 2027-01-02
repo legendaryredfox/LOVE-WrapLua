@@ -24,10 +24,13 @@ probe:write("#!/bin/sh\ncase \"$*\" in *hit.WAV*) echo channels=1;; *) printf 's
 probe:close()
 sh("chmod +x '" .. scratch .. "/bin/ffmpeg' '" .. scratch .. "/bin/ffprobe'")
 for _, name in ipairs({ "music.ogg", "sfx/hit.WAV", "pic.png" }) do
-    local f = io.open(scratch .. "/game/" .. name, "wb"); f:write("x"); f:close()
+    local f = io.open(scratch .. "/game/" .. name, "wb"); f:write(name); f:close()
 end
 
-local ran = sh("PATH='" .. scratch .. "/bin':\"$PATH\" " .. interpreter .. " tools/lovepsp.lua convert '" .. scratch .. "/game' >/dev/null 2>&1")
+local function convert()
+    return sh("XDG_CACHE_HOME='" .. scratch .. "/cache' PATH='" .. scratch .. "/bin':\"$PATH\" " .. interpreter .. " tools/lovepsp.lua convert '" .. scratch .. "/game' >/dev/null 2>&1")
+end
+local ran = convert()
 local args = read(scratch .. "/args.txt") or ""
 
 T.describe("audio conversion for the native PSP backend", function()
@@ -54,6 +57,18 @@ T.describe("audio conversion for the native PSP backend", function()
         for line in args:gmatch("[^\n]+") do
             T.eq(line:find("-metadata channels=1", 1, true) ~= nil, line:find("hit.WAV", 1, true) ~= nil, line)
         end
+    end)
+    T.it("a file is converted once, until it changes", function()
+        local function again(name, data)
+            sh("rm -f '" .. scratch .. "/args.txt'")
+            local f = io.open(scratch .. "/game/" .. name, "wb"); f:write(data); f:close()
+            convert()
+            return read(scratch .. "/args.txt")
+        end
+        T.eq(again("again.ogg", "music.ogg"), nil)
+        T.eq(read(scratch .. "/game/again.mp3"), "mp3\n")
+        T.eq(read(scratch .. "/game/again.ogg"), nil)
+        T.ok(again("again.ogg", "y"), "not converted")
     end)
 end)
 

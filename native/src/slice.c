@@ -41,6 +41,7 @@ static int l_slice_start(lua_State *L) {
     return 0;
 }
 void slice_register(lua_State *L) {
+    slice_open = 0;
     lua_pushcfunction(L, l_thread_slice); lua_setfield(L, -2, "thread_slice");
     lua_pushcfunction(L, l_slice_start); lua_setfield(L, -2, "slice_start");
 }

@@ -76,10 +76,10 @@ function w.getFullscreen() return flags.fullscreen, flags.fullscreentype end
 function w.setVSync(vsync) flags.vsync = vsync end
 function w.getVSync() return flags.vsync end
 
--- for boot.lua: the `window` table of love.conf. Without a size in it the window is the screen.
-function lv1lua.openWindow(conf)
+-- for run.lua: the `window` table of love.conf, and its title. Without a size in it the window is the screen.
+function lv1lua.openWindow(conf, title)
     if type(conf) ~= "table" then conf = {} end
-    if conf.title then w.setTitle(conf.title) end
+    if conf.title or title then w.setTitle(conf.title or title) end
     if not tonumber(conf.width) and not tonumber(conf.height) and not (lv1luaconf and lv1luaconf.window) then return end
     w.setMode(tonumber(conf.width) or 800, tonumber(conf.height) or 600, conf)
 end

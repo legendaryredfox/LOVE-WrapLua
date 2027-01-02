@@ -156,6 +156,7 @@ static const luaL_Reg funcs[] = {
 };
 /* with the module table on top of the stack */
 void gstate_register(lua_State *L) {
+    boxed = 0; mode = ALPHA; premultiplied = 0; compare = ALWAYS; compare_value = 0; drawing_stencil = 0;
     lua_createtable(L, MODES + 2, 0);
     for (int i = 0; i < MODES + 2; i++) {
         lua_pushstring(L, mode_names[i]);

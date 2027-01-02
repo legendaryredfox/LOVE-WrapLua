@@ -211,6 +211,7 @@ static int l_ui_walk(lua_State *L) {
 }
 
 int uw_open(lua_State *L) {
+    keys_ready = 0;
     lua_pushcfunction(L, l_ui_walk); lua_setfield(L, -2, "ui_walk");
     return 0;
 }

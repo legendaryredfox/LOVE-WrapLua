@@ -392,4 +392,7 @@ static const luaL_Reg funcs[] = {
     {"points", l_points}, {"line_width", l_line_width}, {"line_join", l_line_join}, {"point_size", l_point_size}, {NULL, NULL}
 };
 /* with the module table on top of the stack */
-void shapes_register(lua_State *L) { luaL_register(L, NULL, funcs); }
+void shapes_register(lua_State *L) {
+    line_width = point_size = 1; line_join = JOIN_MITER;
+    luaL_register(L, NULL, funcs);
+}

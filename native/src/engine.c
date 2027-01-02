@@ -46,6 +46,7 @@
 static void trace(const char *what);
 void host_frame_end(void);   /* main.c */
 int host_exit_wanted(void);
+int host_exit_due(void);
 static unsigned int __attribute__((aligned(64))) gu_list[GU_LIST_WORDS];
 
 /* ---------------------------------------------------------------- textures */
@@ -2413,8 +2414,10 @@ static int l_power(lua_State *L) {
     return 3;
 }
 static int l_cpu(lua_State *L) { int mhz = (int)luaL_checkinteger(L, 1); scePowerSetClockFrequency(mhz, mhz, mhz / 2); return 0; }
+/* exit_wanted(): the player has chosen to leave with HOME, and the game is about to be told. exit_due(): the frame that ends next is the last. */
 static int l_exit_wanted(lua_State *L) { lua_pushboolean(L, host_exit_wanted()); return 1; }
-static int l_exit(lua_State *L) { (void)L; sceKernelExitGame(); return 0; }
+static int l_exit_due(lua_State *L) { lua_pushboolean(L, host_exit_due()); return 1; }
+static int l_exit(lua_State *L) { (void)L; fflush(NULL); sceKernelExitGame(); return 0; }
 // The FPU traps the calling thread has on (fpu.h), and those of the mixer thread once it has started.
 extern volatile int mixer_fpu_traps;
 static int l_fpu_traps(lua_State *L) {
@@ -2523,6 +2526,29 @@ void engine_gu_init(void) {
     sceCtrlSetSamplingMode(PSP_CTRL_MODE_ANALOG);
 }
 
+/* After lua_close, before the game starts again: ends the frame that is under way without showing it. */
+void engine_close(void) {
+    cur_target = NULL;
+    target_apply();
+    sceGuFinish(); sceGuSync(0, 0);
+    gpu_reads = 0;
+    free_now();
+}
+/* What a game may have changed, as it is at the start. begin_frame tells the GE. */
+static void state_reset(void) {
+    use_palette = 1; tex_bytes_kept = 0;
+    stencil = (EngStencil){ GU_ALWAYS, 0, GU_KEEP, 0 };
+    blend = (EngBlend){ GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0, 0, 1 };
+    scissor_on = 0; pixel_mask = 0; shader_leaves = 0; cull = 0;
+    win.on = win.left = win.top = 0; win.w = win.pw = SCR_W; win.h = win.ph = SCR_H; win.scale = 1;
+    bars_drawn[0] = bars_drawn[1] = 0;
+    sp = 0;
+    static const float same[6] = { 1, 0, 0, 1, 0, 0 };
+    memcpy(M, same, sizeof M);
+    cur_r = cur_g = cur_b = cur_a = 1;
+    display_sleep = 0;
+}
+
 int physics_open(lua_State *L);   /* src/physics/love.cpp */
 static const luaL_Reg funcs[] = {
     {"image_load", l_image_load}, {"image_from_rgba", l_image_from_rgba}, {"tex_filter", l_tex_filter}, {"tex_wrap", l_tex_wrap}, {"tex_blocks", l_tex_blocks}, {"tex_mips", l_tex_mips}, {"tex_mip_filter", l_tex_mip_filter}, {"color_mask", l_color_mask}, {"tex_pixel", l_tex_pixel}, {"draw", l_draw}, {"draw_mesh", l_draw_mesh}, {"b64encode", l_b64encode}, {"b64decode", l_b64decode}, {"set_color", l_set_color}, {"get_color", l_get_color}, {"stack_methods", l_stack_methods},
@@ -2532,7 +2558,7 @@ static const luaL_Reg funcs[] = {
     {"font_load", l_font_load}, {"font_image", l_font_image}, {"font_bitmap", l_font_bitmap}, {"font_fallbacks", l_font_fallbacks}, {"font_info", l_font_info}, {"font_glyph", l_font_glyph}, {"font_line_height", l_font_line_height}, {"font_filter", l_font_filter}, {"font_width", l_font_width}, {"font_has", l_font_has}, {"font_draw", l_font_draw}, {"font_wrap", l_font_wrap},
     {"pad", l_pad}, {"time", l_time}, {"sleep", l_sleep}, {"mem", l_mem}, {"heap", l_heap}, {"tex_mem", l_texmem}, {"stats", l_stats}, {"mesh_cull", l_mesh_cull}, {"canvas_new", l_canvas_new}, {"canvas_free", l_canvas_free}, {"canvas_set", l_canvas_set}, {"suppress", l_suppress}, {"canvas_pixel", l_canvas_pixel}, {"palette", l_palette}, {"cpu", l_cpu}, {"fpu_traps", l_fpu_traps}, {"exit", l_exit},
     {"listdir", l_listdir}, {"stat", l_stat}, {"mkdir", l_mkdir}, {"remove", l_remove},
-    {"power", l_power}, {"display_sleep", l_display_sleep}, {"physics", physics_open}, {"png_encode", l_png_encode}, {"screen_rgba", l_screen_rgba}, {"window", l_window}, {"exit_wanted", l_exit_wanted}, {NULL, NULL}
+    {"power", l_power}, {"display_sleep", l_display_sleep}, {"physics", physics_open}, {"png_encode", l_png_encode}, {"screen_rgba", l_screen_rgba}, {"window", l_window}, {"exit_wanted", l_exit_wanted}, {"exit_due", l_exit_due}, {NULL, NULL}
 };
 void audio_register(lua_State *L);
 void sound_register(lua_State *L);
@@ -2554,7 +2580,9 @@ void shader_register(lua_State *L);
 #ifdef GAME_BALATRO
 int balatro_open(lua_State *L);
 #endif
+/* Every *_register also puts the settings of its file back to where a game finds them at its start. */
 int luaopen_native(lua_State *L) {
+    state_reset();
     luaL_newmetatable(L, "balatro.tex"); lua_pushcfunction(L, tex_gc); lua_setfield(L, -2, "__gc"); lua_pop(L, 1);
     luaL_newmetatable(L, "balatro.font"); lua_pushcfunction(L, font_gc); lua_setfield(L, -2, "__gc"); lua_pop(L, 1);
     luaL_register(L, "native", funcs);

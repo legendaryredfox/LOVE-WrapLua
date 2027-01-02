@@ -193,4 +193,16 @@ return function(it)
         local none, tried = package.searchpath("no.pe", "./?.lua;./?/x.lua"); eq(none, nil); eq(tried, "\n\tno file './no/pe.lua'\n\tno file './no/pe/x.lua'")
         temporary("", function(name) eq(package.searchpath(name, "?", ""), name) end)
     end)
+    it("a traceback of a deep stack has its first and its last levels", function()
+        local want
+        for _, depth in ipairs({ 30, 31, 32, 37, 1000, 15000 }) do
+            local trace
+            local function down(n) if n == 0 then trace = debug.traceback("here") return 0 end return 1 + down(n - 1) end
+            coroutine.wrap(function() down(depth) end)()
+            local lines = {}
+            for line in trace:gmatch("[^\n]+") do lines[#lines + 1] = line end
+            want = want or #lines
+            eq(#lines, want); eq(lines[14], "\t..."); eq(lines[15], lines[13]); eq(lines[#lines]:match("in function <"), "in function <")
+        end
+    end)
 end

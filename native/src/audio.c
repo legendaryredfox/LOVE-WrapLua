@@ -456,9 +456,10 @@ static int l_audio_gc(lua_State *L) {
     *p = NULL;
     s->dead = 1;
     if (!started) { src_free(s); return 0; }
+    while (ngrave == 64) sceKernelDelayThread(1000);   /* the mixer empties it in every block */
     int f = sceKernelCpuSuspendIntr();
     for (int i = 0; i < nvoices; i++) if (voices[i] == s) { voices[i] = voices[--nvoices]; break; }
-    if (ngrave < 64) graveyard[ngrave++] = s;         /* a full graveyard leaks the source rather than free it under the mixer */
+    graveyard[ngrave++] = s;
     sceKernelCpuResumeIntr(f);
     return 0;
 }
@@ -608,7 +609,7 @@ static const luaL_Reg audio_funcs[] = {
 
 /* Adds the audio functions to the table on top of the stack (the `native` module). */
 void audio_register(lua_State *L) {
-    listener_default(&listener);
+    listener_default(&listener); master = 1; listener_changed++;
     luaL_newmetatable(L, SRC);
     lua_pushcfunction(L, l_audio_gc); lua_setfield(L, -2, "__gc");
     lua_pop(L, 1);

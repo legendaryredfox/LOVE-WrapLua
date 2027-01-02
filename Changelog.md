@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+### 2027-01-01, start, end and errors
+
+Native PSP backend:
+
+- **`love.errorhandler` and `love.errhand` are called**, where the error is. Without one the screen shows the error and its traceback until START, also
+  when the memory is full; it was a short message for 30 seconds.
+- **`love.event.quit("restart")` starts the game over**; it ended the program.
+- **HOME asks `love.quit`**, so a game that saves there keeps its progress. Files the game left open are written when it ends.
+- An error in `conf.lua` is shown; it was ignored. `t.identity` and `t.title` count.
+- `love.quit` runs once when it cancels; it ran twice. A `love.run` that plays the whole game itself is not followed by a second one.
+- A traceback of a stack overflow takes no time; it took 5 seconds.
+- Sources freed by the dozen are all freed; those after the 64th in one block of sound were not.
+
+Packaging, `lua tools/lovepsp.lua package`:
+
+- **The menu of the PSP shows the game's title and icon**, from its `conf.lua`; every game was called "Balatro". `ICON0.PNG`, `PIC1.PNG` and the other
+  parts of an EBOOT are taken from the game's folder.
+- **Takes `.love` files.** The save name comes from `t.identity`.
+- **Delete `native/third_party/lua-5.1.5` once** before the next build.
+
 ### 2027-01-01, the language of LuaJIT
 
 Native PSP backend. LÖVE runs games on LuaJIT, which adds to Lua 5.1; a game that used these additions did not start, or failed on the way:

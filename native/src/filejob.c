@@ -120,6 +120,8 @@ static int l_table_copy(lua_State *L) {
 }
 
 void filejob_register(lua_State *L) {
+    while (state == RUNNING) sceKernelDelayThread(500);
+    free(job_data); job_data = NULL; state = IDLE;
     static const luaL_Reg f[] = { {"file_write", l_file_write}, {"file_poll", l_file_poll}, {"file_wait", l_file_wait}, {"table_copy", l_table_copy}, {NULL, NULL} };
     for (const luaL_Reg *r = f; r->name; r++) { lua_pushcfunction(L, r->func); lua_setfield(L, -2, r->name); }
 }

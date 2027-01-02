@@ -283,7 +283,7 @@
    lua_createtable(L, 0, 1);  /* new table `w' */
    lua_pushvalue(L, -1);  /* `w' will be its own metatable */
 --- lua-5.1.5/src/ldblib.c	2009-08-04 15:50:18.000000000 -0300
-+++ lua-5.1.5-psp/src/ldblib.c	2027-01-01 19:29:19.184875898 -0300
++++ lua-5.1.5-psp/src/ldblib.c	2027-01-01 20:11:39.782010392 -0300
 @@ -16,6 +16,10 @@
  
  #include "lauxlib.h"
@@ -366,7 +366,26 @@
  static const char KEY_HOOK = 'h';
  
  
-@@ -373,6 +421,8 @@
+@@ -343,8 +391,16 @@
+         level--;  /* keep going */
+       else {
+         lua_pushliteral(L, "\n\t...");  /* too many levels */
+-        while (lua_getstack(L1, level+LEVELS2, &ar))  /* find last levels */
+-          level++;
++        {  /* find last levels: each look walks the stack, so not one by one */
++          int there = level, gone = level + 1;
++          while (lua_getstack(L1, gone+LEVELS2, &ar)) { there = gone; gone *= 2; }
++          while (gone - there > 1) {
++            int mid = there + (gone - there) / 2;
++            if (lua_getstack(L1, mid+LEVELS2, &ar)) there = mid;
++            else gone = mid;
++          }
++          level = gone;
++        }
+       }
+       firstpart = 0;
+       continue;
+@@ -373,6 +429,8 @@
  
  
  static const luaL_Reg dblib[] = {

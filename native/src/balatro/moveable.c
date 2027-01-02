@@ -1002,6 +1002,7 @@ static int l_tc_method(lua_State *L) {
 }
 
 int mv_open(lua_State *L) {
+    keys_ready = 0;
     lua_pushcfunction(L, l_mv_setup); lua_setfield(L, -2, "mv_setup");
     lua_pushcfunction(L, l_mv_move); lua_setfield(L, -2, "mv_move");
     lua_pushcfunction(L, l_mv_method); lua_setfield(L, -2, "mv_method");

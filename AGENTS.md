@@ -73,7 +73,7 @@ native/               C engine for the native PSP backend (src/, Makefile, Lua 5
                       src/zip.c: love.data.compress and decompress, all four formats.
                       src/physics/: the LÖVE core that LÖVE 11.5's physics module needs (love.h, love.cpp). The module and Box2D are
                       third_party/love-physics-11.5 (tarball + patch): change them through the patch only.
-tools/lovepsp.lua     Dev steps in Lua: build the EBOOT, package a game, print a directory manifest, diff two screenshots.
+tools/lovepsp.lua     Dev steps in Lua: build the EBOOT, package a game, print a directory manifest, diff two screenshots. pbp.lua: title and pictures of an EBOOT.
 tests/                See "Running the tests".
 LOVE-WrapLua/
   core/               Backend-agnostic, no native calls:
@@ -97,7 +97,7 @@ LOVE-WrapLua/
                       imagedraw.lua (draw for both), audio (2 channels), keyboard (+OSK),
                       timer, whileloop (draw/update/controls + touch), event, touch/mouse (Vita)
   PSPNative/          native PSP backend, Lua side: love_psp.lua (the `love.*` layer over the C module
-                      `native`), boot.lua, images.lua (newImage, mipmaps, compressed images), fonts.lua (BMFont files, love.font), shaders.lua (love.graphics.newShader), window.lua (love.window, a window larger or smaller than the screen), keys.lua (the pad as a keyboard), pointer.lua (the stick as a mouse, and its cursor), classes.lua (io, debug.getregistry), psp_ffi.lua (ffi shim for LuaJIT-style games)
+                      `native`), boot.lua, run.lua (conf.lua, main.lua, love.run, errors, restart), images.lua (newImage, mipmaps, compressed images), fonts.lua (BMFont files, love.font), shaders.lua (love.graphics.newShader), window.lua (love.window, a window larger or smaller than the screen), keys.lua (the pad as a keyboard), pointer.lua (the stick as a mouse, and its cursor), classes.lua (io, debug.getregistry), psp_ffi.lua (ffi shim for LuaJIT-style games)
   lpp-vita/, PS3/     graphics.lua + graphics/{state,image,draw,font,text,primitives,info},
                       audio, keyboard, timer, whileloop, event
   3DS/                same, plus graphics/scissor.lua, text (deferred CPU print), fileio.lua
@@ -253,6 +253,10 @@ both (no mock-only values such as its font metric or exact doubles: the default 
 `device.lua` only, since the mock has no Box2D. `state_cases.lua`, `file_cases.lua`, `math_cases.lua` and `picture_cases.lua` (pixels, engine only) also hold
 on the desktop, as do `kept_cases.lua`, `sound_cases.lua` and `loading_cases.lua`, which `kept_test.lua`, `sound_test.lua` and `loading_test.lua` run on every Lua backend, `image_cases.lua`, which `object_methods_test.lua` runs there, and `font_cases.lua`, `texture_cases.lua` and `coroutine_cases.lua`, `canvas_cases.lua` (engine only) and `shader_cases.lua` (the mock runs the operations, the engine draws).
 `native.audio_tap` keeps what the mixer plays; on the desktop, `ALSOFT_CONF` naming a file with `drivers = wave` records LÖVE. Check a new case with desktop LÖVE first.
+
+`lua tests/native_psp/lifecycle.lua` runs `tests/games/lifecycle` on the engine: one Lua state after another (`love.event.quit("restart")`, errors), and what
+the next one finds. `native_lifecycle_test.lua` does it on the mock. C code that keeps something of the game in a static variable sets it back in its
+`*_register` function, which runs at the start of every life.
 
 `lua tests/native_psp/bench.lua [EBOOT.PBP] [game_dir]` runs `tests/games/bench` in PPSSPP and prints what each kind of drawing
 costs in plain LÖVE code (sprites, tile maps, particles, text, shapes), in 13 seconds: the cases are split over `BENCH_JOBS` emulators. Judge engine work with it. `tests/games/sprites` draws one

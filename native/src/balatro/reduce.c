@@ -155,6 +155,7 @@ static int l_rr_make(lua_State *L) {
 }
 
 int rr_open(lua_State *L) {
+    keys_ready = 0;
     lua_pushcfunction(L, l_rr_make); lua_setfield(L, -2, "rr_make");
     return 0;
 }

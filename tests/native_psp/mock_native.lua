@@ -577,7 +577,10 @@ function M.file_poll()
     return done
 end
 function M.file_wait() finish() end
-function M.exit_wanted() return false end
+-- M.leaving = true is the player leaving with HOME
+local told = false
+function M.exit_wanted() told = M.leaving or false; return told end
+function M.exit_due() return told end
 function M.osk() end   -- the player cancels
 -- Too deep for the C stack: the caller copies in Lua.
 function M.table_copy(v)

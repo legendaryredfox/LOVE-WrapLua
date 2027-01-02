@@ -25,7 +25,7 @@ defined, so calling it errors.
 | love.textinput; on the native PSP backend the console's on-screen keyboard, one call per letter | ✓ on-screen keyboard | ✓ on-screen keyboard | ✓ IME, fires when it closes | stub | ✓ bottom-screen keyboard, fires when Enter is pressed |
 | love.mousepressed / mousereleased / mousemoved | ✓ first finger, `istouch` true | ✓ on the native PSP backend, with the stick; none on OneLua | none | none | none |
 | love.touchpressed / touchmoved / touchreleased | ✓ front panel | none | none | none | none |
-| love.quit | ✓ returning true cancels the quit | ✓ | ✓ | ✓ (an XMB exit or L3+R3 cannot be cancelled) | ✓ |
+| love.quit | ✓ returning true cancels the quit | ✓ (not for HOME) | ✓ | ✓ (an XMB exit or L3+R3 cannot be cancelled) | ✓ |
 | love.threaderror | ✓ | ✓ | ✓ | ✓ | ✓ |
 | love.lowmemory | ✓ when `lv1luaconf.lowmemory` (Lua heap in KB) is set; without a handler the wrapper collects garbage | same | same | same | same |
 | love.focus / visible / resize / wheelmoved | stub | stub | stub | stub | stub |
@@ -385,7 +385,7 @@ called. Every backend uses this module, the native PSP one included.
 
 `quit(restart)` asks `love.quit` first (true cancels), closes every open
 `newFile` handle so saves are flushed, then leaves through the SDK's own exit.
-`"restart"` relaunches on OneLua and lpp-vita.
+`"restart"` relaunches on OneLua and lpp-vita, and starts the game over on the native PSP backend.
 
 ---
 
@@ -454,6 +454,9 @@ records its usual emulator and the areas it gets wrong in
 - **Mesh** takes any vertex format, attached attributes, a vertex map, a draw range and the four draw modes on every
   backend, but only the native PSP backend draws it (`native.draw_mesh`: position, texture coordinates and colour; single-tile textures up to
   512x512). No other SDK here gives Lua arbitrary vertices.
+- **Start and errors**, native PSP backend: `conf.lua`, `main.lua`, `love.run`, `love.errorhandler` and `love.errhand` work as in LÖVE's own
+  `boot.lua`. A game without a handler, or with one that fails, gets a screen with the error and its traceback. HOME sends `quit`, so `love.quit` can
+  save, for five seconds at most; it cannot cancel. `t.identity` is what `getIdentity` answers, but there is one save folder, beside the EBOOT. `t.modules` is not read.
 - **The Lua of the native PSP backend** is 5.1 with what LuaJIT adds and turns on by default: `goto`, `load` with text, a mode and an environment, `xpcall` with
   arguments, `\x` `\z` `\u{}`, `table.move` and the rest of its list (`tests/native_psp/language_cases.lua`). Not there: 64-bit and complex literals (`1LL`, `2i`),
   `string.buffer`, a yield from inside the iterator of a `for` or from a metamethod. An unknown escape such as `"\q"` is taken as the letter, where LuaJIT refuses it.

@@ -352,6 +352,7 @@ static int l_run(lua_State *L) {
 static const luaL_Reg funcs[] = { {"shader_new", l_new}, {"shader_set", l_set}, {"shader_send", l_send}, {"shader_image", l_image}, {"shader_run", l_run}, {NULL, NULL} };
 /* with the module table on top of the stack */
 void shader_register(lua_State *L) {
+    wanted = shader_now = NULL;
     luaL_newmetatable(L, TYPE); lua_pushcfunction(L, l_gc); lua_setfield(L, -2, "__gc"); lua_pop(L, 1);
     luaL_register(L, NULL, funcs);
 }

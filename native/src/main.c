@@ -1,4 +1,4 @@
-/* Balatro PSP: native host. Boots Lua 5.1 and runs boot.lua next to the EBOOT. */
+/* The program of the native PSP engine. Boots Lua 5.1 and runs boot.lua next to the EBOOT. */
 #include <pspkernel.h>
 #include <pspdebug.h>
 #include <pspdisplay.h>
@@ -16,7 +16,7 @@
 #include "luaalloc.h"
 #include "build_id.h"
 
-PSP_MODULE_INFO("Balatro", 0, 1, 0);
+PSP_MODULE_INFO("LOVE", 0, 1, 0);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
 PSP_HEAP_SIZE_KB(-1024);
 /* A negative heap size only means "all that is free minus this threshold", 512 KB unless set. The system needs more: with about

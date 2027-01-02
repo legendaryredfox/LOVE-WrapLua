@@ -227,6 +227,16 @@ lua tools/lovepsp.lua build                            # native/EBOOT.PBP
 lua tools/lovepsp.lua package mygame.love out/MYGAME   # or the folder of the game
 ```
 
+While you write the game, one command packages it, plays it in PPSSPP and shows what it prints:
+
+```bash
+lua tools/lovepsp.lua run mygame             # saves stay from one run to the next
+lua tools/lovepsp.lua run mygame --profile   # and where the time of a frame goes, by function and line
+```
+
+- It uses an installed PPSSPP, or its core in RetroArch. `PPSSPP="my command"` names another.
+- A PSP is two to three times slower than PPSSPP in a large game. `package --profile` makes a package that measures on the console: play, leave with HOME,
+  and read `profile.txt` beside the EBOOT. `print` writes to `psp_log.txt`, on a console when the game ends.
 - Copy `out/MYGAME` to `ms0:/PSP/GAME/`, or open its `EBOOT.PBP` in PPSSPP. `ffmpeg` converts the sounds and the icon.
 - The menu of the PSP shows `t.window.title` and `t.window.icon` of the game's `conf.lua`. Pictures made for it can lie in the game's
   folder: `ICON0.PNG` (144x80), `PIC1.PNG` (480x272, the background), `PIC0.PNG`, `ICON1.PMF` and `SND0.AT3`.

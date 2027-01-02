@@ -62,6 +62,7 @@ native/               C engine for the native PSP backend (src/, Makefile, Lua 5
                       src/gstate.c: scissor, blend mode and stencil, kept from frame to frame.
                       src/shader.c: runs the operations of core/glsl.lua over the palette of what is drawn.
                       src/random.c: LÖVE's random numbers. src/slice.c: time slices for threads that compute for long.
+                      src/profile.c: where the time of a game goes (report: PSPNative/profile.lua).
                       src/luaalloc.c: Lua's allocator, free lists for blocks up to 256 bytes.
                       src/numstr.c: numbers to text, called by the patched Lua (tostring, .., "%.Nf").
                       src/idlegc.c: garbage collection while a frame waits for the vertical sync.
@@ -73,7 +74,7 @@ native/               C engine for the native PSP backend (src/, Makefile, Lua 5
                       src/zip.c: love.data.compress and decompress, all four formats.
                       src/physics/: the LÖVE core that LÖVE 11.5's physics module needs (love.h, love.cpp). The module and Box2D are
                       third_party/love-physics-11.5 (tarball + patch): change them through the patch only.
-tools/lovepsp.lua     Dev steps in Lua: build the EBOOT, package a game, print a directory manifest, diff two screenshots. pbp.lua: title and pictures of an EBOOT.
+tools/lovepsp.lua     Dev steps in Lua: build the EBOOT, play a game in PPSSPP (`run`, with `--profile`), package it, print a directory manifest, diff two screenshots. pbp.lua: title and pictures of an EBOOT.
 tests/                See "Running the tests".
 LOVE-WrapLua/
   core/               Backend-agnostic, no native calls:
@@ -97,7 +98,7 @@ LOVE-WrapLua/
                       imagedraw.lua (draw for both), audio (2 channels), keyboard (+OSK),
                       timer, whileloop (draw/update/controls + touch), event, touch/mouse (Vita)
   PSPNative/          native PSP backend, Lua side: love_psp.lua (the `love.*` layer over the C module
-                      `native`), boot.lua, run.lua (conf.lua, main.lua, love.run, errors, restart), images.lua (newImage, mipmaps, compressed images), fonts.lua (BMFont files, love.font), shaders.lua (love.graphics.newShader), window.lua (love.window, a window larger or smaller than the screen), keys.lua (the pad as a keyboard), pointer.lua (the stick as a mouse, and its cursor), classes.lua (io, debug.getregistry), psp_ffi.lua (ffi shim for LuaJIT-style games)
+                      `native`), boot.lua, run.lua (conf.lua, main.lua, love.run, errors, restart), images.lua (newImage, mipmaps, compressed images), fonts.lua (BMFont files, love.font), shaders.lua (love.graphics.newShader), window.lua (love.window, a window larger or smaller than the screen), keys.lua (the pad as a keyboard), pointer.lua (the stick as a mouse, and its cursor), classes.lua (io, debug.getregistry), profile.lua (profile.txt), psp_ffi.lua (ffi shim for LuaJIT-style games)
   lpp-vita/, PS3/     graphics.lua + graphics/{state,image,draw,font,text,primitives,info},
                       audio, keyboard, timer, whileloop, event
   3DS/                same, plus graphics/scissor.lua, text (deferred CPU print), fileio.lua
@@ -276,12 +277,17 @@ frame rate). Read it and `docs/PPSSPP_2.0.md` before emulator or hardware work.
 
 Engine rules the console taught, none of which PPSSPP enforces: a new engine thread calls `fpu_traps_off()` first
 (`native/src/fpu.h`); nothing draws to the screen before `wait_flip()`; textures in RAM are swizzled (`SWZ_ROW`, `SWZ_X`), canvases
-are not; do not write to the Memory Stick periodically during play, it stalls the game.
+are not; do not write to the Memory Stick periodically during play, it stalls the game
+(`PSP_LOG` keeps its lines in memory on a console until the game ends or fails; PPSSPP gets them at once).
 
 fps figures up to 2026-12-07 come from an older core: do not compare them with 2.0. Never commit or package the
 firmware files.
 
 ### Performance tools
+
+`lua tools/lovepsp.lua run <game> --profile` measures a real game in PPSSPP: milliseconds a frame by function and line of the game, the collector and the
+waits. `luaV_sample` (`lvm.c`, in the patch) makes the next instruction of any coroutine call the sampler, and costs nothing otherwise.
+An engine function that waits wraps the wait in `WAITING` (`native/src/profile.h`). `tests/lua_vm_test.lua` checks the counting on the desktop.
 
 `tests/bench/` counts VM instructions and bytes on the mocks (Lua 5.1 count hook; a console runs about 3M
 instructions per second): `vm_cost.lua` (per call), `vm_profile.lua <mode> <op>` (per source line),

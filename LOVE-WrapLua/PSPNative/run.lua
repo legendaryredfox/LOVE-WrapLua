@@ -75,6 +75,7 @@ local function log(msg)
     local free, block = native.mem()
     PSP_LOG("FATAL: " .. msg .. string.format("  [lua %dKB, free %dKB, largest block %dKB, tex %dKB]", collectgarbage("count"), free / 1024, block / 1024,
         (native.tex_mem and native.tex_mem() or 0) / 1024))
+    lv1lua.flushLog()
 end
 
 -- Loads conf.lua and main.lua and gives back what love.run returns.
@@ -124,6 +125,7 @@ function lv1lua.runGame()
 
     if PSP_ERROR then loop = error_screen(PSP_ERROR)
     else
+        if loadfile("profile.flag") then dofile("profile.lua") end
         loop = false
         local main = call(start)
         if loop == false then loop = main end
@@ -133,9 +135,12 @@ function lv1lua.runGame()
         local result = call(loop)
         if result then return result, result == "error" and report or nil end
         frames = frames + 1
+        if lv1lua.profileFrame then lv1lua.profileFrame() end
         if frames == 1 or frames % 300 == 0 then
             PSP_LOG(string.format("frame %d t=%.1f lua=%dKB free=%dKB tex=%dKB", frames, love.timer.getTime(), collectgarbage("count"), native.mem() / 1024, (native.tex_mem and native.tex_mem() or 0) / 1024))
         end
+        -- the flags of boot.lua look for what stops a game dead: their lines are written at once
+        if frames == 1 and not (native.emulator() or PSP_HOOK or PSP_MEMWATCH or PSP_FRAMELOG) then lv1lua.keepLog() end
     end
     return 1
 end

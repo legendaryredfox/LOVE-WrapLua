@@ -457,6 +457,8 @@ records its usual emulator and the areas it gets wrong in
 - **Start and errors**, native PSP backend: `conf.lua`, `main.lua`, `love.run`, `love.errorhandler` and `love.errhand` work as in LÖVE's own
   `boot.lua`. A game without a handler, or with one that fails, gets a screen with the error and its traceback. HOME sends `quit`, so `love.quit` can
   save, for five seconds at most; it cannot cancel. `t.identity` is what `getIdentity` answers, but there is one save folder, beside the EBOOT. `t.modules` is not read.
+- **`print` and `io.write`**, native PSP backend: lines of `psp_log.txt`, beside the EBOOT. On a console they are written when the game ends or fails, the last
+  thousand of them, because a write to the Memory Stick stops the game for a moment. After a freeze or a power-off they are lost. `io.stdout:write` goes nowhere.
 - **The Lua of the native PSP backend** is 5.1 with what LuaJIT adds and turns on by default: `goto`, `load` with text, a mode and an environment, `xpcall` with
   arguments, `\x` `\z` `\u{}`, `table.move` and the rest of its list (`tests/native_psp/language_cases.lua`). Not there: 64-bit and complex literals (`1LL`, `2i`),
   `string.buffer`, a yield from inside the iterator of a `for` or from a metamethod. An unknown escape such as `"\q"` is taken as the letter, where LuaJIT refuses it.

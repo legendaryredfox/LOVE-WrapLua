@@ -1,7 +1,10 @@
 -- Development steps for the native PSP backend, all in Lua. Run from the project root:
 --   lua tools/lovepsp.lua build [--double] [--opt="-O2"] [--game=balatro]  compile native/EBOOT.PBP (docker pspdev)
 --       FPU_TRAPS=1 in the environment keeps the FPU traps on, to compare with the normal build on a console
---   lua tools/lovepsp.lua package <game> <out_dir> [identity] [title]
+--   lua tools/lovepsp.lua run <game> [out_dir] [--profile] [--seconds=60]  package the game, play it in PPSSPP and show what it prints
+--       out_dir is a folder in the cache unless given; the saves in it stay. --profile tells where the time goes when the game ends.
+--       PPSSPP in the environment is the command of the emulator. Otherwise it is an installed PPSSPP, or its core in RetroArch
+--   lua tools/lovepsp.lua package <game> <out_dir> [identity] [title] [--profile]
 --       <game> is a folder or a .love file. Identity, title and icon come from its conf.lua. Pictures for the PSP's menu can be in the
 --       game's folder by the names of an EBOOT: ICON0.PNG (144x80), PIC1.PNG (480x272, the background), PIC0.PNG, ICON1.PMF, SND0.AT3
 --   lua tools/lovepsp.lua stage <game_dir> <out_dir>           package without the EBOOT (tests)
@@ -88,20 +91,30 @@ end
 -- always returns stereo, so mono files are widened here and marked with a tag the engine reads: LÖVE plays a mono source
 -- quieter than a stereo one, and gives a place only to a mono one. FFmpeg returns some short Ogg files longer or shorter than they
 -- say they are, so each is padded and cut to its own length.
+--
+-- A converted file is kept in the cache under the checksum of its original: only what changed is converted again.
+local CACHE = (os.getenv("XDG_CACHE_HOME") or (os.getenv("HOME") or "/tmp") .. "/.cache") .. "/lovepsp"
+local RECIPE = "1"   -- another one when the conversion changes
 local function convertAudio(dir)
     local out = capture("find " .. q(dir) .. " -type f \\( -iname '*.ogg' -o -iname '*.wav' \\)")
     local n = 0
+    local caches = out ~= "" and run("mkdir -p " .. q(CACHE .. "/audio"))
     for path in out:gmatch("[^\n]+") do
         local mp3 = path:gsub("%.%w+$", ".mp3")
-        local about = capture("ffprobe -v error -select_streams a:0 -show_entries stream=sample_rate,channels,time_base,duration_ts -of default=nw=1 " .. q(path))
-        local filters, mark = {}, " -ac 2"
-        local samples = about:match("duration_ts=(%d+)")
-        if samples and about:match("time_base=1/(%d+)") == about:match("sample_rate=(%d+)") then filters[1] = "apad,atrim=end_sample=" .. samples end
-        if about:match("channels=(%d+)") == "1" then
-            filters[#filters + 1], mark = "pan=stereo|c0=c0|c1=c0", " -metadata channels=1"
+        local sum = caches and capture("md5sum < " .. q(path) .. " 2>/dev/null"):match("^%x+")
+        local known = sum and CACHE .. "/audio/" .. sum .. "-" .. RECIPE .. ".mp3"
+        if not (known and exists(known) and run("cp " .. q(known) .. " " .. q(mp3))) then
+            local about = capture("ffprobe -v error -select_streams a:0 -show_entries stream=sample_rate,channels,time_base,duration_ts -of default=nw=1 " .. q(path))
+            local filters, mark = {}, " -ac 2"
+            local samples = about:match("duration_ts=(%d+)")
+            if samples and about:match("time_base=1/(%d+)") == about:match("sample_rate=(%d+)") then filters[1] = "apad,atrim=end_sample=" .. samples end
+            if about:match("channels=(%d+)") == "1" then
+                filters[#filters + 1], mark = "pan=stereo|c0=c0|c1=c0", " -metadata channels=1"
+            end
+            if filters[1] then mark = mark .. " -af " .. q(table.concat(filters, ",")) end
+            must("ffmpeg -y -v error -i " .. q(path) .. " -vn" .. mark .. " -codec:a libmp3lame -b:a 128k " .. q(mp3), "converting " .. path)
+            if known then run("cp " .. q(mp3) .. " " .. q(known .. ".part") .. " && mv " .. q(known .. ".part") .. " " .. q(known)) end
         end
-        if filters[1] then mark = mark .. " -af " .. q(table.concat(filters, ",")) end
-        must("ffmpeg -y -v error -i " .. q(path) .. " -vn" .. mark .. " -codec:a libmp3lame -b:a 128k " .. q(mp3), "converting " .. path)
         os.remove(path)
         n = n + 1
     end
@@ -185,11 +198,12 @@ local function stage(game, out, identity, title, mp3)
     local conf = gameConf(game)
     identity = identity or text(conf.identity) or game:gsub("/+$", ""):match("([^/]+)$")
     title = title or text(conf.window.title) or text(conf.title) or identity
-    must("rm -rf " .. q(out) .. " && mkdir -p " .. q(out .. "/game") .. " " .. q(out .. "/save")
+    -- what the player saved in a package stays when it is made again
+    must("mkdir -p " .. q(out) .. " && find " .. q(out) .. " -mindepth 1 -maxdepth 1 ! -name save -exec rm -rf {} + && mkdir -p " .. q(out .. "/game") .. " " .. q(out .. "/save")
         .. " " .. q(out .. "/LOVE-WrapLua/core") .. " " .. q(out .. "/LOVE-WrapLua/love-functions"))
     must("cp -R " .. q(game .. "/.") .. " " .. q(out .. "/game/"), "copying the game")
     if not exists(out .. "/game/default.ttf") then must("cp " .. q(FONT) .. " " .. q(out .. "/game/default.ttf")) end
-    for _, f in ipairs({ "boot.lua", "love_psp.lua", "psp_ffi.lua", "shared.lua", "extras.lua", "run.lua", "window.lua", "images.lua", "fonts.lua", "shaders.lua", "keys.lua", "pointer.lua", "classes.lua" }) do
+    for _, f in ipairs({ "boot.lua", "love_psp.lua", "psp_ffi.lua", "shared.lua", "extras.lua", "run.lua", "window.lua", "images.lua", "fonts.lua", "shaders.lua", "keys.lua", "pointer.lua", "classes.lua", "profile.lua" }) do
         must("cp " .. q("LOVE-WrapLua/PSPNative/" .. f) .. " " .. q(out .. "/" .. f))
     end
     for _, f in ipairs(SHARED) do
@@ -204,7 +218,7 @@ local function stage(game, out, identity, title, mp3)
     return title, text(conf.window.icon)
 end
 
-local function package(game, out, identity, title)
+local function package(game, out, identity, title, profile)
     if not exists("native/EBOOT.PBP") then error("build the EBOOT first: lua tools/lovepsp.lua build", 0) end
     local P = dofile("tools/pbp.lua")
     local unpacked
@@ -232,16 +246,60 @@ local function package(game, out, identity, title)
             else print("no icon: ffmpeg did not read " .. icon) end
         end
         write(out .. "/EBOOT.PBP", P.write(pbp))
+        if profile then write(out .. "/profile.flag", "") end
         print("packaged " .. out .. " (" .. name .. ")")
     end)
     if unpacked then run("rm -rf " .. q(unpacked)) end
     if not ok then error(err, 0) end
 end
 
+-- ── run ──────────────────────────────────────────────────────────
+-- The command that opens an EBOOT in an emulator, without the name of the EBOOT.
+local function emulator()
+    local own = os.getenv("PPSSPP")
+    if own and own ~= "" then return own end
+    for _, name in ipairs({ "PPSSPPSDL", "PPSSPPQt", "ppsspp", "ppsspp-sdl", "ppsspp-qt" }) do
+        if run("command -v " .. name .. " >/dev/null 2>&1") then return name end
+    end
+    if run("flatpak info org.ppsspp.PPSSPP >/dev/null 2>&1") then return "flatpak run --filesystem=host org.ppsspp.PPSSPP" end
+    local core = os.getenv("PPSSPP_CORE") or "/usr/lib/x86_64-linux-gnu/libretro/ppsspp_libretro.so"
+    if exists(core) and run("command -v retroarch >/dev/null 2>&1") then return "retroarch -L " .. q(core) end
+    error("no PPSSPP found: install it, or put its command in PPSSPP", 0)
+end
+
+local function play(game, out, profile, seconds)
+    local command = emulator()
+    if not out then   -- a folder for each game, whose name tells two of the same name apart
+        local path = capture("readlink -f " .. q(game)):gsub("\n", "")
+        out = CACHE .. "/run/" .. path:match("([^/]*)$") .. "-" .. capture("printf %s " .. q(path) .. " | cksum"):match("%d+")
+    end
+    package(game, out, nil, nil, profile)
+    out = capture("cd " .. q(out) .. " && pwd"):gsub("\n", "")
+    local log, said = out .. "/psp_log.txt", out .. "/emulator.txt"
+    write(log, "")
+    -- The game's last line closes the emulator, which would stay open. timeout passes the signal on to everything the command started.
+    run("timeout " .. (seconds or 0) .. " " .. command .. " " .. q(out .. "/EBOOT.PBP") .. " > " .. q(said) .. " 2>&1 & p=$!\ntrap 'kill $p' INT TERM\n"
+        .. "tail -n +1 -F " .. q(log) .. " 2>/dev/null & t=$!\n"
+        .. "while kill -0 $p 2>/dev/null; do if tail -n 1 " .. q(log) .. " | grep -qx 'The game has ended.'; then sleep 1; kill $p; break; fi; sleep 0.2; done\n"
+        .. "wait $p 2>/dev/null; sleep 0.3; kill $t; wait $t 2>/dev/null")
+    if read(log) == "" then
+        error("the game did not start. What the emulator said is in " .. said .. ":\n" .. read(said):sub(-1500), 0)
+    end
+    if profile then
+        print("\n" .. (exists(out .. "/profile.txt") and read(out .. "/profile.txt") or "no profile: the game ended before the first one was written"))
+    end
+    print("The package, its saves and psp_log.txt are in " .. out)
+end
+
 -- ── command line ─────────────────────────────────────────────────
 local cmd = arg[1]
 local rest = {}
-for i = 2, #arg do rest[#rest + 1] = arg[i] end
+local flags = {}
+for i = 2, #arg do
+    local name, value = arg[i]:match("^%-%-(%w+)=?(.*)$")
+    if name == "profile" or name == "seconds" then flags[name] = value
+    else rest[#rest + 1] = arg[i] end
+end
 local ok, err = pcall(function()
     if cmd == "build" then
         local opts = {}
@@ -252,8 +310,12 @@ local ok, err = pcall(function()
         end
         build(opts)
     elseif cmd == "package" then
-        if #rest < 2 then error("usage: package <game folder or .love file> <out_dir> [identity] [title]", 0) end
-        package(rest[1], rest[2], rest[3], rest[4])
+        if #rest < 2 then error("usage: package <game folder or .love file> <out_dir> [identity] [title] [--profile]", 0) end
+        package(rest[1], rest[2], rest[3], rest[4], flags.profile)
+    elseif cmd == "run" then
+        if not rest[1] then error("usage: run <game folder or .love file> [out_dir] [--profile] [--seconds=60]", 0) end
+        if flags.seconds and not tonumber(flags.seconds) then error("--seconds needs a number", 0) end
+        play((rest[1]:gsub("(.)/+$", "%1")), rest[2], flags.profile, flags.seconds)
     elseif cmd == "convert" then
         if not rest[1] then error("usage: convert <dir>", 0) end
         print("converted " .. convertAudio(rest[1]) .. " audio files to mp3")
@@ -268,7 +330,7 @@ local ok, err = pcall(function()
         local P = dofile("tools/pngdiff.lua")
         print(P.report(P.compare(P.read(rest[1]), P.read(rest[2]), tonumber(rest[3]), tonumber(rest[4]))))
     else
-        error("usage: lua tools/lovepsp.lua build | package | stage | convert | manifest | pngdiff", 0)
+        error("usage: lua tools/lovepsp.lua build | run | package | stage | convert | manifest | pngdiff", 0)
     end
 end)
 if not ok then io.stderr:write(tostring(err), "\n"); os.exit(1) end

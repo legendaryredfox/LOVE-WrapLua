@@ -1,5 +1,6 @@
+diff --color -ru lua-5.1.5/src/lbaselib.c lua-5.1.5-psp/src/lbaselib.c
 --- lua-5.1.5/src/lbaselib.c	2008-02-14 14:46:22.000000000 -0200
-+++ lua-5.1.5-psp/src/lbaselib.c	2027-01-01 19:28:21.150822125 -0300
++++ lua-5.1.5-psp/src/lbaselib.c	2027-01-01 20:11:54.949278098 -0300
 @@ -18,6 +18,15 @@
  
  #include "lauxlib.h"
@@ -282,8 +283,9 @@
    /* `newproxy' needs a weaktable as upvalue */
    lua_createtable(L, 0, 1);  /* new table `w' */
    lua_pushvalue(L, -1);  /* `w' will be its own metatable */
+diff --color -ru lua-5.1.5/src/ldblib.c lua-5.1.5-psp/src/ldblib.c
 --- lua-5.1.5/src/ldblib.c	2009-08-04 15:50:18.000000000 -0300
-+++ lua-5.1.5-psp/src/ldblib.c	2027-01-01 20:11:39.782010392 -0300
++++ lua-5.1.5-psp/src/ldblib.c	2027-01-01 20:11:54.949278098 -0300
 @@ -16,6 +16,10 @@
  
  #include "lauxlib.h"
@@ -394,8 +396,9 @@
    {"debug", db_debug},
    {"getfenv", db_getfenv},
    {"gethook", db_gethook},
+diff --color -ru lua-5.1.5/src/ldebug.c lua-5.1.5-psp/src/ldebug.c
 --- lua-5.1.5/src/ldebug.c	2008-05-08 13:56:26.000000000 -0300
-+++ lua-5.1.5-psp/src/ldebug.c	2027-01-01 19:28:21.149821933 -0300
++++ lua-5.1.5-psp/src/ldebug.c	2027-01-01 20:11:54.950278115 -0300
 @@ -128,8 +128,10 @@
    CallInfo *ci = L->base_ci + ar->i_ci;
    const char *name = findlocal(L, ci, n);
@@ -512,8 +515,9 @@
    if (GET_OPCODE(i) == OP_CALL || GET_OPCODE(i) == OP_TAILCALL ||
        GET_OPCODE(i) == OP_TFORLOOP)
      return getobjname(L, ci, GETARG_A(i), name);
+diff --color -ru lua-5.1.5/src/ldo.c lua-5.1.5-psp/src/ldo.c
 --- lua-5.1.5/src/ldo.c	2012-01-18 00:27:10.000000000 -0200
-+++ lua-5.1.5-psp/src/ldo.c	2027-01-01 19:28:21.150822125 -0300
++++ lua-5.1.5-psp/src/ldo.c	2027-01-01 20:11:54.950278115 -0300
 @@ -13,6 +13,7 @@
  #define LUA_CORE
  
@@ -678,8 +682,9 @@
    return status;
  }
  
+diff --color -ru lua-5.1.5/src/ldo.h lua-5.1.5-psp/src/ldo.h
 --- lua-5.1.5/src/ldo.h	2007-12-27 11:02:25.000000000 -0200
-+++ lua-5.1.5-psp/src/ldo.h	2027-01-01 19:23:54.612184460 -0300
++++ lua-5.1.5-psp/src/ldo.h	2027-01-01 20:11:54.950278115 -0300
 @@ -49,6 +49,8 @@
  LUAI_FUNC void luaD_growstack (lua_State *L, int n);
  
@@ -689,8 +694,9 @@
  LUAI_FUNC int luaD_rawrunprotected (lua_State *L, Pfunc f, void *ud);
  
  LUAI_FUNC void luaD_seterrorobj (lua_State *L, int errcode, StkId oldtop);
+diff --color -ru lua-5.1.5/src/ldump.c lua-5.1.5-psp/src/ldump.c
 --- lua-5.1.5/src/ldump.c	2007-12-27 11:02:25.000000000 -0200
-+++ lua-5.1.5-psp/src/ldump.c	2027-01-01 19:23:54.612184460 -0300
++++ lua-5.1.5-psp/src/ldump.c	2027-01-01 20:11:54.950278115 -0300
 @@ -12,6 +12,7 @@
  #include "lua.h"
  
@@ -719,8 +725,9 @@
  
  static void DumpFunction(const Proto* f, const TString* p, DumpState* D);
  
+diff --color -ru lua-5.1.5/src/lgc.c lua-5.1.5-psp/src/lgc.c
 --- lua-5.1.5/src/lgc.c	2011-03-18 15:05:38.000000000 -0300
-+++ lua-5.1.5-psp/src/lgc.c	2027-01-01 19:23:54.612184460 -0300
++++ lua-5.1.5-psp/src/lgc.c	2027-01-01 21:38:04.671792275 -0300
 @@ -364,8 +364,10 @@
      i = sizenode(h);
      while (i--) {
@@ -733,8 +740,60 @@
          setnilvalue(gval(n));  /* remove value ... */
          removeentry(n);  /* remove entry from table */
        }
+@@ -442,6 +444,9 @@
+ }
+ 
+ 
++volatile int luaC_running = 0;  /* 1 while the collector works, 0 in the finalizers it calls */
++
++
+ static void GCTM (lua_State *L) {
+   global_State *g = G(L);
+   GCObject *o = g->tmudata->gch.next;  /* get first element */
+@@ -464,7 +469,10 @@
+     setobj2s(L, L->top, tm);
+     setuvalue(L, L->top+1, udata);
+     L->top += 2;
++    int running = luaC_running;
++    luaC_running = 0;
+     luaD_call(L, L->top - 2, 0);
++    luaC_running = running;
+     L->allowhook = oldah;  /* restore hooks */
+     g->GCthreshold = oldt;  /* restore threshold */
+   }
+@@ -613,11 +621,13 @@
+   if (lim == 0)
+     lim = (MAX_LUMEM-1)/2;  /* no limit */
+   g->gcdept += g->totalbytes - g->GCthreshold;
++  luaC_running = 1;
+   do {
+     lim -= singlestep(L);
+     if (g->gcstate == GCSpause)
+       break;
+   } while (lim > 0);
++  luaC_running = 0;
+   if (g->gcstate != GCSpause) {
+     if (g->gcdept < GCSTEPSIZE)
+       g->GCthreshold = g->totalbytes + GCSTEPSIZE;  /* - lim/g->gcstepmul;*/
+@@ -634,6 +644,7 @@
+ 
+ void luaC_fullgc (lua_State *L) {
+   global_State *g = G(L);
++  luaC_running = 1;
+   if (g->gcstate <= GCSpropagate) {
+     /* reset sweep marks to sweep all elements (returning them to white) */
+     g->sweepstrgc = 0;
+@@ -654,6 +665,7 @@
+   while (g->gcstate != GCSpause) {
+     singlestep(L);
+   }
++  luaC_running = 0;
+   setthreshold(g);
+ }
+ 
+diff --color -ru lua-5.1.5/src/liolib.c lua-5.1.5-psp/src/liolib.c
 --- lua-5.1.5/src/liolib.c	2010-05-14 12:33:51.000000000 -0300
-+++ lua-5.1.5-psp/src/liolib.c	2027-01-01 19:28:41.374687945 -0300
++++ lua-5.1.5-psp/src/liolib.c	2027-01-01 20:11:54.951278133 -0300
 @@ -231,16 +231,22 @@
  static int io_readline (lua_State *L);
  
@@ -869,8 +928,9 @@
  }
  
  /* }====================================================== */
+diff --color -ru lua-5.1.5/src/llex.c lua-5.1.5-psp/src/llex.c
 --- lua-5.1.5/src/llex.c	2009-11-23 12:58:22.000000000 -0200
-+++ lua-5.1.5-psp/src/llex.c	2027-01-01 19:27:19.688949378 -0300
++++ lua-5.1.5-psp/src/llex.c	2027-01-01 20:11:54.951278133 -0300
 @@ -39,7 +39,7 @@
      "end", "false", "for", "function", "if",
      "in", "local", "nil", "not", "or", "repeat",
@@ -1020,8 +1080,9 @@
            ts = luaX_newstring(ls, luaZ_buffer(ls->buff),
                                    luaZ_bufflen(ls->buff));
            if (ts->tsv.reserved > 0)  /* reserved word? */
+diff --color -ru lua-5.1.5/src/llex.h lua-5.1.5-psp/src/llex.h
 --- lua-5.1.5/src/llex.h	2007-12-27 11:02:25.000000000 -0200
-+++ lua-5.1.5-psp/src/llex.h	2027-01-01 19:27:19.687949183 -0300
++++ lua-5.1.5-psp/src/llex.h	2027-01-01 20:11:54.951278133 -0300
 @@ -28,7 +28,7 @@
    TK_IF, TK_IN, TK_LOCAL, TK_NIL, TK_NOT, TK_OR, TK_REPEAT,
    TK_RETURN, TK_THEN, TK_TRUE, TK_UNTIL, TK_WHILE,
@@ -1039,8 +1100,9 @@
    TString *source;  /* current source name */
    char decpoint;  /* locale decimal point */
  } LexState;
+diff --color -ru lua-5.1.5/src/lmathlib.c lua-5.1.5-psp/src/lmathlib.c
 --- lua-5.1.5/src/lmathlib.c	2007-12-27 11:02:25.000000000 -0200
-+++ lua-5.1.5-psp/src/lmathlib.c	2027-01-01 19:28:21.151822316 -0300
++++ lua-5.1.5-psp/src/lmathlib.c	2027-01-01 20:11:54.952278151 -0300
 @@ -17,6 +17,43 @@
  #include "lualib.h"
  
@@ -1101,8 +1163,9 @@
    return 1;
  }
  
+diff --color -ru lua-5.1.5/src/loadlib.c lua-5.1.5-psp/src/loadlib.c
 --- lua-5.1.5/src/loadlib.c	2009-09-09 10:17:16.000000000 -0300
-+++ lua-5.1.5-psp/src/loadlib.c	2027-01-01 19:28:21.152822508 -0300
++++ lua-5.1.5-psp/src/loadlib.c	2027-01-01 20:11:54.952278151 -0300
 @@ -348,14 +348,9 @@
  }
  
@@ -1167,8 +1230,9 @@
    {"loadlib", ll_loadlib},
    {"seeall", ll_seeall},
    {NULL, NULL}
+diff --color -ru lua-5.1.5/src/lobject.c lua-5.1.5-psp/src/lobject.c
 --- lua-5.1.5/src/lobject.c	2007-12-27 11:02:25.000000000 -0200
-+++ lua-5.1.5-psp/src/lobject.c	2027-01-01 19:28:21.150822125 -0300
++++ lua-5.1.5-psp/src/lobject.c	2027-01-01 20:11:54.952278151 -0300
 @@ -87,10 +87,30 @@
  }
  
@@ -1200,8 +1264,9 @@
    if (*endptr == 'x' || *endptr == 'X')  /* maybe an hexadecimal constant? */
      *result = cast_num(strtoul(s, &endptr, 16));
    if (*endptr == '\0') return 1;  /* most common case */
+diff --color -ru lua-5.1.5/src/lobject.h lua-5.1.5-psp/src/lobject.h
 --- lua-5.1.5/src/lobject.h	2008-08-06 10:29:48.000000000 -0300
-+++ lua-5.1.5-psp/src/lobject.h	2027-01-01 19:23:54.612184460 -0300
++++ lua-5.1.5-psp/src/lobject.h	2027-01-01 20:11:54.952278151 -0300
 @@ -320,12 +320,12 @@
  ** Tables
  */
@@ -1221,8 +1286,9 @@
  } TKey;
  
  
+diff --color -ru lua-5.1.5/src/lopcodes.c lua-5.1.5-psp/src/lopcodes.c
 --- lua-5.1.5/src/lopcodes.c	2007-12-27 11:02:25.000000000 -0200
-+++ lua-5.1.5-psp/src/lopcodes.c	2027-01-01 19:23:54.613184691 -0300
++++ lua-5.1.5-psp/src/lopcodes.c	2027-01-01 20:11:54.952278151 -0300
 @@ -8,6 +8,7 @@
  #define LUA_CORE
  
@@ -1279,8 +1345,9 @@
 +    SET_OPCODE(i, plain[op - NUM_OPCODES]);
 +  return i;
 +}
+diff --color -ru lua-5.1.5/src/lopcodes.h lua-5.1.5-psp/src/lopcodes.h
 --- lua-5.1.5/src/lopcodes.h	2007-12-27 11:02:25.000000000 -0200
-+++ lua-5.1.5-psp/src/lopcodes.h	2027-01-01 19:27:19.694950549 -0300
++++ lua-5.1.5-psp/src/lopcodes.h	2027-01-01 20:11:54.953278169 -0300
 @@ -201,7 +201,8 @@
                          if R(A+3) ~= nil then R(A+2)=R(A+3) else pc++	*/ 
  OP_SETLIST,/*	A B C	R(A)[(C-1)*FPF+i] := R(A+i), 1 <= i <= B	*/
@@ -1319,8 +1386,9 @@
  
  /*===========================================================================
    Notes:
+diff --color -ru lua-5.1.5/src/loslib.c lua-5.1.5-psp/src/loslib.c
 --- lua-5.1.5/src/loslib.c	2008-01-18 14:38:18.000000000 -0200
-+++ lua-5.1.5-psp/src/loslib.c	2027-01-01 19:28:21.152822508 -0300
++++ lua-5.1.5-psp/src/loslib.c	2027-01-01 20:11:54.953278169 -0300
 @@ -214,7 +214,8 @@
  
  
@@ -1331,8 +1399,9 @@
  }
  
  static const luaL_Reg syslib[] = {
+diff --color -ru lua-5.1.5/src/lparser.c lua-5.1.5-psp/src/lparser.c
 --- lua-5.1.5/src/lparser.c	2011-10-21 17:31:42.000000000 -0200
-+++ lua-5.1.5-psp/src/lparser.c	2027-01-01 19:27:19.693950353 -0300
++++ lua-5.1.5-psp/src/lparser.c	2027-01-01 20:11:54.953278169 -0300
 @@ -40,6 +40,7 @@
  typedef struct BlockCnt {
    struct BlockCnt *previous;  /* chain */
@@ -1556,8 +1625,9 @@
      default: {
        exprstat(ls);
        return 0;  /* to avoid warnings */
+diff --color -ru lua-5.1.5/src/lparser.h lua-5.1.5-psp/src/lparser.h
 --- lua-5.1.5/src/lparser.h	2007-12-27 11:02:25.000000000 -0200
-+++ lua-5.1.5-psp/src/lparser.h	2027-01-01 19:27:19.692950158 -0300
++++ lua-5.1.5-psp/src/lparser.h	2027-01-01 20:11:54.953278169 -0300
 @@ -54,6 +54,21 @@
  struct BlockCnt;  /* defined in lparser.c */
  
@@ -1595,8 +1665,9 @@
                                              const char *name);
  
  
+diff --color -ru lua-5.1.5/src/lstrlib.c lua-5.1.5-psp/src/lstrlib.c
 --- lua-5.1.5/src/lstrlib.c	2010-05-14 12:34:19.000000000 -0300
-+++ lua-5.1.5-psp/src/lstrlib.c	2027-01-01 19:28:21.151822316 -0300
++++ lua-5.1.5-psp/src/lstrlib.c	2027-01-01 20:11:54.954278186 -0300
 @@ -19,6 +19,10 @@
  #include "lauxlib.h"
  #include "lualib.h"
@@ -1729,8 +1800,9 @@
          default: {  /* also treat cases `pnLlh' */
            return luaL_error(L, "invalid option " LUA_QL("%%%c") " to "
                                 LUA_QL("format"), *(strfrmt - 1));
+diff --color -ru lua-5.1.5/src/ltable.c lua-5.1.5-psp/src/ltable.c
 --- lua-5.1.5/src/ltable.c	2007-12-28 13:32:23.000000000 -0200
-+++ lua-5.1.5-psp/src/ltable.c	2027-01-01 19:23:54.613184691 -0300
++++ lua-5.1.5-psp/src/ltable.c	2027-01-01 20:11:54.954278186 -0300
 @@ -46,6 +46,9 @@
  
  #define MAXASIZE	(1 << MAXBITS)
@@ -1867,8 +1939,9 @@
            return gval(n);  /* that's it */
          else n = gnext(n);
        } while (n);
+diff --color -ru lua-5.1.5/src/ltable.h lua-5.1.5-psp/src/ltable.h
 --- lua-5.1.5/src/ltable.h	2007-12-27 11:02:25.000000000 -0200
-+++ lua-5.1.5-psp/src/ltable.h	2027-01-01 19:23:54.613184691 -0300
++++ lua-5.1.5-psp/src/ltable.h	2027-01-01 20:11:54.954278186 -0300
 @@ -11,11 +11,12 @@
  
  
@@ -1885,8 +1958,9 @@
  
  
  LUAI_FUNC const TValue *luaH_getnum (Table *t, int key);
+diff --color -ru lua-5.1.5/src/ltablib.c lua-5.1.5-psp/src/ltablib.c
 --- lua-5.1.5/src/ltablib.c	2008-02-14 14:46:58.000000000 -0200
-+++ lua-5.1.5-psp/src/ltablib.c	2027-01-01 19:28:21.151822316 -0300
++++ lua-5.1.5-psp/src/ltablib.c	2027-01-01 20:11:54.954278186 -0300
 @@ -266,7 +266,32 @@
  /* }====================================================== */
  
@@ -1920,8 +1994,9 @@
    {"concat", tconcat},
    {"foreach", foreach},
    {"foreachi", foreachi},
+diff --color -ru lua-5.1.5/src/ltm.h lua-5.1.5-psp/src/ltm.h
 --- lua-5.1.5/src/ltm.h	2007-12-27 11:02:25.000000000 -0200
-+++ lua-5.1.5-psp/src/ltm.h	2027-01-01 19:23:54.614184923 -0300
++++ lua-5.1.5-psp/src/ltm.h	2027-01-01 20:11:54.955278204 -0300
 @@ -38,6 +38,11 @@
  
  
@@ -1934,8 +2009,9 @@
  #define gfasttm(g,et,e) ((et) == NULL ? NULL : \
    ((et)->flags & (1u<<(e))) ? NULL : luaT_gettm(et, e, (g)->tmname[e]))
  
+diff --color -ru lua-5.1.5/src/luaconf.h lua-5.1.5-psp/src/luaconf.h
 --- lua-5.1.5/src/luaconf.h	2008-02-11 14:25:08.000000000 -0200
-+++ lua-5.1.5-psp/src/luaconf.h	2027-01-01 19:29:19.279893905 -0300
++++ lua-5.1.5-psp/src/luaconf.h	2027-01-01 20:11:54.955278204 -0300
 @@ -348,7 +348,7 @@
  ** CHANGE it to 2 if you want the old behaviour, or undefine it to turn
  ** off the advisory error when nesting [[...]].
@@ -2007,8 +2083,9 @@
  #define luai_numunm(a)		(-(a))
  #define luai_numeq(a,b)		((a)==(b))
  #define luai_numlt(a,b)		((a)<(b))
+diff --color -ru lua-5.1.5/src/lua.h lua-5.1.5-psp/src/lua.h
 --- lua-5.1.5/src/lua.h	2012-01-13 18:36:20.000000000 -0200
-+++ lua-5.1.5-psp/src/lua.h	2027-01-01 19:27:19.694950549 -0300
++++ lua-5.1.5-psp/src/lua.h	2027-01-01 20:11:54.955278204 -0300
 @@ -351,6 +351,8 @@
    const char *source;	/* (S) */
    int currentline;	/* (l) */
@@ -2018,8 +2095,9 @@
    int linedefined;	/* (S) */
    int lastlinedefined;	/* (S) */
    char short_src[LUA_IDSIZE]; /* (S) */
+diff --color -ru lua-5.1.5/src/lundump.c lua-5.1.5-psp/src/lundump.c
 --- lua-5.1.5/src/lundump.c	2008-04-04 16:51:41.000000000 -0300
-+++ lua-5.1.5-psp/src/lundump.c	2027-01-01 19:23:54.614184923 -0300
++++ lua-5.1.5-psp/src/lundump.c	2027-01-01 20:11:54.955278204 -0300
 @@ -16,6 +16,7 @@
  #include "lfunc.h"
  #include "lmem.h"
@@ -2036,8 +2114,9 @@
   S->L->top--;
   S->L->nCcalls--;
   return f;
+diff --color -ru lua-5.1.5/src/lvm.c lua-5.1.5-psp/src/lvm.c
 --- lua-5.1.5/src/lvm.c	2011-08-17 17:43:11.000000000 -0300
-+++ lua-5.1.5-psp/src/lvm.c	2027-01-01 19:31:13.073322978 -0300
++++ lua-5.1.5-psp/src/lvm.c	2027-01-01 21:37:50.777633413 -0300
 @@ -28,6 +28,9 @@
  
  
@@ -2048,7 +2127,7 @@
  /* limit for table tag-method chains (to avoid loops) */
  #define MAXTAGLOOP	100
  
-@@ -344,51 +347,252 @@
+@@ -344,51 +347,276 @@
  
  #define runtime_check(L, c)	{ if (!(c)) break; }
  
@@ -2235,6 +2314,18 @@
 +#else
 +#define NEXT continue
 +#endif
++/* A profiler in another thread, which stops this one wherever it is, calls luaV_sample. The next instruction that starts, of whatever
++   coroutine, calls luaV_sampler first, with savedpc after that instruction. Costs nothing until then. */
++void (*luaV_sampler) (lua_State *L) = NULL;
++static volatile int sample_asked = 0;
++void luaV_sample (void) {
++#ifdef THREADED
++  int op;
++  if (disptab[64] == NULL) return;
++  for (op = 0; op < 64; op++) disptab[op] = disptab[op + 64];
++#endif
++  sample_asked = 1;
++}
  void luaV_execute (lua_State *L, int nexeccalls) {
 +  static const void *const labels[NUM_ALL_OPCODES] = {
 +    &&L_OP_MOVE,
@@ -2311,10 +2402,22 @@
 -    StkId ra;
 +    if (0) { L_HOOK: pc--; }
 +    i = *pc++;
++    if (sample_asked) {
++      const Instruction *oldpc = L->savedpc;
++#ifdef THREADED
++      int op;
++      for (op = 0; op < 64; op++)
++        disptab[op] = labels[op < NUM_ALL_OPCODES ? op : 0];
++#endif
++      sample_asked = 0;
++      L->savedpc = pc;
++      if (luaV_sampler) luaV_sampler(L);
++      L->savedpc = oldpc;
++    }
      if ((L->hookmask & (LUA_MASKLINE | LUA_MASKCOUNT)) &&
          (--L->hookcount == 0 || L->hookmask & LUA_MASKLINE)) {
        traceexec(L, pc);
-@@ -397,105 +601,157 @@
+@@ -397,105 +625,157 @@
          return;
        }
        base = L->base;
@@ -2372,10 +2475,7 @@
          Protect(luaV_gettable(L, &g, rb, ra));
 -        continue;
 +        NEXT;
-       }
--      case OP_GETTABLE: {
--        Protect(luaV_gettable(L, RB(i), RKC(i), ra));
--        continue;
++      }
 +      L_OP_GETTABLE: case OP_GETTABLE: {
 +        const TValue *rb = RB(i);
 +        TValue *rc = RKC(i);
@@ -2390,14 +2490,17 @@
 +        Protect(luaV_gettable(L, rb, rc, ra));
 +        NEXT;
        }
--      case OP_SETGLOBAL: {
+-      case OP_GETTABLE: {
+-        Protect(luaV_gettable(L, RB(i), RKC(i), ra));
+-        continue;
 +      L_OP_GETFIELD: case OP_GETFIELD: {
 +        const TValue *rb = RB(i);
 +        TValue *rc = KC(i);
 +        if (ttistable(rb)) get_field(hvalue(rb), rawtsvalue(rc));
 +        Protect(luaV_gettable(L, rb, rc, ra));
 +        NEXT;
-+      }
+       }
+-      case OP_SETGLOBAL: {
 +      L_OP_SETGLOBAL: case OP_SETGLOBAL: {
          TValue g;
 +        set_field(cl->env, rawtsvalue(KBx(i)), ra);
@@ -2513,7 +2616,7 @@
          TValue *rb = RB(i);
          if (ttisnumber(rb)) {
            lua_Number nb = nvalue(rb);
-@@ -504,14 +760,14 @@
+@@ -504,14 +784,14 @@
          else {
            Protect(Arith(L, ra, rb, rb, TM_UNM));
          }
@@ -2532,7 +2635,7 @@
          const TValue *rb = RB(i);
          switch (ttype(rb)) {
            case LUA_TTABLE: {
-@@ -529,65 +785,140 @@
+@@ -529,65 +809,140 @@
              )
            }
          }
@@ -2553,14 +2656,14 @@
          dojump(L, pc, GETARG_sBx(i));
 -        continue;
 +        NEXT;
-       }
--      case OP_EQ: {
++      }
 +      L_OP_EQK: case OP_EQK: {
 +        const TValue *rb = REGB(i);
 +        const TValue *rc = KC(i);
 +        cond_jump((ttype(rb) == ttype(rc) && same_simple(rb, rc)) == GETARG_A(i));
 +        NEXT;
-+      }
+       }
+-      case OP_EQ: {
 +      L_OP_EQ: case OP_EQ: {
          TValue *rb = RKB(i);
          TValue *rc = RKC(i);
@@ -2700,7 +2803,7 @@
          switch (luaD_precall(L, ra, nresults)) {
            case PCRLUA: {
              nexeccalls++;
-@@ -597,18 +928,41 @@
+@@ -597,18 +952,41 @@
              /* it was a C function (`precall' called it); adjust results */
              if (nresults >= 0) L->top = L->ci->top;
              base = L->base;
@@ -2745,7 +2848,7 @@
          switch (luaD_precall(L, ra, LUA_MULTRET)) {
            case PCRLUA: {
              /* tail call: put new frame in place of previous one */
-@@ -629,18 +983,35 @@
+@@ -629,18 +1007,35 @@
            }
            case PCRC: {  /* it was a C function (`precall' called it) */
              base = L->base;
@@ -2784,7 +2887,7 @@
          b = luaD_poscall(L, ra);
          if (--nexeccalls == 0)  /* was previous function running `here'? */
            return;  /* no: return */
-@@ -651,7 +1022,7 @@
+@@ -651,7 +1046,7 @@
            goto reentry;
          }
        }
@@ -2793,7 +2896,7 @@
          lua_Number step = nvalue(ra+2);
          lua_Number idx = luai_numadd(nvalue(ra), step); /* increment index */
          lua_Number limit = nvalue(ra+1);
-@@ -661,9 +1032,9 @@
+@@ -661,9 +1056,9 @@
            setnvalue(ra, idx);  /* update internal index... */
            setnvalue(ra+3, idx);  /* ...and external index */
          }
@@ -2805,7 +2908,7 @@
          const TValue *init = ra;
          const TValue *plimit = ra+1;
          const TValue *pstep = ra+2;
-@@ -676,10 +1047,36 @@
+@@ -676,10 +1071,36 @@
            luaG_runerror(L, LUA_QL("for") " step must be a number");
          setnvalue(ra, luai_numsub(nvalue(ra), nvalue(pstep)));
          dojump(L, pc, GETARG_sBx(i));
@@ -2844,7 +2947,7 @@
          setobjs2s(L, cb+2, ra+2);
          setobjs2s(L, cb+1, ra+1);
          setobjs2s(L, cb, ra);
-@@ -692,9 +1089,9 @@
+@@ -692,9 +1113,9 @@
            dojump(L, pc, GETARG_sBx(*pc));  /* jump back */
          }
          pc++;
@@ -2856,7 +2959,7 @@
          int n = GETARG_B(i);
          int c = GETARG_C(i);
          int last;
-@@ -714,13 +1111,14 @@
+@@ -714,13 +1135,14 @@
            setobj2t(L, luaH_setnum(L, h, last--), val);
            luaC_barriert(L, h, val);
          }
@@ -2875,7 +2978,7 @@
          Proto *p;
          Closure *ncl;
          int nup, j;
-@@ -738,9 +1136,9 @@
+@@ -738,9 +1160,9 @@
          }
          setclvalue(L, ra, ncl);
          Protect(luaC_checkGC(L));
@@ -2887,7 +2990,7 @@
          int b = GETARG_B(i) - 1;
          int j;
          CallInfo *ci = L->ci;
-@@ -759,9 +1157,10 @@
+@@ -759,9 +1181,10 @@
              setnilvalue(ra + j);
            }
          }

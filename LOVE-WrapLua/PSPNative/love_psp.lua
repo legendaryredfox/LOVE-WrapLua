@@ -23,9 +23,24 @@ local unpack = unpack
 local DEFAULT_FONT = (PSP_CONFIG or {}).font or "default.ttf"
 local GAME, SAVE = "game/", "save/"
 
-function PSP_LOG(msg)
+-- A write to the Memory Stick stops the game for a moment, so on a console the lines of a game that plays are kept in memory until it ends.
+local kept, first, last, KEEP = nil, 1, 0, 1000
+local function write_log(text)
     local f = io.open("psp_log.txt", "a")
-    if f then f:write(tostring(msg), "\n"); f:close() end
+    if f then f:write(text, "\n"); f:close() end
+end
+function PSP_LOG(msg)
+    msg = tostring(msg)
+    if not kept then return write_log(msg) end
+    last = last + 1
+    kept[last] = msg
+    if last - first >= KEEP then kept[first] = nil; first = first + 1 end
+end
+local function flush_log()
+    if not kept or last < first then return end
+    local lost = first > 1 and "(" .. first - 1 .. " lines lost)\n" or ""
+    write_log(lost .. table.concat(kept, "\n", first, last))
+    kept, first, last = {}, 1, 0
 end
 
 -- LÖVE runs games on LuaJIT, whose math.randomseed uses the whole number; Lua 5.1 casts the seed to int, so every
@@ -126,6 +141,7 @@ lv1lua.fileio.write = function(path, data)
 end
 -- Before the program ends: let the threads finish the files they are writing, for 4 seconds at most.
 local function finish_writes()
+    if lv1lua.writeProfile then lv1lua.writeProfile() end
     local t = N.time()
     love.thread._step()
     while writing > 0 and N.time() - t < 4 do
@@ -133,11 +149,16 @@ local function finish_writes()
         love.thread._step()
     end
     lv1lua.core.closeOpenFiles()
+    flush_log()
 end
 lv1lua.finishWrites = finish_writes
+lv1lua.flushLog = flush_log
+function lv1lua.keepLog() kept = kept or {} end
+-- The last line tells `lovepsp.lua run` to close the emulator.
+local function leave() finish_writes(); write_log("The game has ended.") end
 do
     local exit = N.exit
-    N.exit = function() finish_writes(); return exit() end
+    N.exit = function() leave(); return exit() end
 end
 lv1lua.exists = lv1lua.fileio.exists
 love.filesystem = {}
@@ -652,7 +673,7 @@ function g.present()
         PSP_LOG(string.format("present #%d t=%.1f lua=%dKB tex=%dKB draws/frame~%d canvas=%s", present_n, love.timer.getTime(), collectgarbage("count"), (N.tex_mem and N.tex_mem() or 0) / 1024, draws_n, tostring(current_canvas ~= nil)))
     end
     draws_n = 0
-    if N.exit_due() then finish_writes() end
+    if N.exit_due() then leave() end
     if not screenshots[1] then lv1lua.pointer.draw() end   -- a screenshot has no cursor
     N.end_frame(true)
     if screenshots[1] then flushScreenshots() end

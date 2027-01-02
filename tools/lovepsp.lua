@@ -189,7 +189,7 @@ local function stage(game, out, identity, title, mp3)
         .. " " .. q(out .. "/LOVE-WrapLua/core") .. " " .. q(out .. "/LOVE-WrapLua/love-functions"))
     must("cp -R " .. q(game .. "/.") .. " " .. q(out .. "/game/"), "copying the game")
     if not exists(out .. "/game/default.ttf") then must("cp " .. q(FONT) .. " " .. q(out .. "/game/default.ttf")) end
-    for _, f in ipairs({ "boot.lua", "love_psp.lua", "psp_ffi.lua", "shared.lua", "extras.lua", "run.lua", "window.lua", "images.lua", "fonts.lua", "shaders.lua", "keys.lua", "pointer.lua", "classes.lua" }) do
+    for _, f in ipairs({ "boot.lua", "love_psp.lua", "psp_ffi.lua", "shared.lua", "extras.lua", "run.lua", "window.lua", "images.lua", "fonts.lua", "shaders.lua", "keys.lua", "pointer.lua", "classes.lua", "profile.lua" }) do
         must("cp " .. q("LOVE-WrapLua/PSPNative/" .. f) .. " " .. q(out .. "/" .. f))
     end
     for _, f in ipairs(SHARED) do

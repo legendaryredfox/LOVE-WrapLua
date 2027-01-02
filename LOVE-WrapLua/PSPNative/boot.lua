@@ -12,17 +12,34 @@ dofile("love_psp.lua")
 dofile("shared.lua")
 dofile("extras.lua")
 dofile("run.lua")
+-- There is no console to print to: the lines go to psp_log.txt, which `lovepsp.lua run` shows.
+function print(...)
+    local t = { ... }
+    for i = 1, select("#", ...) do t[i] = tostring(t[i]) end
+    PSP_LOG(table.concat(t, "\t"))
+end
+do
+    -- io.write to the standard output too
+    local write, output, stdout, line = io.write, io.output, io.stdout, ""
+    function io.write(...)
+        if output() ~= stdout then return write(...) end
+        for i = 1, select("#", ...) do
+            local v = select(i, ...)
+            if type(v) ~= "string" and type(v) ~= "number" then
+                error("bad argument #" .. i .. " to 'write' (string expected, got " .. (v == nil and "nil" or type(v)) .. ")", 2)
+            end
+            line = line .. v
+        end
+        local text, rest = line:match("^(.*)\n(.*)$")
+        if text then line = rest; PSP_LOG(text) end
+        return true
+    end
+end
 -- ffi/jit/table.new shim for games written for LuaJIT (psp_ffi.lua is shipped with the backend)
 local ffi_shim = loadfile("psp_ffi.lua"); if ffi_shim then package.preload.ffi = ffi_shim; ffi_shim() end
 -- trace_require.flag next to the EBOOT: log every require (enter/leave) to find where a boot stops
 if loadfile("trace_require.flag") then
     local real, depth = require, 0
-    -- game print() output goes to psp_log.txt too (otherwise it is lost on the PSP)
-    function print(...)
-        local t = { ... }
-        for i = 1, select("#", ...) do t[i] = tostring(t[i]) end
-        PSP_LOG("print: " .. table.concat(t, "\t"))
-    end
     local gi = love.filesystem.getInfo
     love.filesystem.getInfo = function(path, ...)
         local r = gi(path, ...)

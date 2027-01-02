@@ -27,6 +27,7 @@
 #include "dxt.h"
 #include "quant.h"
 #include "shader.h"
+#include "profile.h"
 
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG
@@ -584,7 +585,7 @@ static void poly_begin(void) { if (tex_mode_on) { sceGuDisable(GU_TEXTURE_2D); t
 static unsigned flip_vcount; static int flip_pending = 0;
 static void wait_flip(void) {
     if (!flip_pending) return;
-    if (sceDisplayGetVcount() == flip_vcount) sceDisplayWaitVblankStart();
+    if (sceDisplayGetVcount() == flip_vcount) WAITING(PROFILE_SCREEN, sceDisplayWaitVblankStart());
     flip_pending = 0;
 }
 static void target_touch(void);
@@ -1468,7 +1469,7 @@ static int l_canvas_pixel(lua_State *L) {
 static void gpu_wait(void) {
     flush_batch();
     sceGuFinish();
-    sceGuSync(0, 0);
+    WAITING(PROFILE_GPU, sceGuSync(0, 0));
     gpu_reads = 0;
     free_now();
 }
@@ -1552,7 +1553,7 @@ static int l_clear(lua_State *L) { trace("clear");
         alpha_apply();
         return 0;
     }
-    if (flip_pending) idle_collect(L, flip_vcount);
+    if (flip_pending) WAITING(PROFILE_SCREEN, idle_collect(L, flip_vcount));
     wait_flip();
     if (win.on && !bars_drawn[screen_draw_off != 0]) {
         sceGuScissor(0, 0, SCR_W, SCR_H);
@@ -1585,7 +1586,7 @@ static int l_end(lua_State *L) {
     flush_batch();
     if (cur_target) { target_leave(); target_apply(); }
     sceGuFinish(); trace("sync");
-    sceGuSync(0, 0);
+    WAITING(PROFILE_GPU, sceGuSync(0, 0));
     gpu_reads = 0;
     free_now();
     trace("vblank");
@@ -2383,7 +2384,7 @@ static int l_pad(lua_State *L) { trace("pad");
     return 3;
 }
 static int l_time(lua_State *L) { lua_pushnumber(L, sceKernelGetSystemTimeWide() / 1000000.0); return 1; }
-static int l_sleep(lua_State *L) { trace("sleep"); double s = luaL_checknumber(L, 1); if (s > 0) sceKernelDelayThread((SceUInt)(s * 1e6)); return 0; }
+static int l_sleep(lua_State *L) { trace("sleep"); double s = luaL_checknumber(L, 1); if (s > 0) WAITING(PROFILE_SLEEP, sceKernelDelayThread((SceUInt)(s * 1e6))); return 0; }
 static int l_palette(lua_State *L) { use_palette = lua_toboolean(L, 1); return 0; }
 /* native.stats(table): the counts of love.graphics.getStats */
 static int l_stats(lua_State *L) {
@@ -2450,6 +2451,8 @@ static int l_stat(lua_State *L) { trace("stat");
     lua_pushnumber(L, (lua_Number)st.st_size); lua_pushnumber(L, (lua_Number)st.st_mtime);
     return 3;
 }
+/* whether this is PPSSPP, where writing a file takes no time the player sees */
+static int l_emulator(lua_State *L) { lua_pushboolean(L, sceIoDevctl("kemulator:", 3, NULL, 0, NULL, 0) == 0); return 1; }
 static int l_mkdir(lua_State *L) { lua_pushboolean(L, mkdir(luaL_checkstring(L, 1), 0777) == 0); return 1; }
 static int l_remove(lua_State *L) {
     const char *p = luaL_checkstring(L, 1);
@@ -2558,7 +2561,7 @@ static const luaL_Reg funcs[] = {
     {"font_load", l_font_load}, {"font_image", l_font_image}, {"font_bitmap", l_font_bitmap}, {"font_fallbacks", l_font_fallbacks}, {"font_info", l_font_info}, {"font_glyph", l_font_glyph}, {"font_line_height", l_font_line_height}, {"font_filter", l_font_filter}, {"font_width", l_font_width}, {"font_has", l_font_has}, {"font_draw", l_font_draw}, {"font_wrap", l_font_wrap},
     {"pad", l_pad}, {"time", l_time}, {"sleep", l_sleep}, {"mem", l_mem}, {"heap", l_heap}, {"tex_mem", l_texmem}, {"stats", l_stats}, {"mesh_cull", l_mesh_cull}, {"canvas_new", l_canvas_new}, {"canvas_free", l_canvas_free}, {"canvas_set", l_canvas_set}, {"suppress", l_suppress}, {"canvas_pixel", l_canvas_pixel}, {"palette", l_palette}, {"cpu", l_cpu}, {"fpu_traps", l_fpu_traps}, {"exit", l_exit},
     {"listdir", l_listdir}, {"stat", l_stat}, {"mkdir", l_mkdir}, {"remove", l_remove},
-    {"power", l_power}, {"display_sleep", l_display_sleep}, {"physics", physics_open}, {"png_encode", l_png_encode}, {"screen_rgba", l_screen_rgba}, {"window", l_window}, {"exit_wanted", l_exit_wanted}, {"exit_due", l_exit_due}, {NULL, NULL}
+    {"power", l_power}, {"display_sleep", l_display_sleep}, {"physics", physics_open}, {"emulator", l_emulator}, {"png_encode", l_png_encode}, {"screen_rgba", l_screen_rgba}, {"window", l_window}, {"exit_wanted", l_exit_wanted}, {"exit_due", l_exit_due}, {NULL, NULL}
 };
 void audio_register(lua_State *L);
 void sound_register(lua_State *L);
@@ -2577,6 +2580,7 @@ void slice_register(lua_State *L);
 void gstate_register(lua_State *L);
 void osk_register(lua_State *L);
 void shader_register(lua_State *L);
+void profile_register(lua_State *L);
 #ifdef GAME_BALATRO
 int balatro_open(lua_State *L);
 #endif
@@ -2603,6 +2607,7 @@ int luaopen_native(lua_State *L) {
     gstate_register(L);
     osk_register(L);
     shader_register(L);
+    profile_register(L);
 #ifdef GAME_BALATRO
     balatro_open(L);
 #endif

@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### 2027-01-01, tools for the author of a game
+
+Native PSP backend:
+
+- **`lua tools/lovepsp.lua run <game>`** packages a game, plays it in PPSSPP, shows what it prints and closes the emulator when the game ends.
+- **`--profile`**, for `run` and `package`: milliseconds a frame by function and by line of the game, the garbage collector, and the waits for the GPU and the
+  screen; the loading apart. Written to `profile.txt`.
+- **`print` and `io.write` reach `psp_log.txt`**; they were lost.
+- **A console writes the log when the game ends or fails**, not during play, where each write stopped the game for a moment.
+- Making a package again in the same folder keeps the saves in it; they were deleted.
+- Sounds are converted once and kept in `~/.cache/lovepsp`, so the second package of a game is quick.
+- The title and the module of an EBOOT that was not packaged are no longer "Balatro".
+- **Delete `native/third_party/lua-5.1.5` once** before the next build.
+
 ### 2027-01-01, start, end and errors
 
 Native PSP backend:

@@ -581,6 +581,15 @@ function M.file_wait() finish() end
 local told = false
 function M.exit_wanted() told = M.leaving or false; return told end
 function M.exit_due() return told end
+function M.emulator() return true end
+-- A game of which every look found the same line; a test puts its own numbers in M.profiled.
+local profiling
+function M.profile_start() profiling = true; return true end
+function M.profile_stop() profiling = false end
+function M.profile_read()
+    if not profiling then return end
+    return M.profiled or { all = 1, screen = 0, gpu = 0, sleep = 0, collector = 0, other = 0, functions = { { file = "main.lua", line = 1, self = 1, total = 1 } }, lines = { { file = "main.lua", line = 1, self = 1 } } }
+end
 function M.osk() end   -- the player cancels
 -- Too deep for the C stack: the caller copies in Lua.
 function M.table_copy(v)

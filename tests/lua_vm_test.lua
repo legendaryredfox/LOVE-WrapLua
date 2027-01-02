@@ -1,5 +1,6 @@
 -- The interpreter of the native PSP backend: Lua 5.1.5 with our patch, built with the host C compiler, Lua's own assertions and the
--- address sanitizer, runs tests/native_c/lua_vm.lua and language.lua. Skipped when there is no cc.
+-- address sanitizer, runs tests/native_c/lua_vm.lua and language.lua, and
+-- native/src/profile.c over it. Skipped when there is no cc.
 
 local T = dofile("tests/runner.lua")
 
@@ -35,6 +36,14 @@ T.describe("Lua 5.1.5 with native/third_party/lua-5.1.5-psp.patch", function()
         local out = p:read("*a")
         p:close()
         T.ok(out:match("language: %d+ passed, 0 failed"), out)
+    end)
+    T.it("the profiler finds where the time goes", function()
+        T.ok(ok("cc -O1 -w -fsanitize=address,undefined -fno-sanitize-recover=undefined -DLUA_USE_POSIX -DPROFILE_NO_THREAD -include assert.h -Dlua_assert=assert -I'" .. src
+            .. "' native/src/profile.c tests/native_c/profile_test.c $(ls '" .. src .. "'/*.o | grep -v '/lua.o') -o '" .. dir .. "/profile' -lm"), "cc failed")
+        local p = io.popen("ASAN_OPTIONS=detect_leaks=0 '" .. dir .. "/profile' tests/native_c/profile.lua 2>&1")
+        local out = p:read("*a")
+        p:close()
+        T.ok(out:match("profile: ok"), out)
     end)
 end)
 os.execute("rm -rf '" .. dir .. "'")
